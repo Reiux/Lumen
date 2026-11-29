@@ -342,7 +342,7 @@ onMounted(() => {
     </div>
 
     <!-- Master Watcher Switch Card -->
-    <div class="rounded-[24px] bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/20 p-5 shadow-xs transition-colors">
+    <div class="rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-4 sm:p-5 transition-colors duration-[var(--md-sys-motion-duration-effects)] ease-[var(--md-sys-motion-easing-effects)]">
       <div class="flex items-center justify-between gap-4">
         <div class="flex flex-col pr-2">
           <label
@@ -366,11 +366,11 @@ onMounted(() => {
       <!-- Inotify Limit Warning (Linux) -->
       <div
         v-if="inotifyError"
-        class="mt-4 flex items-start gap-2.5 rounded-2xl bg-[var(--md-sys-color-error-container)] p-3.5 m3-body-medium text-[var(--md-sys-color-on-error-container)] border border-[var(--md-sys-color-error)]/30"
+        class="mt-4 flex items-start gap-2.5 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-error-container)] p-3.5 m3-body-medium text-[var(--md-sys-color-on-error-container)]"
       >
-        <M3Icon name="error" :size="18" class="shrink-0 mt-0.5 text-[var(--md-sys-color-error)]" />
+        <M3Icon name="error" :size="18" class="shrink-0 mt-0.5 text-[var(--md-sys-color-on-error-container)]" />
         <div class="flex flex-col gap-1 leading-relaxed">
-          <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">{{ t('folders.watcherWarning') }}</span>
+          <span class="m3-title-medium text-[var(--md-sys-color-on-error-container)]">{{ t('folders.watcherWarning') }}</span>
           <span>{{ inotifyError }}</span>
         </div>
       </div>
@@ -387,9 +387,9 @@ onMounted(() => {
       <!-- Empty State -->
       <div
         v-if="watchedConfigs.length === 0"
-        class="flex flex-col items-center justify-center gap-3 rounded-[24px] bg-[var(--md-sys-color-surface-container-low)] border border-dashed border-[var(--md-sys-color-outline-variant)]/40 p-12 text-center"
+        class="flex flex-col items-center justify-center gap-3 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-low)] p-12 text-center"
       >
-        <div class="flex size-14 items-center justify-center rounded-full bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)]">
+        <div class="m3-shape-cookie flex size-16 items-center justify-center bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]">
           <M3Icon name="folder_off" :size="28" />
         </div>
         <div class="flex flex-col gap-1 max-w-sm">
@@ -413,11 +413,11 @@ onMounted(() => {
       </div>
 
       <!-- Folders Cards -->
-      <div v-else class="flex flex-col gap-3">
+      <div v-else class="flex flex-col gap-1">
         <div
           v-for="cfg in watchedConfigs"
           :key="cfg.path"
-          class="rounded-[24px] bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/30 overflow-hidden shadow-xs transition-all duration-200"
+          class="rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] overflow-hidden transition-[background-color,opacity] duration-[var(--md-sys-motion-duration-effects)] ease-[var(--md-sys-motion-easing-effects)]"
           :class="cfg.enabled ? '' : 'opacity-70 bg-[var(--md-sys-color-surface-container-low)]'"
         >
           <!-- Main Folder Header Row -->
@@ -427,10 +427,10 @@ onMounted(() => {
               @click="toggleExpand(cfg.path)"
             >
               <div
-                class="flex size-10 shrink-0 items-center justify-center rounded-xl transition-colors"
+                class="flex size-10 shrink-0 items-center justify-center rounded-[var(--md-sys-shape-corner-medium)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
                 :class="
                   cfg.enabled
-                    ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-primary)]'
+                    ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
                     : 'bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-outline)]'
                 "
               >
@@ -481,7 +481,7 @@ onMounted(() => {
               <!-- Back Up Now Button -->
               <button
                 type="button"
-                class="flex size-8 cursor-pointer items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)] hover:text-[var(--md-sys-color-primary)] transition-colors"
+                class="flex size-8 cursor-pointer items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)] hover:text-[var(--md-sys-color-primary)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
                 :title="t('folders.backupFolderAria')"
                 :aria-label="t('folders.backupFolderAria')"
                 @click="onUploadNow(cfg)"
@@ -499,7 +499,7 @@ onMounted(() => {
               <!-- Remove Folder Button -->
               <button
                 type="button"
-                class="flex size-8 cursor-pointer items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-error-container)] hover:text-[var(--md-sys-color-error)] transition-colors"
+                class="flex size-8 cursor-pointer items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-error-container)] hover:text-[var(--md-sys-color-on-error-container)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
                 :title="t('folders.removeFolderAria')"
                 :aria-label="t('folders.removeFolderAria')"
                 @click="removeFolder(cfg)"
@@ -510,7 +510,7 @@ onMounted(() => {
               <!-- Expand/Collapse Chevron -->
               <button
                 type="button"
-                class="flex size-8 cursor-pointer items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)] transition-transform duration-200"
+                class="flex size-8 cursor-pointer items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)] transition-transform duration-[var(--md-sys-motion-duration-spatial)] ease-[var(--md-sys-motion-easing-spatial)]"
                 :class="expandedFolders[cfg.path] ? 'rotate-180' : ''"
                 :aria-label="t('folders.toggleOptionsAria')"
                 @click="toggleExpand(cfg.path)"
@@ -522,13 +522,13 @@ onMounted(() => {
 
           <!-- Expanded Folder Settings Section with M3E spring transition -->
           <div
-            class="grid transition-all duration-300 ease-[cubic-bezier(0.05,0.7,0.1,1.0)]"
+            class="grid transition-[grid-template-rows,opacity] duration-[var(--md-sys-motion-duration-spatial-slow)] ease-[var(--md-sys-motion-easing-slow-spatial)]"
             :class="expandedFolders[cfg.path] ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'"
           >
             <div class="overflow-hidden">
-              <div class="flex flex-col gap-4 border-t border-[var(--md-sys-color-outline-variant)]/20 bg-[var(--md-sys-color-surface-container-high)]/40 p-4 sm:p-5">
+              <div class="flex flex-col gap-1 bg-[var(--md-sys-color-surface-container-high)]/40 p-4">
                 <!-- 1. Include Subfolders Option -->
-                <div class="flex items-center justify-between gap-4 rounded-2xl bg-[var(--md-sys-color-surface-container-lowest)] p-3.5 border border-[var(--md-sys-color-outline-variant)]/20">
+                <div class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-medium)] last:rounded-b-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5">
                   <div class="flex flex-col pr-2">
                     <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                       {{ t('folders.includeSubfolders') }}
@@ -545,7 +545,7 @@ onMounted(() => {
                 </div>
 
                 <!-- 2. Target Album Option -->
-                <div class="flex flex-col gap-3 rounded-2xl bg-[var(--md-sys-color-surface-container-lowest)] p-3.5 border border-[var(--md-sys-color-outline-variant)]/20">
+                <div class="flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-medium)] last:rounded-b-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5">
                   <div class="flex flex-col">
                     <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                       {{ t('folders.destAlbum') }}
@@ -604,7 +604,7 @@ onMounted(() => {
                     <!-- Editable Nickname if using an AF1Qip album key -->
                     <div
                       v-if="cfg.albumNameOrKey && cfg.albumNameOrKey.trim().startsWith('AF1Qip')"
-                      class="flex flex-col gap-2 rounded-2xl bg-[var(--md-sys-color-surface-container)] p-4 sm:p-5 border border-[var(--md-sys-color-outline-variant)]/30"
+                      class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container)] p-4"
                     >
                       <div class="flex flex-col gap-0.5">
                         <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
@@ -656,7 +656,7 @@ onMounted(() => {
                 <!-- 3. Target Account Selector (if multiple accounts exist) -->
                 <div
                   v-if="accountsList.length > 1"
-                  class="flex items-center justify-between gap-4 rounded-2xl bg-[var(--md-sys-color-surface-container-lowest)] p-3.5 border border-[var(--md-sys-color-outline-variant)]/20"
+                  class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-medium)] last:rounded-b-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5"
                 >
                   <div class="flex flex-col pr-2">
                     <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
@@ -669,7 +669,7 @@ onMounted(() => {
                   <div class="relative inline-flex items-center shrink-0">
                     <select
                       v-model="cfg.accountEmail"
-                      class="appearance-none rounded-full bg-[var(--md-sys-color-surface-container-high)] pl-3.5 pr-8 py-1.5 m3-label-large text-[var(--md-sys-color-on-surface)] border border-[var(--md-sys-color-outline-variant)]/40 hover:border-[var(--md-sys-color-on-surface)]/60 focus:outline-none focus:border-[var(--md-sys-color-primary)] focus:ring-1 focus:ring-[var(--md-sys-color-primary)] cursor-pointer transition-colors shadow-xs"
+                      class="appearance-none rounded-full bg-[var(--md-sys-color-surface-container-high)] pl-3.5 pr-8 py-1.5 m3-label-large text-[var(--md-sys-color-on-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--md-sys-color-primary)] cursor-pointer transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
                       @change="saveFolderConfig(cfg)"
                     >
                       <option
@@ -718,7 +718,7 @@ onMounted(() => {
           <div
             ref="broadWarningDialogCardRef"
             tabindex="-1"
-            class="m3-dialog-card relative flex flex-col gap-5 w-full max-w-[440px] rounded-[28px] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
+            class="m3-dialog-card relative flex flex-col gap-5 w-full max-w-[440px] rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="broad-warning-title"
@@ -726,7 +726,7 @@ onMounted(() => {
           >
             <!-- M3E Centered Hero Icon + Headline -->
             <div class="flex flex-col items-center text-center gap-3">
-              <div class="flex size-14 items-center justify-center rounded-[20px] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]">
+              <div class="flex size-14 items-center justify-center rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]">
                 <M3Icon
                   name="warning"
                   :filled="true"
@@ -750,7 +750,7 @@ onMounted(() => {
             </div>
 
             <!-- Tonal Warning Callout -->
-            <div class="flex items-start gap-3 rounded-[16px] bg-[var(--md-sys-color-surface-container)] px-4 py-3.5 text-[var(--md-sys-color-on-surface)]">
+            <div class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container)] px-4 py-3.5 text-[var(--md-sys-color-on-surface)]">
               <M3Icon
                 name="folder_special"
                 :filled="true"

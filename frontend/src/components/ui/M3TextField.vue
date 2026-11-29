@@ -125,7 +125,7 @@ defineExpose({
   <div class="m3-text-field-wrapper flex flex-col w-full text-left select-none">
     <!-- M3 Outlined Container (56dp height, 4dp corners, 1-2dp outline) -->
     <div
-      class="relative flex items-center h-14 w-full rounded-[4px] transition-all duration-200 cursor-text"
+      class="m3e-text-field__container relative flex items-center h-14 w-full rounded-[4px] cursor-text"
       :class="[
         variant === 'filled'
           ? 'bg-[var(--md-sys-color-surface-container-highest)] border-b-2'
@@ -142,7 +142,7 @@ defineExpose({
       <!-- Leading Icon (24dp) -->
       <div
         v-if="leadingIcon"
-        class="absolute left-3.5 flex items-center justify-center size-6 pointer-events-none transition-colors duration-200"
+        class="m3e-text-field__icon absolute left-3.5 flex items-center justify-center size-6 pointer-events-none"
         :class="effectiveError
           ? 'text-[var(--md-sys-color-error)]'
           : isFocused
@@ -159,7 +159,7 @@ defineExpose({
       <label
         v-if="label"
         :for="id"
-        class="absolute pointer-events-none transition-all duration-200 ease-[var(--md-sys-motion-easing-spatial)] select-none truncate max-w-[calc(100%-32px)]"
+        class="m3e-text-field__label absolute pointer-events-none select-none truncate max-w-[calc(100%-32px)]"
         :class="[
           isFloating
             ? '-top-2.5 left-3 px-1 m3-label-small normal-case rounded-sm bg-[var(--md-sys-color-surface-container-high)] z-10'
@@ -205,7 +205,7 @@ defineExpose({
       <!-- Trailing Icon / Action -->
       <div
         v-if="trailingIcon"
-        class="absolute right-3.5 flex items-center justify-center size-6 transition-colors duration-200 cursor-pointer"
+        class="m3e-text-field__icon absolute right-3.5 flex items-center justify-center size-6 cursor-pointer"
         :class="effectiveError
           ? 'text-[var(--md-sys-color-error)]'
           : isFocused
@@ -238,6 +238,37 @@ defineExpose({
 </template>
 
 <style scoped>
+.m3e-text-field__container {
+  transition:
+    border-color var(--md-sys-motion-effects-fast),
+    background-color var(--md-sys-motion-effects-fast),
+    box-shadow var(--md-sys-motion-effects-fast);
+}
+
+.m3e-text-field__icon {
+  transition: color var(--md-sys-motion-effects-fast);
+}
+
+.m3e-text-field__label {
+  transition:
+    top var(--md-sys-motion-spatial-fast),
+    left var(--md-sys-motion-spatial-fast),
+    font-size var(--md-sys-motion-spatial-fast),
+    line-height var(--md-sys-motion-spatial-fast),
+    padding var(--md-sys-motion-spatial-fast),
+    transform var(--md-sys-motion-spatial-fast),
+    color var(--md-sys-motion-effects-fast),
+    background-color var(--md-sys-motion-effects-fast);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m3e-text-field__label {
+    transition:
+      color var(--md-sys-motion-effects-fast),
+      background-color var(--md-sys-motion-effects-fast);
+  }
+}
+
 input:-webkit-autofill,
 input:-webkit-autofill:hover,
 input:-webkit-autofill:focus {

@@ -142,6 +142,20 @@ const isChecked = computed(() => props.modelValue)
   -webkit-tap-highlight-color: transparent;
 }
 
+/* Ensure >= 48x48 click/touch target area around the 52x32 track */
+.m3e-switch::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  min-width: 48px;
+  min-height: 48px;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+}
+
 .m3e-switch:focus-visible {
   outline: 3px solid var(--md-sys-color-primary);
   outline-offset: 2px;
@@ -157,8 +171,8 @@ const isChecked = computed(() => props.modelValue)
   border-radius: 9999px;
   box-sizing: border-box;
   transition:
-    background-color 200ms cubic-bezier(0.4, 0, 0.2, 1),
-    border-color 200ms cubic-bezier(0.4, 0, 0.2, 1);
+    background-color var(--md-sys-motion-effects-fast),
+    border-color var(--md-sys-motion-effects-fast);
 }
 
 /* OFF state: outlined track */
@@ -186,8 +200,8 @@ const isChecked = computed(() => props.modelValue)
   align-items: center;
   justify-content: center;
   transition:
-    left 250ms cubic-bezier(0.38, 1.21, 0.22, 1),
-    transform 250ms cubic-bezier(0.38, 1.21, 0.22, 1);
+    left var(--md-sys-motion-spatial-fast),
+    transform var(--md-sys-motion-spatial-fast);
 }
 
 /* OFF: thumb size = 24px (with icon), positioned at 4px from edge */
@@ -218,7 +232,7 @@ const isChecked = computed(() => props.modelValue)
   background-color: currentColor;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 150ms ease;
+  transition: opacity var(--md-sys-motion-effects-fast);
 }
 
 .m3e-switch:hover:not(:disabled) .m3e-switch__state-layer {
@@ -244,10 +258,10 @@ const isChecked = computed(() => props.modelValue)
   border-radius: 9999px;
   box-sizing: border-box;
   transition:
-    width 200ms cubic-bezier(0.38, 1.21, 0.22, 1),
-    height 200ms cubic-bezier(0.38, 1.21, 0.22, 1),
-    background-color 200ms ease,
-    color 200ms ease;
+    width var(--md-sys-motion-spatial-fast),
+    height var(--md-sys-motion-spatial-fast),
+    background-color var(--md-sys-motion-effects-fast),
+    color var(--md-sys-motion-effects-fast);
 }
 
 /* OFF: 24px thumb, outline color with contrasting icon */
@@ -279,8 +293,8 @@ const isChecked = computed(() => props.modelValue)
   height: 16px;
   display: block;
   transition:
-    transform 250ms cubic-bezier(0.38, 1.21, 0.22, 1),
-    color 200ms ease;
+    transform var(--md-sys-motion-spatial-fast),
+    color var(--md-sys-motion-effects-fast);
 }
 
 .m3e-switch__icon.is-checked-icon {
@@ -312,11 +326,12 @@ const isChecked = computed(() => props.modelValue)
 @media (prefers-reduced-motion: reduce) {
   .m3e-switch__track,
   .m3e-switch__handle-container,
-  .m3e-switch__thumb {
+  .m3e-switch__thumb,
+  .m3e-switch__icon {
     transition:
-      background-color 150ms ease,
-      border-color 150ms ease,
-      color 150ms ease !important;
+      background-color var(--md-sys-motion-effects-fast),
+      border-color var(--md-sys-motion-effects-fast),
+      color var(--md-sys-motion-effects-fast) !important;
   }
 }
 </style>

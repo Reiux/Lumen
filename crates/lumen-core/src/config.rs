@@ -145,6 +145,8 @@ pub struct Preferences {
     pub minimize_to_tray: bool,
     #[serde(default, rename = "launch_on_startup")]
     pub launch_on_startup: bool,
+    #[serde(default, rename = "launch_on_startup_minimized")]
+    pub launch_on_startup_minimized: bool,
     #[serde(default = "default_true", rename = "notify_on_complete")]
     pub notify_on_complete: bool,
     #[serde(default = "default_true", rename = "use_local_hash_cache")]
@@ -284,6 +286,7 @@ impl Default for Preferences {
             exclude_pattern: String::new(),
             minimize_to_tray: false,
             launch_on_startup: false,
+            launch_on_startup_minimized: false,
             notify_on_complete: true,
             use_local_hash_cache: true,
             upload_speed_limit_kbps: 0,

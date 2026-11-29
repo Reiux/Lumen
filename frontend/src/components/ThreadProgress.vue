@@ -96,7 +96,7 @@ const statusMessage = computed(() => formatThreadMessage((props.thread.Message |
 </script>
 
 <template>
-  <div class="flex flex-col gap-2 rounded-[20px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-3.5 shadow-xs transition-colors select-none">
+  <div class="m3-thread-progress-card flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-3.5 select-none">
     <div class="flex items-center justify-between gap-2">
       <span class="rounded-full bg-[var(--md-sys-color-surface-container-high)] px-2 py-0.5 m3-label-small text-[var(--md-sys-color-on-surface-variant)]">
         {{ t('thread.worker', { id: thread.WorkerID }) }}
@@ -131,7 +131,7 @@ const statusMessage = computed(() => formatThreadMessage((props.thread.Message |
     >
       <div class="relative h-1.5 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container-highest)]">
         <div
-          class="h-full rounded-full bg-[var(--md-sys-color-primary)] transition-[width] duration-200"
+          class="m3-thread-progress-fill h-full rounded-full bg-[var(--md-sys-color-primary)]"
           :style="{ width: `${uploadPercent}%` }"
         />
       </div>
@@ -142,3 +142,14 @@ const statusMessage = computed(() => formatThreadMessage((props.thread.Message |
     </div>
   </div>
 </template>
+
+<style scoped>
+.m3-thread-progress-card {
+  transition: background-color var(--md-sys-motion-effects-fast),
+              color var(--md-sys-motion-effects-fast);
+}
+
+.m3-thread-progress-fill {
+  transition: width var(--md-sys-motion-spatial);
+}
+</style>

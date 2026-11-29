@@ -21,6 +21,7 @@ vi.mock('../bindings/app/core', () => ({
       uploadThreads: 4,
       minimizeToTray: false,
       launchOnStartup: false,
+      launchOnStartupMinimized: false,
       notifyOnComplete: true,
       useLocalHashCache: true,
       uploadSpeedLimitKBps: 0,

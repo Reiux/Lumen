@@ -360,7 +360,7 @@ const totalQueueCount = computed(() => {
     <!-- Incremental Folder Scanning Card (Matching Lumen-Kotlin ScanState) -->
     <div
       v-if="state.scanProgress.isScanning"
-      class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-[28px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-primary-container)] p-5 shadow-sm"
+      class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-primary-container)] p-5 shadow-sm"
     >
       <div class="flex items-center gap-3.5 min-w-0">
         <M3LoadingIndicator size="md" />
@@ -402,7 +402,7 @@ const totalQueueCount = computed(() => {
     <!-- Album Creation Status Card (if applicable) -->
     <div
       v-if="state.albumStatus && (state.isCreatingAlbum || state.albumStatus.IsComplete)"
-      class="flex flex-col gap-2 rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-4 shadow-xs"
+      class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4"
     >
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-2 text-[var(--md-sys-color-primary)]">
@@ -430,7 +430,7 @@ const totalQueueCount = computed(() => {
       </p>
       <div class="relative h-2 w-full overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container-highest)] mt-1">
         <div
-          class="h-full rounded-full bg-[var(--md-sys-color-secondary)] transition-[width] duration-300"
+          class="m3-progress-fill h-full rounded-full bg-[var(--md-sys-color-secondary)]"
           :style="{ width: `${albumProgressPercent}%` }"
         />
       </div>
@@ -444,7 +444,7 @@ const totalQueueCount = computed(() => {
       <div
         v-for="(warning, index) in state.warnings"
         :key="`${warning.Code}-${index}`"
-        class="flex items-start gap-2.5 rounded-[20px] border border-amber-500/30 bg-amber-500/10 p-3 text-amber-200"
+        class="flex items-start gap-2.5 rounded-[var(--md-sys-shape-corner-large)] bg-amber-500/12 p-3.5 text-amber-200"
       >
         <M3Icon
           name="warning"
@@ -463,12 +463,12 @@ const totalQueueCount = computed(() => {
       </div>
     </div>
 
-    <!-- Main Layout: clean flex on narrow/mobile, symmetrical 2-pane grid on >=860px -->
-    <div class="flex flex-col min-[860px]:grid min-[860px]:grid-cols-[380px_1fr] min-[1280px]:grid-cols-[440px_1fr] gap-4 min-[860px]:gap-5 flex-1 min-h-0 min-[860px]:max-h-[calc(100vh-130px)] w-full min-[860px]:items-stretch">
-      <!-- Left Column: Hero Summary Card + M3E Queue Drop Card below (flush height with File Queue) -->
-      <div class="flex flex-col gap-4 w-full min-[860px]:h-full min-h-0 shrink-0">
-        <!-- Summary Header Card (28px rounded, surface-container) -->
-        <div class="bg-[var(--md-sys-color-surface-container)] rounded-[28px] p-5 sm:p-6 border border-[var(--md-sys-color-outline-variant)]/40 shadow-sm flex flex-col">
+    <!-- Main Layout: single column below 840px, M3E two-pane adaptive layout on >=840px -->
+    <div class="flex flex-col min-[840px]:grid min-[840px]:grid-cols-[minmax(0,1fr)_340px] min-[1160px]:grid-cols-[minmax(0,1fr)_420px] gap-4 min-[840px]:gap-6 flex-1 min-h-0 min-[840px]:max-h-[calc(100vh-130px)] w-full min-[840px]:items-stretch">
+      <!-- Primary Pane: Hero Summary Card + M3E Queue Drop Card below -->
+      <div class="flex flex-col gap-4 w-full min-[840px]:h-full min-h-0">
+        <!-- Summary Header Card (surface-container tonal hierarchy, no hard border) -->
+        <div class="bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-large)] p-5 sm:p-6 shadow-sm flex flex-col">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
               <span class="m3-label-small text-[var(--md-sys-color-primary)] block">
@@ -620,24 +620,24 @@ const totalQueueCount = computed(() => {
         </div>
       </div>
 
-      <!-- Right Column: File Queue List (fills the height and scrolls, symmetrical with left column) -->
-      <div class="flex flex-col min-h-[260px] flex-1 min-[860px]:h-full max-h-[calc(100vh-320px)] min-[860px]:max-h-none bg-[var(--md-sys-color-surface-container)] rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 overflow-hidden shadow-sm w-full">
-        <div class="px-5 py-3 border-b border-[var(--md-sys-color-outline-variant)]/30 flex items-center justify-between m3-label-small text-[var(--md-sys-color-on-surface-variant)] shrink-0">
+      <!-- Supporting Pane: Live File Queue List (or purposeful readiness state when queue is empty) -->
+      <div class="flex flex-col min-h-[260px] flex-1 min-[840px]:h-full max-h-[calc(100vh-320px)] min-[840px]:max-h-none bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-large)] overflow-hidden shadow-sm w-full">
+        <div class="px-5 py-3.5 bg-[var(--md-sys-color-surface-container-high)]/60 flex items-center justify-between m3-label-small text-[var(--md-sys-color-on-surface-variant)] shrink-0">
           <span>{{ t('upload.fileQueue') }}</span>
           <span>{{ t('upload.statusProgress') }}</span>
         </div>
 
-        <div class="divide-y divide-[var(--md-sys-color-outline-variant)]/20 overflow-y-auto flex-1">
+        <div v-if="queueList.length > 0" class="divide-y divide-[var(--md-sys-color-outline-variant)]/20 overflow-y-auto flex-1">
           <div
             v-for="item in queueList"
             :key="item.id"
-            class="px-5 py-3 flex items-center justify-between gap-3 hover:bg-[var(--md-sys-color-surface-container-high)] transition"
+            class="m3-queue-row px-5 py-3 flex items-center justify-between gap-3 hover:bg-[var(--md-sys-color-surface-container-high)]"
             :class="item.isQueued ? 'opacity-60' : ''"
           >
             <!-- Left: 36px icon tile + Name & details -->
             <div class="flex items-center space-x-3 min-w-0 pr-2">
               <div
-                class="w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 overflow-hidden"
+                class="w-9 h-9 rounded-[var(--md-sys-shape-corner-medium)] flex items-center justify-center flex-shrink-0 overflow-hidden"
                 :class="
                   item.status === 'done'
                     ? 'bg-[var(--md-sys-color-success-container)] text-[var(--md-sys-color-on-success-container)]'
@@ -695,7 +695,7 @@ const totalQueueCount = computed(() => {
                 class="w-24 bg-[var(--md-sys-color-surface-container-highest)] h-1.5 rounded-full overflow-hidden hidden sm:block"
               >
                 <div
-                  class="bg-[var(--md-sys-color-primary)] h-full rounded-full transition-all duration-200"
+                  class="m3-progress-fill bg-[var(--md-sys-color-primary)] h-full rounded-full"
                   :style="{ width: `${item.progressPercent}%` }"
                 />
               </div>
@@ -771,12 +771,42 @@ const totalQueueCount = computed(() => {
             {{ t('upload.moreInQueue', { count: totalQueueCount - 200 }) }}
           </div>
         </div>
+
+        <!-- Idle / Waiting Readiness Panel when no items are currently queued -->
+        <div
+          v-else
+          class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+        >
+          <div class="m3-shape-cookie flex size-14 items-center justify-center bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+            <M3Icon
+              name="cloud_upload"
+              :filled="true"
+              :size="28"
+            />
+          </div>
+          <div class="flex flex-col gap-1 max-w-[240px]">
+            <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
+              {{ t('dropzone.readyToBackup') }}
+            </span>
+            <span class="m3-body-medium">
+              {{ t('upload.waitingInQueue') }}
+            </span>
+          </div>
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.m3-progress-fill {
+  transition: width var(--md-sys-motion-spatial);
+}
+
+.m3-queue-row {
+  transition: background-color var(--md-sys-motion-effects-fast);
+}
+
 /* M3 Expressive Queue Drop Card: spatial spring for transform/shape, effects spring (damping 1.0) for color/border */
 .m3-queue-drop-card {
   border-radius: var(--md-sys-shape-corner-extra-large, 28px);

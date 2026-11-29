@@ -450,6 +450,7 @@ export class Preferences {
     "excludePattern": string;
     "minimizeToTray": boolean;
     "launchOnStartup"?: boolean;
+    "launchOnStartupMinimized"?: boolean;
     "notifyOnComplete": boolean;
     "useLocalHashCache": boolean;
     "uploadSpeedLimitKBps": number;

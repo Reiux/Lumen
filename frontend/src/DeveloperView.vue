@@ -304,7 +304,7 @@ onMounted(async () => {
     <!-- Section Navigation Tabs (M3 Expressive segmented group - debug builds only) -->
     <div
       v-if="isDevMode()"
-      class="flex flex-wrap items-center gap-2 p-1 rounded-full bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/40 w-fit"
+      class="flex flex-wrap items-center gap-2 p-1 rounded-[var(--md-sys-shape-corner-full)] bg-[var(--md-sys-color-surface-container)] w-fit"
     >
       <M3Button
         size="s"
@@ -356,7 +356,7 @@ onMounted(async () => {
       v-if="activeSection === 'previews'"
       class="flex flex-col gap-6"
     >
-      <div class="rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs flex flex-col gap-4">
+      <div class="rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-6 flex flex-col gap-4">
         <div class="flex flex-col gap-1">
           <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
             <M3Icon name="preview" :size="20" class="text-[var(--md-sys-color-primary)]" />
@@ -437,7 +437,7 @@ onMounted(async () => {
       </div>
 
       <!-- Desktop Notifications Test Card -->
-      <div class="rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs flex flex-col gap-4">
+      <div class="rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-6 flex flex-col gap-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div class="flex flex-col gap-1">
             <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
@@ -450,7 +450,7 @@ onMounted(async () => {
           </div>
 
           <div class="flex flex-wrap items-center gap-4">
-            <div class="flex items-center gap-3 bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)]/30">
+            <div class="flex items-center gap-3 bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-1.5 rounded-[var(--md-sys-shape-corner-full)]">
               <span class="m3-label-large text-[var(--md-sys-color-on-surface)]">
                 {{ t('developer.notifyOnComplete') }}
               </span>
@@ -481,10 +481,10 @@ onMounted(async () => {
       v-if="activeSection === 'circuit'"
       class="flex flex-col gap-6"
     >
-      <div class="rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs flex flex-col gap-4">
+      <div class="rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-4 sm:p-5 flex flex-col gap-4">
         <div class="flex flex-col gap-1">
           <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
-            <M3Icon name="gpp_maybe" :size="20" class="text-amber-500" />
+            <M3Icon name="gpp_maybe" :size="20" class="text-[var(--md-sys-color-tertiary)]" />
             {{ t('developer.circuitsTitle') }}
           </h2>
           <p class="m3-body-medium">
@@ -493,9 +493,9 @@ onMounted(async () => {
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
-          <div class="rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3 border border-[var(--md-sys-color-outline-variant)]/20">
+          <div class="rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3">
             <div>
-              <span class="m3-title-medium text-amber-400">{{ t('developer.c401Title') }}</span>
+              <span class="m3-title-medium text-[var(--md-sys-color-tertiary)]">{{ t('developer.c401Title') }}</span>
               <p class="m3-body-medium mt-1">
                 {{ t('developer.c401Desc') }}
               </p>
@@ -510,9 +510,9 @@ onMounted(async () => {
             </M3Button>
           </div>
 
-          <div class="rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3 border border-[var(--md-sys-color-outline-variant)]/20">
+          <div class="rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3">
             <div>
-              <span class="m3-title-medium text-red-400">{{ t('developer.c403Title') }}</span>
+              <span class="m3-title-medium text-[var(--md-sys-color-error)]">{{ t('developer.c403Title') }}</span>
               <p class="m3-body-medium mt-1">
                 {{ t('developer.c403Desc') }}
               </p>
@@ -528,9 +528,9 @@ onMounted(async () => {
             </M3Button>
           </div>
 
-          <div class="rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3 border border-[var(--md-sys-color-outline-variant)]/20">
+          <div class="rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3">
             <div>
-              <span class="m3-title-medium text-blue-400">{{ t('developer.c429Title') }}</span>
+              <span class="m3-title-medium text-[var(--md-sys-color-primary)]">{{ t('developer.c429Title') }}</span>
               <p class="m3-body-medium mt-1">
                 {{ t('developer.c429Desc') }}
               </p>
@@ -545,7 +545,7 @@ onMounted(async () => {
             </M3Button>
           </div>
 
-          <div class="rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3 border border-[var(--md-sys-color-outline-variant)]/20">
+          <div class="rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3">
             <div>
               <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">{{ t('developer.resetStateTitle') }}</span>
               <p class="m3-body-medium mt-1">
@@ -570,11 +570,11 @@ onMounted(async () => {
       v-if="activeSection === 'logs'"
       class="flex flex-col gap-4 flex-1 min-h-0"
     >
-      <div class="rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs flex flex-col gap-4 flex-1 min-h-0">
+      <div class="rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-4 sm:p-5 flex flex-col gap-4 flex-1 min-h-0">
         <!-- Controls Bar -->
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <!-- Level Filters -->
-          <div class="flex items-center gap-1.5 p-1 rounded-full bg-[var(--md-sys-color-surface-container-low)]">
+          <div class="flex items-center gap-1.5 p-1 rounded-[var(--md-sys-shape-corner-full)] bg-[var(--md-sys-color-surface-container-low)]">
             <M3Button
               v-for="lvl in (['ALL', 'INFO', 'WARN', 'ERROR'] as const)"
               :key="lvl"
@@ -643,28 +643,28 @@ onMounted(async () => {
         </div>
 
         <!-- Log Stream List -->
-        <div class="flex flex-col gap-1.5 overflow-y-auto max-h-[550px] rounded-2xl bg-[var(--md-sys-color-surface-container-low)] p-3 border border-[var(--md-sys-color-outline-variant)]/20 m3-mono m3-body-medium flex-1 min-h-0">
+        <div class="flex flex-col gap-1.5 overflow-y-auto max-h-[550px] rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-low)] p-3 m3-mono m3-body-medium flex-1 min-h-0">
           <div
             v-for="(entry, index) in filteredLogs"
             :key="`${entry.timestamp}-${index}`"
-            class="flex items-start gap-2.5 p-2 rounded-lg hover:bg-[var(--md-sys-color-surface-container-high)]/60 transition-colors"
+            class="flex items-start gap-2.5 p-2 rounded-[var(--md-sys-shape-corner-small)] hover:bg-[var(--md-sys-color-surface-container-high)]/60 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
           >
             <span class="m3-label-small text-[var(--md-sys-color-on-surface-variant)]/70 tabular-nums shrink-0 mt-0.5">
               {{ new Date(entry.timestamp).toLocaleTimeString() }}
             </span>
 
             <span
-              class="rounded px-1.5 py-0.2 m3-badge-label shrink-0 mt-0.5"
+              class="rounded-[var(--md-sys-shape-corner-extra-small)] px-1.5 py-0.2 m3-badge-label shrink-0 mt-0.5"
               :class="{
                 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]': entry.level === 'INFO',
-                'bg-amber-500/20 text-amber-300': entry.level === 'WARN',
+                'bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)]': entry.level === 'WARN',
                 'bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]': entry.level === 'ERROR',
               }"
             >
               {{ entry.level }}
             </span>
 
-            <span class="rounded bg-[var(--md-sys-color-surface-container-high)] px-1.5 py-0.2 m3-badge-label text-[var(--md-sys-color-on-surface-variant)] shrink-0 mt-0.5">
+            <span class="rounded-[var(--md-sys-shape-corner-extra-small)] bg-[var(--md-sys-color-surface-container-high)] px-1.5 py-0.2 m3-badge-label text-[var(--md-sys-color-on-surface-variant)] shrink-0 mt-0.5">
               {{ entry.category || 'App' }}
             </span>
 
@@ -691,24 +691,23 @@ onMounted(async () => {
     <!-- SECTION 4: Graphics & Animation Toggles -->
     <div
       v-if="activeSection === 'flicker'"
-      class="flex flex-col gap-6"
+      class="flex flex-col gap-3 max-w-[840px]"
     >
-      <div class="rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs flex flex-col gap-4">
-        <div class="flex flex-col gap-1">
-          <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
-            <M3Icon name="tune" :size="20" class="text-[var(--md-sys-color-primary)]" />
-            {{ t('developer.graphicsTitle') }}
-          </h2>
-          <p class="m3-body-medium">
-            {{ t('developer.graphicsSubtitle') }}
-          </p>
-        </div>
+      <div class="flex flex-col gap-1 px-1">
+        <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
+          <M3Icon name="tune" :size="20" class="text-[var(--md-sys-color-primary)]" />
+          {{ t('developer.graphicsTitle') }}
+        </h2>
+        <p class="m3-body-medium">
+          {{ t('developer.graphicsSubtitle') }}
+        </p>
+      </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 pt-2">
+      <div class="flex flex-col gap-1">
           <div
             v-for="flag in FLICKER_FLAGS"
             :key="flag"
-            class="flex items-center justify-between gap-3 rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4 border border-[var(--md-sys-color-outline-variant)]/20"
+            class="flex items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] hover:bg-[var(--md-sys-color-surface-container-high)]"
           >
             <div class="flex flex-col min-w-0 pr-2">
               <span class="m3-mono m3-title-medium text-[var(--md-sys-color-on-surface)]">
@@ -732,7 +731,6 @@ onMounted(async () => {
               @update:model-value="toggleFlag(flag)"
             />
           </div>
-        </div>
       </div>
     </div>
   </div>

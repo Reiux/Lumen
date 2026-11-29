@@ -397,6 +397,8 @@ fn main() {
     let album_registry = AlbumRegistry::new(album_reg_path)
         .unwrap_or_else(|_| AlbumRegistry::in_memory());
 
+    let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "--silent");
+
     let app_state = AppState {
         config_manager: config_manager.clone(),
         hash_cache,
@@ -413,6 +415,7 @@ fn main() {
         inotify_error: Arc::new(std::sync::RwLock::new(String::new())),
         tray_available: Arc::new(AtomicBool::new(false)),
         initial_show_done: Arc::new(AtomicBool::new(false)),
+        start_minimized: Arc::new(AtomicBool::new(start_minimized)),
         update_checker: Arc::new(std::sync::Mutex::new((
             String::new(),
             lumen_core::updater::UpdateChecker::new(),
@@ -475,6 +478,7 @@ fn main() {
             commands::set_minimize_to_tray,
             commands::get_launch_on_startup,
             commands::set_launch_on_startup,
+            commands::set_launch_on_startup_minimized,
             commands::set_notify_on_complete,
             commands::set_use_local_hash_cache,
             commands::set_upload_speed_limit_kbps,
@@ -599,10 +603,21 @@ fn main() {
                     .state::<AppState>()
                     .initial_show_done
                     .clone();
+                let start_minimized_flag = app
+                    .state::<AppState>()
+                    .start_minimized
+                    .clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(1500)).await;
                     if !initial_show_done.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                        let _ = w_show.show();
+                        if start_minimized_flag.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            if !tray_ok {
+                                let _ = w_show.minimize();
+                                let _ = w_show.show();
+                            }
+                        } else {
+                            let _ = w_show.show();
+                        }
                     }
                 });
             }

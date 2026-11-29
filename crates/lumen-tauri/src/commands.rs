@@ -52,6 +52,7 @@ pub struct AppState {
     pub inotify_error: Arc<std::sync::RwLock<String>>,
     pub tray_available: Arc<AtomicBool>,
     pub initial_show_done: Arc<AtomicBool>,
+    pub start_minimized: Arc<AtomicBool>,
     pub update_checker: Arc<std::sync::Mutex<(String, UpdateChecker)>>,
     pub run_seq: Arc<std::sync::atomic::AtomicU64>,
     pub log_seq: Arc<std::sync::atomic::AtomicU64>,
@@ -112,6 +113,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Preferences {
         exclude_pattern: cfg.preferences.exclude_pattern,
         minimize_to_tray: cfg.preferences.minimize_to_tray,
         launch_on_startup: is_launch_on_startup_active(),
+        launch_on_startup_minimized: cfg.preferences.launch_on_startup_minimized,
         notify_on_complete: cfg.preferences.notify_on_complete,
         use_local_hash_cache: cfg.preferences.use_local_hash_cache,
         upload_speed_limit_kbps: cfg.preferences.upload_speed_limit_kbps,
@@ -366,8 +368,7 @@ pub fn get_launch_on_startup(_state: tauri::State<AppState>) -> bool {
     is_launch_on_startup_active()
 }
 
-#[tauri::command]
-pub fn set_launch_on_startup(v: bool, state: tauri::State<AppState>) -> Result<(), String> {
+fn apply_launch_on_startup_os(v: bool, minimized: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         use winreg::enums::*;
@@ -378,7 +379,11 @@ pub fn set_launch_on_startup(v: bool, state: tauri::State<AppState>) -> Result<(
             .map_err(|e| format!("Failed to open Run registry key: {}", e))?;
         if v {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let exe_str = format!("\"{}\"", exe.to_string_lossy());
+            let exe_str = if minimized {
+                format!("\"{}\" --minimized", exe.to_string_lossy())
+            } else {
+                format!("\"{}\"", exe.to_string_lossy())
+            };
             key.set_value(STARTUP_APP_NAME, &exe_str)
                 .map_err(|e| format!("Failed to set startup registry entry: {}", e))?;
         } else {
@@ -394,9 +399,17 @@ pub fn set_launch_on_startup(v: bool, state: tauri::State<AppState>) -> Result<(
                 std::fs::create_dir_all(&launch_agents).map_err(|e| e.to_string())?;
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
                 let escaped_exe = escape_xml_entity(&exe.to_string_lossy());
+                let args_xml = if minimized {
+                    format!(
+                        "        <string>{}</string>\n        <string>--minimized</string>",
+                        escaped_exe
+                    )
+                } else {
+                    format!("        <string>{}</string>", escaped_exe)
+                };
                 let plist_content = format!(
-                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n    <key>Label</key>\n    <string>{}</string>\n    <key>ProgramArguments</key>\n    <array>\n        <string>{}</string>\n    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>ProcessType</key>\n    <string>Interactive</string>\n</dict>\n</plist>",
-                    LAUNCH_AGENT_LABEL, escaped_exe
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n    <key>Label</key>\n    <string>{}</string>\n    <key>ProgramArguments</key>\n    <array>\n{}\n    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>ProcessType</key>\n    <string>Interactive</string>\n</dict>\n</plist>",
+                    LAUNCH_AGENT_LABEL, args_xml
                 );
                 std::fs::write(&plist_path, plist_content).map_err(|e| e.to_string())?;
             } else if plist_path.exists() {
@@ -442,17 +455,43 @@ pub fn set_launch_on_startup(v: bool, state: tauri::State<AppState>) -> Result<(
                     }
                     acc
                 });
+            let exec_line = if minimized {
+                format!("\"{}\" --minimized", escaped_exe)
+            } else {
+                format!("\"{}\"", escaped_exe)
+            };
             let desktop_entry = format!(
-                "[Desktop Entry]\nType=Application\nName={}\nComment={} Google Photos Backup\nExec=\"{}\"\nTerminal=false\nCategories=Utility;\n",
-                STARTUP_APP_NAME, STARTUP_APP_NAME, escaped_exe
+                "[Desktop Entry]\nType=Application\nName={}\nComment={} Google Photos Backup\nExec={}\nTerminal=false\nCategories=Utility;\n",
+                STARTUP_APP_NAME, STARTUP_APP_NAME, exec_line
             );
             std::fs::write(&desktop_file, desktop_entry).map_err(|e| e.to_string())?;
         } else if desktop_file.exists() {
             std::fs::remove_file(&desktop_file).map_err(|e| e.to_string())?;
         }
     }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (v, minimized);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_launch_on_startup(v: bool, state: tauri::State<AppState>) -> Result<(), String> {
+    let minimized = state.config_manager.get_config().preferences.launch_on_startup_minimized;
+    apply_launch_on_startup_os(v, minimized)?;
     state.config_manager.update(|cfg| {
         cfg.preferences.launch_on_startup = v;
+    })
+}
+
+#[tauri::command]
+pub fn set_launch_on_startup_minimized(v: bool, state: tauri::State<AppState>) -> Result<(), String> {
+    if is_launch_on_startup_active() {
+        apply_launch_on_startup_os(true, v)?;
+    }
+    state.config_manager.update(|cfg| {
+        cfg.preferences.launch_on_startup_minimized = v;
     })
 }
 
@@ -2241,6 +2280,13 @@ pub async fn scan_for_review(
 #[tauri::command]
 pub fn app_ready(window: Window, state: tauri::State<AppState>) {
     state.initial_show_done.store(true, Ordering::SeqCst);
+    if state.start_minimized.swap(false, Ordering::SeqCst) {
+        if !state.tray_available.load(Ordering::Relaxed) {
+            let _ = window.minimize();
+            let _ = window.show();
+        }
+        return;
+    }
     let _ = window.show();
     let _ = window.set_focus();
 }

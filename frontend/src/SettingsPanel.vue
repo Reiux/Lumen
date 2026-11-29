@@ -55,6 +55,7 @@ interface Settings {
   uploadThreads: number
   minimizeToTray: boolean
   launchOnStartup: boolean
+  launchOnStartupMinimized: boolean
   notifyOnComplete: boolean
   useLocalHashCache: boolean
   uploadSpeedLimitKBps: number
@@ -83,6 +84,7 @@ const settings = ref<Settings>({
   uploadThreads: 1,
   minimizeToTray: false,
   launchOnStartup: false,
+  launchOnStartupMinimized: false,
   notifyOnComplete: true,
   useLocalHashCache: false,
   uploadSpeedLimitKBps: 0,
@@ -278,6 +280,7 @@ onMounted(async () => {
       uploadThreads: config.uploadThreads || 4,
       minimizeToTray: config.minimizeToTray || false,
       launchOnStartup: config.launchOnStartup || false,
+      launchOnStartupMinimized: config.launchOnStartupMinimized || false,
       notifyOnComplete: config.notifyOnComplete ?? true,
       useLocalHashCache: config.useLocalHashCache ?? false,
       uploadSpeedLimitKBps: config.uploadSpeedLimitKBps || 0,
@@ -629,6 +632,15 @@ watch(() => settings.value.launchOnStartup, (newValue, oldValue) => {
   )
 })
 
+watch(() => settings.value.launchOnStartupMinimized, (newValue, oldValue) => {
+  if (isKeySuppressed('launchOnStartupMinimized')) return
+  saveSetting(
+    'launchOnStartupMinimized',
+    () => ConfigManager.SetLaunchOnStartupMinimized(newValue),
+    () => { settings.value.launchOnStartupMinimized = oldValue },
+  )
+})
+
 watch(() => settings.value.notifyOnComplete, (newValue, oldValue) => {
   if (isKeySuppressed('notifyOnComplete')) return
   saveSetting(
@@ -757,16 +769,21 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
 <template>
   <div class="flex flex-col gap-6 p-2 w-full select-none">
     <!-- Header with friendly, complete sentence -->
-    <div class="flex flex-col gap-1">
-      <h1 class="m3-headline-large text-[var(--md-sys-color-on-surface)]">
-        {{ t('settings.title') }}
-      </h1>
-      <p class="m3-body-medium">
-        {{ t('settings.subtitle') }}
-      </p>
+    <div class="flex items-center gap-4">
+      <div class="m3-shape-scallop flex size-12 shrink-0 items-center justify-center bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+        <M3Icon name="tune" :size="24" :filled="true" />
+      </div>
+      <div class="flex flex-col gap-0.5">
+        <h1 class="m3-headline-large text-[var(--md-sys-color-on-surface)]">
+          {{ t('settings.title') }}
+        </h1>
+        <p class="m3-body-medium">
+          {{ t('settings.subtitle') }}
+        </p>
+      </div>
     </div>
 
-    <!-- Main Container: Sticky Section List (Left) + Flat One-Column Container (Right, max-w-[880px]) -->
+    <!-- Main Container: Sticky Section List (Left) + Flat One-Column Container (Right, max-w-[840px]) -->
     <div class="flex items-start gap-8 w-full">
       <!-- Sticky section list (Mockup A) -->
       <nav
@@ -791,8 +808,8 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
         </M3Button>
       </nav>
 
-      <!-- Right Column: max-w-[880px], flat grouped sections with thin dividers -->
-      <div class="flex flex-col gap-8 w-full max-w-[880px] min-w-0">
+      <!-- Right Column: max-w-[840px], M3E grouped segmented list sections -->
+      <div class="flex flex-col gap-8 w-full max-w-[840px] mx-auto min-w-0">
         <!-- 1. Section: Appearance -->
         <div id="section-appearance" class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6">
           <div class="flex items-center gap-2 px-1 text-[var(--md-sys-color-primary)]">
@@ -802,9 +819,9 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </h2>
           </div>
 
-          <div class="rounded-[24px] bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/40 divide-y divide-[var(--md-sys-color-outline-variant)]/20 overflow-hidden shadow-xs">
+          <div class="flex flex-col gap-1">
             <!-- Row: Palette Style (Connected Button Group) -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                   {{ t('settings.paletteStyle') }}
@@ -830,7 +847,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Row: Compact single row of 8 color swatches -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                   {{ t('settings.themeColor') }}
@@ -848,11 +865,11 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                   :aria-checked="isMatugenActive"
                   :aria-label="t('settings.matugenThemeAria')"
                   :title="t('settings.matugenThemeTitle')"
-                  class="no-state-layer relative flex size-9 items-center justify-center rounded-full p-0.5 focus:outline-none cursor-pointer transition-transform duration-150 hover:scale-105"
+                  class="no-state-layer relative flex size-9 items-center justify-center rounded-full p-0.5 focus:outline-none cursor-pointer transition-transform duration-[var(--md-sys-motion-duration-spatial-fast)] ease-[var(--md-sys-motion-easing-fast-spatial)] hover:scale-105"
                   @click="setMatugenEnabled(true)"
                 >
                   <div
-                    class="relative flex size-8 items-center justify-center rounded-full overflow-hidden transition-all duration-200"
+                    class="relative flex size-8 items-center justify-center rounded-full overflow-hidden transition-[box-shadow,opacity,border-color] duration-[var(--md-sys-motion-duration-effects)] ease-[var(--md-sys-motion-easing-effects)]"
                     :class="isMatugenActive
                       ? 'ring-2 ring-offset-2 ring-offset-[var(--md-sys-color-surface-container)] ring-[var(--md-sys-color-primary)] shadow-sm'
                       : 'border border-[var(--md-sys-color-outline-variant)]/40 opacity-85 hover:opacity-100'"
@@ -880,11 +897,11 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                   :aria-checked="!isMatugenActive && currentThemeSeed.toLowerCase() === preset.seed.toLowerCase()"
                   :aria-label="t('settings.presetThemeColor', { name: preset.name })"
                   :title="preset.name"
-                  class="no-state-layer relative flex size-9 items-center justify-center rounded-full p-0.5 focus:outline-none cursor-pointer transition-transform duration-150 hover:scale-105"
+                  class="no-state-layer relative flex size-9 items-center justify-center rounded-full p-0.5 focus:outline-none cursor-pointer transition-transform duration-[var(--md-sys-motion-duration-spatial-fast)] ease-[var(--md-sys-motion-easing-fast-spatial)] hover:scale-105"
                   @click="setThemeSeed(preset.seed)"
                 >
                   <div
-                    class="relative flex size-8 items-center justify-center rounded-full overflow-hidden transition-all duration-200"
+                    class="relative flex size-8 items-center justify-center rounded-full overflow-hidden transition-[box-shadow,opacity,border-color] duration-[var(--md-sys-motion-duration-effects)] ease-[var(--md-sys-motion-easing-effects)]"
                     :class="!isMatugenActive && currentThemeSeed.toLowerCase() === preset.seed.toLowerCase()
                       ? 'ring-2 ring-offset-2 ring-offset-[var(--md-sys-color-surface-container)] ring-[var(--md-sys-color-primary)] shadow-sm'
                       : 'border border-[var(--md-sys-color-outline-variant)]/40 opacity-85 hover:opacity-100'"
@@ -908,7 +925,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
 
             <!-- Row: Language Selector (M3 Selection Dialog Trigger) -->
             <div
-              class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 hover:bg-[var(--md-sys-color-surface-container-high)]/40 transition-colors cursor-pointer group"
+              class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] hover:bg-[var(--md-sys-color-surface-container-high)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] cursor-pointer group"
               role="button"
               tabindex="0"
               :aria-label="t('settings.selectLanguage')"
@@ -917,7 +934,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               @keydown.space.prevent="showLanguageDialog = true"
             >
               <div class="flex flex-col pr-2">
-                <span class="m3-title-medium text-[var(--md-sys-color-on-surface)] group-hover:text-[var(--md-sys-color-primary)] transition-colors">
+                <span class="m3-title-medium text-[var(--md-sys-color-on-surface)] group-hover:text-[var(--md-sys-color-primary)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]">
                   {{ t('settings.language') }}
                 </span>
                 <span class="m3-body-medium mt-0.5">
@@ -925,12 +942,12 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                 </span>
               </div>
               <div class="flex items-center gap-2 shrink-0 self-start sm:self-auto">
-                <div class="inline-flex items-center gap-2.5 rounded-full bg-[var(--md-sys-color-surface-container-high)] border border-[var(--md-sys-color-outline-variant)]/40 px-3.5 py-1.5 transition-all group-hover:border-[var(--md-sys-color-primary)]/60 group-hover:bg-[var(--md-sys-color-surface-container-highest)] shadow-xs">
+                <div class="inline-flex items-center gap-2.5 rounded-full bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-1.5 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] group-hover:bg-[var(--md-sys-color-surface-container-highest)]">
                   <M3Icon name="language" :size="18" class="text-[var(--md-sys-color-primary)]" />
                   <span class="m3-label-large text-[var(--md-sys-color-on-surface)] font-medium">
                     {{ currentLanguageLabel }}
                   </span>
-                  <M3Icon name="chevron_right" :size="18" class="text-[var(--md-sys-color-on-surface-variant)] opacity-70 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all" />
+                  <M3Icon name="chevron_right" :size="18" class="text-[var(--md-sys-color-on-surface-variant)] opacity-70 group-hover:opacity-100 group-hover:translate-x-0.5 transition-[transform,opacity] duration-[var(--md-sys-motion-duration-spatial-fast)] ease-[var(--md-sys-motion-easing-fast-spatial)]" />
                 </div>
               </div>
             </div>
@@ -946,9 +963,9 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </h2>
           </div>
 
-          <div class="rounded-[24px] bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/40 divide-y divide-[var(--md-sys-color-outline-variant)]/20 overflow-hidden shadow-xs">
+          <div class="flex flex-col gap-1">
             <!-- Use Quota -->
-            <div class="flex items-center justify-between gap-4 p-5">
+            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label
                   for="use-quota-switch"
@@ -968,7 +985,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Storage Saver Quality -->
-            <div class="flex items-center justify-between gap-4 p-5">
+            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label
                   for="saver-mode-switch"
@@ -988,7 +1005,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Local Deduplication Cache -->
-            <div class="flex flex-col gap-2.5 p-5">
+            <div class="flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex items-center justify-between gap-4">
                 <div class="flex flex-col pr-2">
                   <label
@@ -1011,7 +1028,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <!-- Cache count & Clear button -->
               <div
                 v-if="settings.useLocalHashCache"
-                class="flex items-center justify-between rounded-xl bg-[var(--md-sys-color-surface-container-high)]/70 px-3.5 py-2 border border-[var(--md-sys-color-outline-variant)]/30 mt-1"
+                class="flex items-center justify-between rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-2 mt-1"
               >
                 <span class="m3-label-large text-[var(--md-sys-color-on-surface)]">
                   {{ t('settings.filesCached', { count: hashCacheCount.toLocaleString() }) }}
@@ -1029,7 +1046,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Review before upload (formerly Dry Run Mode) -->
-            <div class="flex items-center justify-between gap-4 p-5">
+            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label
                   for="dry-run-switch"
@@ -1049,7 +1066,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Force Upload -->
-            <div class="flex items-center justify-between gap-4 p-5">
+            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label
                   for="force-upload-switch"
@@ -1069,7 +1086,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Try Unsupported Formats -->
-            <div class="flex items-center justify-between gap-4 p-5">
+            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label
                   for="filter-unsupported-switch"
@@ -1089,7 +1106,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Pair Apple Live Photos -->
-            <div class="flex flex-col gap-2.5 p-5">
+            <div class="flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex items-center justify-between gap-4">
                 <div class="flex flex-col pr-2">
                   <label
@@ -1112,7 +1129,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <!-- Sub-options when enabled -->
               <div
                 v-if="settings.pairLivePhotos"
-                class="flex flex-col gap-2 rounded-xl bg-[var(--md-sys-color-surface-container-high)]/70 p-3 border border-[var(--md-sys-color-outline-variant)]/30 mt-1"
+                class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] p-3 mt-1"
               >
                 <div class="flex items-center justify-between gap-3">
                   <span class="m3-body-large text-[var(--md-sys-color-on-surface)]">
@@ -1136,7 +1153,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Date from Filename -->
-            <div class="flex items-center justify-between gap-4 p-5">
+            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label
                   for="set-date-switch"
@@ -1156,7 +1173,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Exclude Pattern -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label for="exclude-pattern-input" class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                   {{ t('settings.excludePattern') }}
@@ -1189,9 +1206,9 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </h2>
           </div>
 
-          <div class="rounded-[24px] bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/40 divide-y divide-[var(--md-sys-color-outline-variant)]/20 overflow-hidden shadow-xs">
+          <div class="flex flex-col gap-1">
             <!-- Upload Threads (Compact slider, value label on right, no dot rows) -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                   {{ t('settings.backupThreads') }}
@@ -1217,7 +1234,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Bandwidth Limit (Compact slider, value label on right, no dot rows) -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                   {{ t('settings.speedLimit') }}
@@ -1244,7 +1261,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Proxy URL -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label for="proxy-input" class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                   {{ t('settings.proxyUrl') }}
@@ -1277,9 +1294,9 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </h2>
           </div>
 
-          <div class="rounded-[24px] bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/40 divide-y divide-[var(--md-sys-color-outline-variant)]/20 overflow-hidden shadow-xs">
+          <div class="flex flex-col gap-1">
             <!-- Minimize to Tray -->
-            <div class="flex items-center justify-between gap-4 p-5">
+            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label
                   for="tray-minimize-switch"
@@ -1301,27 +1318,61 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Launch on Startup -->
-            <div class="flex items-center justify-between gap-4 p-5">
-              <div class="flex flex-col pr-2">
-                <label
-                  for="startup-switch"
-                  class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
-                >
-                  {{ t('settings.launchOnStartup') }}
-                </label>
-                <span class="m3-body-medium mt-0.5">
-                  {{ t('settings.launchOnStartupSubtitle') }}
-                </span>
+            <div class="flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="flex items-center justify-between gap-4">
+                <div class="flex flex-col pr-2">
+                  <label
+                    for="startup-switch"
+                    class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
+                  >
+                    {{ t('settings.launchOnStartup') }}
+                  </label>
+                  <span class="m3-body-medium mt-0.5">
+                    {{ t('settings.launchOnStartupSubtitle') }}
+                  </span>
+                </div>
+                <M3Switch
+                  id="startup-switch"
+                  v-model="settings.launchOnStartup"
+                  :aria-label="t('settings.launchOnStartup')"
+                />
               </div>
-              <M3Switch
-                id="startup-switch"
-                v-model="settings.launchOnStartup"
-                :aria-label="t('settings.launchOnStartup')"
-              />
+
+              <!-- Startup behavior (Open window vs Minimized) when enabled -->
+              <div
+                v-if="settings.launchOnStartup"
+                class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] p-3 mt-1"
+              >
+                <span class="m3-label-large text-[var(--md-sys-color-on-surface-variant)]">
+                  {{ t('settings.launchOnStartupModeLabel') }}
+                </span>
+                <M3ButtonGroup :connected="true" class="shrink-0 self-start sm:self-auto">
+                  <M3Button
+                    size="xs"
+                    :toggle="true"
+                    :selected="!settings.launchOnStartupMinimized"
+                    :variant="!settings.launchOnStartupMinimized ? 'tonal' : 'text'"
+                    icon="open_in_new"
+                    @click="settings.launchOnStartupMinimized = false"
+                  >
+                    <span>{{ t('settings.launchOnStartupOpenWindow') }}</span>
+                  </M3Button>
+                  <M3Button
+                    size="xs"
+                    :toggle="true"
+                    :selected="settings.launchOnStartupMinimized"
+                    :variant="settings.launchOnStartupMinimized ? 'tonal' : 'text'"
+                    icon="visibility_off"
+                    @click="settings.launchOnStartupMinimized = true"
+                  >
+                    <span>{{ t('settings.launchOnStartupMinimized') }}</span>
+                  </M3Button>
+                </M3ButtonGroup>
+              </div>
             </div>
 
             <!-- Desktop Notifications -->
-            <div class="flex items-center justify-between gap-4 p-5">
+            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label
                   for="desktop-notifications-switch"
@@ -1341,7 +1392,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Automatic Update Checks -->
-            <div class="flex items-center justify-between gap-4 p-5">
+            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label
                   for="settings-auto-updates-switch"
@@ -1362,7 +1413,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Upload schedule / Quiet hours -->
-            <div class="flex flex-col gap-2.5 p-5">
+            <div class="flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex items-center justify-between gap-4">
                 <div class="flex flex-col pr-2">
                   <label
@@ -1385,14 +1436,14 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <!-- Time window range when enabled -->
               <div
                 v-if="settings.scheduleEnabled"
-                class="flex flex-col sm:flex-row items-center gap-3 rounded-xl bg-[var(--md-sys-color-surface-container-high)]/70 p-3 border border-[var(--md-sys-color-outline-variant)]/30 mt-1"
+                class="flex flex-col sm:flex-row items-center gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] p-3 mt-1"
               >
                 <div class="flex items-center gap-2">
                   <span class="m3-body-medium text-[var(--md-sys-color-on-surface)]">{{ t('settings.from') }}</span>
                   <div class="relative inline-flex items-center shrink-0">
                     <select
                       v-model.number="settings.scheduleStartHour"
-                      class="appearance-none rounded-full bg-[var(--md-sys-color-surface-container-high)] pl-3.5 pr-8 py-1.5 m3-label-large text-[var(--md-sys-color-on-surface)] border border-[var(--md-sys-color-outline-variant)]/40 hover:border-[var(--md-sys-color-on-surface)]/60 focus:outline-none focus:border-[var(--md-sys-color-primary)] focus:ring-1 focus:ring-[var(--md-sys-color-primary)] cursor-pointer transition-colors shadow-xs"
+                      class="appearance-none rounded-full bg-[var(--md-sys-color-surface-container-highest)] pl-3.5 pr-8 py-1.5 m3-label-large text-[var(--md-sys-color-on-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--md-sys-color-primary)] cursor-pointer transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
                     >
                       <option
                         v-for="h in 24"
@@ -1415,7 +1466,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                   <div class="relative inline-flex items-center shrink-0">
                     <select
                       v-model.number="settings.scheduleEndHour"
-                      class="appearance-none rounded-full bg-[var(--md-sys-color-surface-container-high)] pl-3.5 pr-8 py-1.5 m3-label-large text-[var(--md-sys-color-on-surface)] border border-[var(--md-sys-color-outline-variant)]/40 hover:border-[var(--md-sys-color-on-surface)]/60 focus:outline-none focus:border-[var(--md-sys-color-primary)] focus:ring-1 focus:ring-[var(--md-sys-color-primary)] cursor-pointer transition-colors shadow-xs"
+                      class="appearance-none rounded-full bg-[var(--md-sys-color-surface-container-highest)] pl-3.5 pr-8 py-1.5 m3-label-large text-[var(--md-sys-color-on-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--md-sys-color-primary)] cursor-pointer transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
                     >
                       <option
                         v-for="h in 24"
@@ -1442,7 +1493,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             <!-- Pause on Battery Power (shown only on laptops / battery-equipped devices) -->
             <div
               v-if="hasBattery"
-              class="flex items-center justify-between gap-4 p-5"
+              class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]"
             >
               <div class="flex flex-col pr-2">
                 <label
@@ -1473,8 +1524,8 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </h2>
           </div>
 
-          <div class="rounded-[24px] bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-error)]/30 divide-y divide-[var(--md-sys-color-outline-variant)]/20 overflow-hidden shadow-xs">
-            <div class="flex items-center justify-between gap-4 p-5">
+          <div class="flex flex-col gap-1">
+            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex flex-col pr-2">
                 <label
                   for="delete-host-switch"
@@ -1511,7 +1562,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
           <div
             ref="deleteDialogCardRef"
             tabindex="-1"
-            class="m3-dialog-card relative flex w-full max-w-[440px] flex-col gap-5 rounded-[28px] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
+            class="m3-dialog-card relative flex w-full max-w-[440px] flex-col gap-5 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="delete-confirm-title"
@@ -1519,7 +1570,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
           >
             <!-- M3E Centered Hero Icon + Headline -->
             <div class="flex flex-col items-center text-center gap-3">
-              <div class="flex size-14 items-center justify-center rounded-[20px] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]">
+              <div class="flex size-14 items-center justify-center rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]">
                 <M3Icon
                   name="delete_forever"
                   :size="28"
@@ -1543,7 +1594,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Tonal Error Warning Callout -->
-            <div class="flex items-start gap-3 rounded-[16px] bg-[var(--md-sys-color-error-container)] px-4 py-3.5 text-[var(--md-sys-color-on-error-container)]">
+            <div class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-error-container)] px-4 py-3.5 text-[var(--md-sys-color-on-error-container)]">
               <M3Icon
                 name="warning"
                 :filled="true"
@@ -1591,7 +1642,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
           <div
             ref="languageDialogCardRef"
             tabindex="-1"
-            class="m3-dialog-card relative flex w-full max-w-[400px] flex-col gap-5 rounded-[28px] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
+            class="m3-dialog-card relative flex w-full max-w-[400px] flex-col gap-5 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
             role="dialog"
             aria-modal="true"
             aria-labelledby="language-dialog-title"
@@ -1599,7 +1650,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
           >
             <!-- M3E Centered Hero Icon + Headline -->
             <div class="flex flex-col items-center text-center gap-3">
-              <div class="flex size-14 items-center justify-center rounded-[20px] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+              <div class="flex size-14 items-center justify-center rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
                 <M3Icon
                   name="language"
                   :filled="true"
@@ -1634,7 +1685,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                 type="button"
                 role="radio"
                 :aria-checked="currentLanguage === lang.code"
-                class="flex items-center justify-between gap-3 rounded-[4px] first:rounded-t-[20px] last:rounded-b-[20px] px-4 py-3.5 text-left transition-colors cursor-pointer outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)] focus-visible:outline-offset-[-3px]"
+                class="flex items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] px-4 py-3.5 text-left transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] cursor-pointer outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)] focus-visible:outline-offset-[-3px]"
                 :class="currentLanguage === lang.code
                   ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
                   : 'bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container-highest)]'"
@@ -1658,7 +1709,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
 
                 <!-- Selection Indicator -->
                 <div
-                  class="flex size-6 shrink-0 items-center justify-center rounded-full transition-colors"
+                  class="flex size-6 shrink-0 items-center justify-center rounded-full transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
                   :class="currentLanguage === lang.code
                     ? 'bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)]'
                     : 'border-2 border-[var(--md-sys-color-outline)] bg-transparent'"

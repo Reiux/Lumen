@@ -4,7 +4,7 @@ import { cn } from '@/lib/utils'
 import { Primitive, type PrimitiveProps } from 'reka-ui'
 import { type ButtonVariants, buttonVariants } from '.'
 import { vRipple } from '@/directives/ripple'
-import M3Icon from '../M3Icon.vue'
+import M3LoadingIndicator from '../M3LoadingIndicator.vue'
 
 interface Props extends PrimitiveProps {
   variant?: ButtonVariants['variant']
@@ -35,11 +35,10 @@ const props = withDefaults(defineProps<Props>(), {
       props.class
     )"
   >
-    <M3Icon
+    <M3LoadingIndicator
       v-if="loading"
-      name="progress_activity"
-      :size="16"
-      class="shrink-0 animate-spin mr-1.5"
+      size="xs"
+      class="shrink-0 mr-1.5"
     />
     <slot />
   </Primitive>

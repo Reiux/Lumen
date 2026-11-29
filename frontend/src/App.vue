@@ -1598,24 +1598,24 @@ onUnmounted(() => {
 
 <template>
   <main
-    class="relative flex h-full w-full overflow-hidden select-none bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)]"
+    class="relative flex h-full w-full flex-col min-[600px]:flex-row overflow-hidden select-none bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-on-surface)]"
     style="--wails-draggable: drag"
   >
-    <!-- Navigation Rail (M3 Expressive Style, 96px w-24 matching Android) -->
+    <!-- Navigation Rail (M3 Expressive Style, visible at width >= 600px on surface-container) -->
     <nav
-      class="flex h-full w-24 shrink-0 flex-col items-center justify-between border-r border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface)] py-4 px-2 select-none z-20"
+      class="hidden min-[600px]:flex h-full w-24 shrink-0 flex-col items-center justify-between bg-[var(--md-sys-color-surface-container)] py-4 px-2 select-none z-20"
       style="contain: layout style; --wails-draggable: drag"
       :aria-label="t('nav.ariaLabel')"
     >
       <!-- Top App Mark & Rail Items -->
       <div
-        class="flex w-full flex-col items-center gap-3"
+        class="flex w-full flex-col items-center gap-2.5"
         style="--wails-draggable: none"
       >
         <!-- Lumen Brand Mark -->
         <div
           id="rail-app-logo"
-          class="flex size-11 shrink-0 items-center justify-center cursor-pointer mb-1 bg-transparent select-none transition-transform duration-700 ease-out"
+          class="m3-rail-logo flex size-11 shrink-0 items-center justify-center cursor-pointer mb-1 bg-transparent select-none"
           :class="isSplashActive ? 'opacity-0' : 'opacity-100'"
           :style="{
             transform: `rotate(${railLogoRotation}deg)`,
@@ -1632,13 +1632,14 @@ onUnmounted(() => {
         <button
           type="button"
           data-nav-tab="upload"
-          class="nav-rail-item group relative flex flex-col items-center justify-center w-full py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-xl transition-all duration-200"
+          class="m3-nav-rail-btn nav-rail-item group relative flex flex-col items-center justify-center w-full min-h-12 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
           :title="t('nav.backup')"
           :aria-label="t('nav.backup')"
+          :aria-current="activeTab === 'upload' ? 'page' : undefined"
           @click="activeTab = 'upload'"
         >
           <div
-            class="flex items-center justify-center w-14 h-8 rounded-full transition-all duration-200"
+            class="m3-nav-pill flex items-center justify-center w-14 h-8 rounded-full"
             :class="activeTab === 'upload'
               ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
               : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/50 group-hover:text-[var(--md-sys-color-on-surface)]'"
@@ -1650,7 +1651,7 @@ onUnmounted(() => {
             />
           </div>
           <div
-            class="overflow-hidden transition-all duration-200 flex justify-center items-center"
+            class="m3-nav-label-wrap overflow-hidden flex justify-center items-center"
             :class="activeTab === 'upload' ? 'max-h-6 opacity-100 mt-1' : 'max-h-0 opacity-0 mt-0 pointer-events-none'"
           >
             <span class="m3-rail-label text-center whitespace-nowrap text-xs font-bold text-[var(--md-sys-color-on-surface)]">
@@ -1663,13 +1664,14 @@ onUnmounted(() => {
         <button
           type="button"
           data-nav-tab="folders"
-          class="nav-rail-item group relative flex flex-col items-center justify-center w-full py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-xl transition-all duration-200"
+          class="m3-nav-rail-btn nav-rail-item group relative flex flex-col items-center justify-center w-full min-h-12 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
           :title="t('nav.folders')"
           :aria-label="t('nav.folders')"
+          :aria-current="activeTab === 'folders' ? 'page' : undefined"
           @click="activeTab = 'folders'"
         >
           <div
-            class="flex items-center justify-center w-14 h-8 rounded-full transition-all duration-200"
+            class="m3-nav-pill flex items-center justify-center w-14 h-8 rounded-full"
             :class="activeTab === 'folders'
               ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
               : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/50 group-hover:text-[var(--md-sys-color-on-surface)]'"
@@ -1681,7 +1683,7 @@ onUnmounted(() => {
             />
           </div>
           <div
-            class="overflow-hidden transition-all duration-200 flex justify-center items-center"
+            class="m3-nav-label-wrap overflow-hidden flex justify-center items-center"
             :class="activeTab === 'folders' ? 'max-h-6 opacity-100 mt-1' : 'max-h-0 opacity-0 mt-0 pointer-events-none'"
           >
             <span class="m3-rail-label text-center whitespace-nowrap text-xs font-bold text-[var(--md-sys-color-on-surface)]">
@@ -1694,13 +1696,14 @@ onUnmounted(() => {
         <button
           type="button"
           data-nav-tab="activity"
-          class="nav-rail-item group relative flex flex-col items-center justify-center w-full py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-xl transition-all duration-200"
+          class="m3-nav-rail-btn nav-rail-item group relative flex flex-col items-center justify-center w-full min-h-12 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
           :title="t('nav.activity')"
           :aria-label="t('nav.activity')"
+          :aria-current="activeTab === 'activity' ? 'page' : undefined"
           @click="activeTab = 'activity'"
         >
           <div
-            class="relative flex items-center justify-center w-14 h-8 rounded-full transition-all duration-200"
+            class="m3-nav-pill relative flex items-center justify-center w-14 h-8 rounded-full"
             :class="activeTab === 'activity'
               ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
               : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/50 group-hover:text-[var(--md-sys-color-on-surface)]'"
@@ -1718,7 +1721,7 @@ onUnmounted(() => {
             </span>
           </div>
           <div
-            class="overflow-hidden transition-all duration-200 flex justify-center items-center"
+            class="m3-nav-label-wrap overflow-hidden flex justify-center items-center"
             :class="activeTab === 'activity' ? 'max-h-6 opacity-100 mt-1' : 'max-h-0 opacity-0 mt-0 pointer-events-none'"
           >
             <span class="m3-rail-label text-center whitespace-nowrap text-xs font-bold text-[var(--md-sys-color-on-surface)]">
@@ -1731,13 +1734,14 @@ onUnmounted(() => {
         <button
           type="button"
           data-nav-tab="accounts"
-          class="nav-rail-item group relative flex flex-col items-center justify-center w-full py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-xl transition-all duration-200"
+          class="m3-nav-rail-btn nav-rail-item group relative flex flex-col items-center justify-center w-full min-h-12 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
           :title="t('nav.accounts')"
           :aria-label="t('nav.accounts')"
+          :aria-current="activeTab === 'accounts' ? 'page' : undefined"
           @click="activeTab = 'accounts'"
         >
           <div
-            class="flex items-center justify-center w-14 h-8 rounded-full transition-all duration-200"
+            class="m3-nav-pill flex items-center justify-center w-14 h-8 rounded-full"
             :class="activeTab === 'accounts'
               ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
               : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/50 group-hover:text-[var(--md-sys-color-on-surface)]'"
@@ -1749,7 +1753,7 @@ onUnmounted(() => {
             />
           </div>
           <div
-            class="overflow-hidden transition-all duration-200 flex justify-center items-center"
+            class="m3-nav-label-wrap overflow-hidden flex justify-center items-center"
             :class="activeTab === 'accounts' ? 'max-h-6 opacity-100 mt-1' : 'max-h-0 opacity-0 mt-0 pointer-events-none'"
           >
             <span class="m3-rail-label text-center whitespace-nowrap text-xs font-bold text-[var(--md-sys-color-on-surface)]">
@@ -1762,13 +1766,14 @@ onUnmounted(() => {
         <button
           type="button"
           data-nav-tab="settings"
-          class="nav-rail-item group relative flex flex-col items-center justify-center w-full py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-xl transition-all duration-200"
+          class="m3-nav-rail-btn nav-rail-item group relative flex flex-col items-center justify-center w-full min-h-12 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
           :title="t('nav.settings')"
           :aria-label="t('nav.settings')"
+          :aria-current="activeTab === 'settings' ? 'page' : undefined"
           @click="activeTab = 'settings'"
         >
           <div
-            class="flex items-center justify-center w-14 h-8 rounded-full transition-all duration-200"
+            class="m3-nav-pill flex items-center justify-center w-14 h-8 rounded-full"
             :class="activeTab === 'settings'
               ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
               : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/50 group-hover:text-[var(--md-sys-color-on-surface)]'"
@@ -1780,7 +1785,7 @@ onUnmounted(() => {
             />
           </div>
           <div
-            class="overflow-hidden transition-all duration-200 flex justify-center items-center"
+            class="m3-nav-label-wrap overflow-hidden flex justify-center items-center"
             :class="activeTab === 'settings' ? 'max-h-6 opacity-100 mt-1' : 'max-h-0 opacity-0 mt-0 pointer-events-none'"
           >
             <span class="m3-rail-label text-center whitespace-nowrap text-xs font-bold text-[var(--md-sys-color-on-surface)]">
@@ -1793,13 +1798,14 @@ onUnmounted(() => {
         <button
           type="button"
           data-nav-tab="about"
-          class="nav-rail-item group relative flex flex-col items-center justify-center w-full py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-xl transition-all duration-200"
+          class="m3-nav-rail-btn nav-rail-item group relative flex flex-col items-center justify-center w-full min-h-12 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
           :title="t('nav.about')"
           :aria-label="t('nav.about')"
+          :aria-current="activeTab === 'about' ? 'page' : undefined"
           @click="activeTab = 'about'"
         >
           <div
-            class="flex items-center justify-center w-14 h-8 rounded-full transition-all duration-200"
+            class="m3-nav-pill flex items-center justify-center w-14 h-8 rounded-full"
             :class="activeTab === 'about'
               ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
               : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/50 group-hover:text-[var(--md-sys-color-on-surface)]'"
@@ -1811,7 +1817,7 @@ onUnmounted(() => {
             />
           </div>
           <div
-            class="overflow-hidden transition-all duration-200 flex justify-center items-center"
+            class="m3-nav-label-wrap overflow-hidden flex justify-center items-center"
             :class="activeTab === 'about' ? 'max-h-6 opacity-100 mt-1' : 'max-h-0 opacity-0 mt-0 pointer-events-none'"
           >
             <span class="m3-rail-label text-center whitespace-nowrap text-xs font-bold text-[var(--md-sys-color-on-surface)]">
@@ -1824,13 +1830,14 @@ onUnmounted(() => {
         <button
           v-if="devOptionsState.unlocked"
           type="button"
-          class="nav-rail-item group relative flex flex-col items-center justify-center w-full py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-xl transition-all duration-200"
+          class="m3-nav-rail-btn nav-rail-item group relative flex flex-col items-center justify-center w-full min-h-12 py-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
           :title="t('nav.developer')"
           :aria-label="t('nav.developer')"
+          :aria-current="activeTab === 'developer' ? 'page' : undefined"
           @click="activeTab = 'developer'"
         >
           <div
-            class="flex items-center justify-center w-14 h-8 rounded-full transition-all duration-200"
+            class="m3-nav-pill flex items-center justify-center w-14 h-8 rounded-full"
             :class="activeTab === 'developer'
               ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
               : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/50 group-hover:text-[var(--md-sys-color-on-surface)]'"
@@ -1842,7 +1849,7 @@ onUnmounted(() => {
             />
           </div>
           <div
-            class="overflow-hidden transition-all duration-200 flex justify-center items-center"
+            class="m3-nav-label-wrap overflow-hidden flex justify-center items-center"
             :class="activeTab === 'developer' ? 'max-h-6 opacity-100 mt-1' : 'max-h-0 opacity-0 mt-0 pointer-events-none'"
           >
             <span class="m3-rail-label text-center whitespace-nowrap text-xs font-bold text-[var(--md-sys-color-on-surface)]">
@@ -1872,10 +1879,10 @@ onUnmounted(() => {
         <button
           ref="accountTriggerRef"
           type="button"
-          class="group relative flex size-9 items-center justify-center rounded-full border bg-[var(--md-sys-color-surface-container)] p-0.5 hover:bg-[var(--md-sys-color-surface-container-high)] hover:scale-105 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)]"
+          class="m3-avatar-trigger group relative flex size-12 items-center justify-center rounded-full bg-[var(--md-sys-color-surface-container-high)] p-0.5 hover:bg-[var(--md-sys-color-surface-container-highest)] hover:scale-105 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)]"
           :class="isAccountMenuOpen
-            ? 'ring-2 ring-[var(--md-sys-color-primary)] ring-offset-2 ring-offset-[var(--md-sys-color-surface)] border-[var(--md-sys-color-primary)]'
-            : 'border-[var(--md-sys-color-outline-variant)]'"
+            ? 'ring-2 ring-[var(--md-sys-color-primary)] ring-offset-2 ring-offset-[var(--md-sys-color-surface-container)]'
+            : ''"
           :title="displaySelectedOption ? `${t('accounts.activeAccount')}: ${displaySelectedOption}` : t('accounts.noAccountSelected')"
           :aria-label="t('accounts.accountOptionsAria')"
           aria-haspopup="menu"
@@ -1883,7 +1890,7 @@ onUnmounted(() => {
           @click="isAccountMenuOpen = !isAccountMenuOpen"
         >
           <div
-            class="size-7 rounded-full flex items-center justify-center m3-label-large overflow-hidden"
+            class="size-9 rounded-full flex items-center justify-center m3-label-large overflow-hidden"
             :style="{
               backgroundColor: customAvatar ? 'transparent' : getAvatarColor(displaySelectedOption).bg,
               color: getAvatarColor(displaySelectedOption).text,
@@ -1924,7 +1931,7 @@ onUnmounted(() => {
 
     <!-- Main Content Area -->
     <section
-      class="m3-main-viewport relative flex flex-1 h-full min-w-0 flex-col overflow-hidden bg-[var(--md-sys-color-surface)]"
+      class="m3-main-viewport relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--md-sys-color-surface)]"
       :class="isSettling && 'm3-launch-settle'"
       :style="isSettling ? { '--settle-index': 2, '--launch-stagger': settleStagger + 'ms', '--wails-draggable': 'drag', contain: 'layout style' } : { '--wails-draggable': 'drag', contain: 'layout style' }"
     >
@@ -1943,7 +1950,7 @@ onUnmounted(() => {
               ? 'max-w-[1600px]'
               : ((mockState.enabled && mockState.currentView === 'results') || (!mockState.enabled && (uploadState.uploadedFiles > 0 || uploadState.results.fail.length > 0)))
                 ? 'max-w-4xl min-[1400px]:max-w-5xl'
-                : 'max-w-[768px]'"
+                : 'max-w-[1120px]'"
           >
           <!-- 1. Indexing Loading Screen (When scanner is running before upload starts) -->
           <div
@@ -1951,7 +1958,7 @@ onUnmounted(() => {
             class="h-full w-full flex flex-col items-center justify-center my-auto py-10 px-4"
             style="--wails-draggable: none"
           >
-            <div class="w-full max-w-md rounded-[32px] border border-[var(--md-sys-color-outline-variant)]/30 bg-[var(--md-sys-color-surface-container)] p-8 sm:p-10 text-center shadow-xl flex flex-col items-center justify-center gap-4">
+            <div class="w-full max-w-md rounded-[var(--md-sys-shape-corner-extra-large-increased)] bg-[var(--md-sys-color-surface-container)] p-8 sm:p-10 text-center shadow-xl flex flex-col items-center justify-center gap-4">
               <!-- M3E Shape-Morphing Loading Indicator -->
               <div class="flex items-center justify-center p-3 rounded-full bg-[var(--md-sys-color-primary-container)]/30">
                 <M3LoadingIndicator
@@ -2046,12 +2053,12 @@ onUnmounted(() => {
             class="flex h-full w-full flex-1 flex-col items-center justify-center text-center p-8 select-none my-auto"
             style="--wails-draggable: none"
           >
-            <div class="relative mb-6 flex size-28 items-center justify-center rounded-[36px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-primary)] shadow-sm transition-transform duration-300 hover:scale-105">
+            <div class="m3-shape-cookie relative mb-6 flex size-28 items-center justify-center bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] shadow-sm">
               <M3Icon
                 name="person_add"
                 :filled="true"
                 :size="56"
-                class="text-[var(--md-sys-color-primary)]"
+                class="text-[var(--md-sys-color-on-primary-container)]"
               />
             </div>
             <h1 class="m3-headline-large text-[var(--md-sys-color-on-surface)] select-none">
@@ -2111,7 +2118,7 @@ onUnmounted(() => {
             <!-- Token binding alert banner if needed -->
             <div
               v-if="tokenBindingEmail"
-              class="w-full shrink-0 rounded-[24px] border border-amber-500/30 bg-amber-500/10 p-4 mb-4 flex items-center justify-between gap-4"
+              class="w-full shrink-0 rounded-[var(--md-sys-shape-corner-large-increased)] bg-amber-500/12 p-4 mb-4 flex items-center justify-between gap-4"
               style="--wails-draggable: none"
             >
               <p class="m3-body-medium text-amber-200">
@@ -2128,125 +2135,178 @@ onUnmounted(() => {
               </M3Button>
             </div>
 
-            <!-- Big M3 Expressive Drop Card -->
-            <div
-              ref="dropZoneRef"
-              data-file-drop-target
-              data-drop-zone="regular"
-              class="drop-zone m3-drop-zone-glow group relative flex w-full min-h-[320px] flex-col items-center justify-center p-10 text-center shadow-lg cursor-default select-none"
-              :class="[
-                isUploadBlocked
-                  ? 'is-disabled opacity-50 pointer-events-none border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container)]'
-                  : isDraggingFiles
-                    ? 'is-dragging border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] shadow-2xl ring-4 ring-[var(--md-sys-color-primary)]/20'
-                    : 'border-[var(--md-sys-color-outline)] bg-[var(--md-sys-color-surface-container)] hover:border-[var(--md-sys-color-primary)]/70',
-              ]"
-              style="--wails-draggable: none"
-              @dragenter.prevent="onDropZoneDragEnter"
-              @dragover.prevent="onDropZoneDragOver"
-              @dragleave.prevent="onDropZoneDragLeave"
-              @drop.prevent="onDropZoneDrop"
-              @click="clearDragState"
-            >
-              <!-- Persistent M3E Morphing Icon Tile (80x80: 24px resting -> 40px exact circle on drag-over) -->
+            <!-- Adaptive Two-Pane Layout (>= 840px: Primary Drop Zone + Supporting Readiness Panel) -->
+            <div class="flex flex-col min-[840px]:grid min-[840px]:grid-cols-[minmax(0,1fr)_340px] gap-6 min-[840px]:items-start w-full">
+              <!-- Primary Pane: Big M3 Expressive Drop Card -->
               <div
-                class="m3-drop-zone-icon pointer-events-none flex size-20 items-center justify-center mb-5"
-                :class="
-                  isDraggingFiles
-                    ? 'is-dragging bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-lg'
-                    : 'bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-primary)] group-hover:bg-[var(--md-sys-color-primary-container)] group-hover:text-[var(--md-sys-color-on-primary-container)]'
-                "
-              >
-                <M3Icon
-                  :name="isDraggingFiles ? 'arrow_downward' : 'add_photo_alternate'"
-                  :filled="isDraggingFiles"
-                  :size="isDraggingFiles ? 40 : 36"
-                />
-              </div>
-
-              <!-- Headline & Supporting Copy -->
-              <h2
-                class="m3-headline-small pointer-events-none select-none"
-                :class="isDraggingFiles ? 'text-[var(--md-sys-color-on-primary-container)]' : 'text-[var(--md-sys-color-on-surface)]'"
-              >
-                {{ isDraggingFiles ? t('backup.dropFiles') : t('dropzone.readyToBackup') }}
-              </h2>
-
-              <p
-                class="m3-body-medium pointer-events-none mt-1.5 max-w-[384px] select-none"
-                :class="isDraggingFiles ? '!text-[var(--md-sys-color-on-primary-container)]/85' : ''"
-              >
-                {{ isDraggingFiles ? t('backup.releaseFiles') : t('backup.dragPrompt') }}
-              </p>
-
-              <!-- Action buttons (collapsed & hidden smoothly while dragging over so icon + text center vertically) -->
-              <div
-                class="m3-drop-zone-actions flex flex-col items-center gap-3 overflow-hidden z-10"
-                :class="
-                  isDraggingFiles
-                    ? 'max-h-0 pt-0 pb-0 px-3 opacity-0 scale-95 pointer-events-none'
-                    : 'max-h-40 pt-6 pb-1 px-3 opacity-100 scale-100'
-                "
+                ref="dropZoneRef"
+                data-file-drop-target
+                data-drop-zone="regular"
+                class="drop-zone m3-drop-zone-glow group relative flex w-full min-h-[340px] flex-col items-center justify-center p-8 sm:p-10 text-center shadow-lg cursor-default select-none"
+                :class="[
+                  isUploadBlocked
+                    ? 'is-disabled opacity-50 pointer-events-none border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container)]'
+                    : isDraggingFiles
+                      ? 'is-dragging border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)] shadow-2xl ring-4 ring-[var(--md-sys-color-primary)]/20'
+                      : 'border-[var(--md-sys-color-outline)] bg-[var(--md-sys-color-surface-container)] hover:border-[var(--md-sys-color-primary)]/70',
+                ]"
                 style="--wails-draggable: none"
+                @dragenter.prevent="onDropZoneDragEnter"
+                @dragover.prevent="onDropZoneDragOver"
+                @dragleave.prevent="onDropZoneDragLeave"
+                @drop.prevent="onDropZoneDrop"
+                @click="clearDragState"
               >
-                <!-- Connected button group (segmented) for Choose from Files / Choose folder -->
-                <M3ButtonGroup :connected="true">
-                  <M3Button
-                    variant="filled"
-                    size="m"
-                    icon="add"
-                    :disabled="isPickingMedia || isUploadBlocked"
-                    @click="handlePickFiles"
-                  >
-                    <span>{{ t('backup.chooseFromFiles') }}</span>
-                  </M3Button>
-
-                  <M3Button
-                    variant="tonal"
-                    size="m"
-                    icon="folder"
-                    :disabled="isPickingMedia || isUploadBlocked"
-                    @click="handlePickFolder"
-                  >
-                    <span>{{ t('backup.chooseFolder') }}</span>
-                  </M3Button>
-                </M3ButtonGroup>
-
-                <!-- Album Option Button -->
-                <M3Button
-                  variant="tonal"
-                  size="s"
-                  icon="folder_special"
-                  :disabled="isUploadBlocked"
-                  :title="t('backup.albumButtonTitle')"
-                  @click="openAlbumPrompt"
-                >
-                  <span>{{ t('backup.albumPrefix', { name: albumDisplayLabel }) }}</span>
-                </M3Button>
-              </div>
-            </div>
-
-            <!-- Below the card: one slim row -->
-            <div class="mt-8 flex items-center justify-between m3-body-medium px-4 select-none">
-              <div class="flex items-center gap-2.5">
-                <span class="flex items-center space-x-1.5">
-                  <span class="size-2 rounded-full bg-[var(--md-sys-color-primary)]"></span>
-                  <span class="m3-label-large text-[var(--md-sys-color-on-surface)]">{{ displaySelectedOption || t('backup.noAccountSelected') }}</span>
-                </span>
-                <span
-                  class="rounded-full border px-2.5 py-0.5 m3-label-small transition-colors inline-flex items-center"
+                <!-- Persistent M3E Morphing Icon Tile (80x80: 24px resting -> 40px exact circle on drag-over) -->
+                <div
+                  class="m3-drop-zone-icon pointer-events-none flex size-20 items-center justify-center mb-5"
                   :class="
-                    preferencesState.useQuota
-                      ? 'bg-[var(--md-sys-color-error-container)] border-[var(--md-sys-color-error)]/40 text-[var(--md-sys-color-on-error-container)]'
-                      : preferencesState.saver
-                        ? 'bg-[var(--md-sys-color-tertiary-container)] border-[var(--md-sys-color-tertiary)]/40 text-[var(--md-sys-color-on-tertiary-container)]'
-                        : 'bg-[var(--md-sys-color-primary-container)] border-[var(--md-sys-color-primary)]/40 text-[var(--md-sys-color-on-primary-container)]'
+                    isDraggingFiles
+                      ? 'is-dragging bg-[var(--md-sys-color-primary)] text-[var(--md-sys-color-on-primary)] shadow-lg'
+                      : 'bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-primary)] group-hover:bg-[var(--md-sys-color-primary-container)] group-hover:text-[var(--md-sys-color-on-primary-container)]'
                   "
                 >
-                  {{ qualityModeLabel }}
-                </span>
+                  <M3Icon
+                    :name="isDraggingFiles ? 'arrow_downward' : 'add_photo_alternate'"
+                    :filled="isDraggingFiles"
+                    :size="isDraggingFiles ? 40 : 36"
+                  />
+                </div>
+
+                <!-- Headline & Supporting Copy -->
+                <h2
+                  class="m3-headline-small pointer-events-none select-none"
+                  :class="isDraggingFiles ? 'text-[var(--md-sys-color-on-primary-container)]' : 'text-[var(--md-sys-color-on-surface)]'"
+                >
+                  {{ isDraggingFiles ? t('backup.dropFiles') : t('dropzone.readyToBackup') }}
+                </h2>
+
+                <p
+                  class="m3-body-medium pointer-events-none mt-1.5 max-w-[384px] select-none"
+                  :class="isDraggingFiles ? '!text-[var(--md-sys-color-on-primary-container)]/85' : ''"
+                >
+                  {{ isDraggingFiles ? t('backup.releaseFiles') : t('backup.dragPrompt') }}
+                </p>
+
+                <!-- Action buttons (collapsed & hidden smoothly while dragging over so icon + text center vertically) -->
+                <div
+                  class="m3-drop-zone-actions flex flex-col items-center gap-3 overflow-hidden z-10"
+                  :class="
+                    isDraggingFiles
+                      ? 'max-h-0 pt-0 pb-0 px-3 opacity-0 scale-95 pointer-events-none'
+                      : 'max-h-40 pt-6 pb-1 px-3 opacity-100 scale-100'
+                  "
+                  style="--wails-draggable: none"
+                >
+                  <!-- Connected button group (segmented) for Choose from Files / Choose folder -->
+                  <M3ButtonGroup :connected="true">
+                    <M3Button
+                      variant="filled"
+                      size="m"
+                      icon="add"
+                      :disabled="isPickingMedia || isUploadBlocked"
+                      @click="handlePickFiles"
+                    >
+                      <span>{{ t('backup.chooseFromFiles') }}</span>
+                    </M3Button>
+
+                    <M3Button
+                      variant="tonal"
+                      size="m"
+                      icon="folder"
+                      :disabled="isPickingMedia || isUploadBlocked"
+                      @click="handlePickFolder"
+                    >
+                      <span>{{ t('backup.chooseFolder') }}</span>
+                    </M3Button>
+                  </M3ButtonGroup>
+
+                  <!-- Album Option Button -->
+                  <M3Button
+                    variant="tonal"
+                    size="s"
+                    icon="folder_special"
+                    :disabled="isUploadBlocked"
+                    :title="t('backup.albumButtonTitle')"
+                    @click="openAlbumPrompt"
+                  >
+                    <span>{{ t('backup.albumPrefix', { name: albumDisplayLabel }) }}</span>
+                  </M3Button>
+                </div>
               </div>
-              <span>{{ t('backup.credentialsStay') }}</span>
+
+              <!-- Supporting Pane: Readiness & Active Session Summary -->
+              <aside class="flex flex-col gap-4 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-5 select-none">
+                <!-- Active Account Header with Expressive Cookie Badge -->
+                <div class="flex items-center gap-3.5 min-w-0">
+                  <div class="m3-shape-cookie flex size-12 shrink-0 items-center justify-center bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+                    <M3Icon
+                      name="cloud_done"
+                      :filled="true"
+                      :size="24"
+                    />
+                  </div>
+                  <div class="flex flex-col min-w-0">
+                    <span class="m3-label-small text-[var(--md-sys-color-primary)]">
+                      {{ t('accounts.activeAccount') }}
+                    </span>
+                    <span class="m3-title-medium text-[var(--md-sys-color-on-surface)] truncate">
+                      {{ displaySelectedOption ? displayNameFromEmail(displaySelectedOption) : t('backup.noAccountSelected') }}
+                    </span>
+                    <span
+                      v-if="displaySelectedOption"
+                      class="m3-body-medium truncate"
+                    >
+                      {{ displaySelectedOption }}
+                    </span>
+                  </div>
+                </div>
+
+                <!-- Nested Tonal Status Tiles (outer 28px - 20px padding -> 12px inner) -->
+                <div class="flex flex-col gap-2.5">
+                  <div class="flex items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-3">
+                    <span class="m3-body-medium">{{ t('backup.featureQualityModes') }}</span>
+                    <span
+                      class="m3-surface-transition rounded-full px-2.5 py-0.5 m3-label-small inline-flex items-center shrink-0"
+                      :class="
+                        preferencesState.useQuota
+                          ? 'bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]'
+                          : preferencesState.saver
+                            ? 'bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)]'
+                            : 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
+                      "
+                    >
+                      {{ qualityModeLabel }}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    class="m3-surface-transition flex w-full items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-3 text-left hover:bg-[var(--md-sys-color-surface-container-highest)] cursor-pointer"
+                    :disabled="isUploadBlocked"
+                    :title="t('backup.albumButtonTitle')"
+                    @click="openAlbumPrompt"
+                  >
+                    <span class="m3-body-medium shrink-0">{{ t('backup.featureAlbumOrg') }}</span>
+                    <span class="m3-label-large text-[var(--md-sys-color-on-surface)] truncate">
+                      {{ albumDisplayLabel }}
+                    </span>
+                  </button>
+
+                  <div class="flex items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-3">
+                    <span class="m3-body-medium">{{ t('activity.processedThisSession') }}</span>
+                    <span class="m3-label-large tabular-nums text-[var(--md-sys-color-on-surface)]">
+                      {{ t('activity.filesCount', { count: displayProcessedCount }) }}
+                    </span>
+                  </div>
+                </div>
+
+                <!-- Local Credentials Footnote -->
+                <div class="flex items-center gap-2 px-1 m3-body-medium">
+                  <M3Icon name="verified_user" :size="16" class="shrink-0 text-[var(--md-sys-color-primary)]" />
+                  <span>{{ t('backup.credentialsStay') }}</span>
+                </div>
+              </aside>
             </div>
           </div>
         </div>
@@ -2291,14 +2351,14 @@ onUnmounted(() => {
               <div class="flex flex-col gap-6">
                 <!-- Health Status Banner (Task 11: plain language) -->
                 <div
-                  class="flex items-center justify-between gap-4 rounded-[28px] border p-5 shadow-xs"
+                  class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-large)] p-5"
                   :class="logProblemCount > 0
-                    ? 'border-[var(--md-sys-color-error)]/40 bg-[var(--md-sys-color-error-container)]/30 text-[var(--md-sys-color-on-surface)]'
-                    : 'border-[var(--md-sys-color-success)]/40 bg-[var(--md-sys-color-success-container)]/30 text-[var(--md-sys-color-on-surface)]'"
+                    ? 'bg-[var(--md-sys-color-error-container)]/35 text-[var(--md-sys-color-on-surface)]'
+                    : 'bg-[var(--md-sys-color-success-container)]/35 text-[var(--md-sys-color-on-surface)]'"
                 >
                   <div class="flex items-center gap-3.5 min-w-0">
                     <div
-                      class="flex size-11 shrink-0 items-center justify-center rounded-2xl shadow-xs"
+                      class="flex size-11 shrink-0 items-center justify-center rounded-[var(--md-sys-shape-corner-medium)]"
                       :class="logProblemCount > 0
                         ? 'bg-[var(--md-sys-color-error)] text-[var(--md-sys-color-on-error)]'
                         : 'bg-[var(--md-sys-color-success)] text-[var(--md-sys-color-on-success)]'"
@@ -2321,7 +2381,7 @@ onUnmounted(() => {
 
                 <!-- Session Counters -->
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div class="flex flex-col gap-2 rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-5 shadow-xs">
+                  <div class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-5">
                     <div class="flex items-center gap-2 text-[var(--md-sys-color-primary)]">
                       <M3Icon name="history" :size="20" />
                       <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">{{ t('activity.backupSession') }}</span>
@@ -2335,7 +2395,7 @@ onUnmounted(() => {
                     </div>
                   </div>
 
-                  <div class="flex flex-col gap-2 rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-5 shadow-xs">
+                  <div class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-5">
                     <div class="flex items-center gap-2 text-[var(--md-sys-color-primary)]">
                       <M3Icon name="fingerprint" :size="20" />
                       <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">{{ t('activity.dedupCache') }}</span>
@@ -2351,7 +2411,7 @@ onUnmounted(() => {
                 </div>
 
                 <!-- Problems (Task 4c: Classified errors with plain-language recovery action) -->
-                <div class="flex flex-col gap-3 rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs">
+                <div class="flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-6">
                   <div class="flex items-center justify-between">
                     <div class="flex items-center gap-2 text-[var(--md-sys-color-error)]">
                       <M3Icon name="report_problem" :size="20" />
@@ -2379,7 +2439,7 @@ onUnmounted(() => {
                     <div
                       v-for="prob in displayProblems"
                       :key="prob.id"
-                      class="flex flex-col gap-2 rounded-[20px] border border-[var(--md-sys-color-error)]/30 bg-[var(--md-sys-color-surface-container-low)] p-4 shadow-xs"
+                      class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-large)] bg-[var(--md-sys-color-surface-container-high)] p-4"
                     >
                       <div class="flex items-center justify-between gap-3">
                         <div class="flex items-center gap-2 min-w-0">
@@ -2401,7 +2461,7 @@ onUnmounted(() => {
 
                       <div
                         v-if="prob.suggestedAction || formatProblemAction(prob)"
-                        class="flex items-start gap-2 rounded-xl bg-[var(--md-sys-color-surface-container-high)] p-3 m3-body-medium"
+                        class="flex items-start gap-2 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-highest)] p-3 m3-body-medium"
                       >
                         <M3Icon
                           name="lightbulb"
@@ -2417,9 +2477,11 @@ onUnmounted(() => {
 
                     <div
                       v-if="displayProblems.length === 0"
-                      class="flex flex-col items-center justify-center p-6 text-center m3-body-medium"
+                      class="flex flex-col items-center justify-center gap-2.5 p-6 text-center m3-body-medium"
                     >
-                      <M3Icon name="check_circle" :size="24" class="mb-1 text-[var(--md-sys-color-success)]" />
+                      <div class="m3-shape-scallop flex size-12 items-center justify-center bg-[var(--md-sys-color-success-container)] text-[var(--md-sys-color-on-success-container)]">
+                        <M3Icon name="check_circle" :filled="true" :size="24" />
+                      </div>
                       <span>{{ t('activity.noProblems') }}</span>
                     </div>
                   </div>
@@ -2429,7 +2491,7 @@ onUnmounted(() => {
               <!-- Column 2: Backup history -->
               <div class="flex flex-col gap-6">
                 <!-- Backup History -->
-                <div class="flex flex-col gap-3 rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs">
+                <div class="flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-6">
                   <div class="flex items-center justify-between">
                     <div class="flex items-center gap-2 text-[var(--md-sys-color-primary)]">
                       <M3Icon name="cloud_done" :size="20" />
@@ -2456,15 +2518,15 @@ onUnmounted(() => {
                     <div
                       v-for="batch in displayBatches"
                       :key="batch.runId"
-                      class="rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] border border-[var(--md-sys-color-outline-variant)]/30 overflow-hidden shadow-xs transition-all duration-200"
+                      class="m3-surface-transition rounded-[var(--md-sys-shape-corner-large)] bg-[var(--md-sys-color-surface-container-low)] overflow-hidden"
                     >
                       <!-- Main Clickable Batch Row -->
                       <div
-                        class="flex items-center justify-between gap-4 p-4 cursor-pointer hover:bg-[var(--md-sys-color-surface-container-high)]/60 transition-colors"
+                        class="m3-surface-transition flex items-center justify-between gap-4 p-4 cursor-pointer hover:bg-[var(--md-sys-color-surface-container-high)]/70"
                         @click="toggleRunExpand(batch.runId)"
                       >
                         <div class="flex items-center gap-3.5 min-w-0">
-                          <div class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+                          <div class="flex size-10 shrink-0 items-center justify-center rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
                             <M3Icon name="backup" :size="20" />
                           </div>
                           <div class="flex flex-col min-w-0">
@@ -2494,7 +2556,7 @@ onUnmounted(() => {
                           <M3Icon
                             name="expand_more"
                             :size="20"
-                            class="text-[var(--md-sys-color-on-surface-variant)] transition-transform duration-200"
+                            class="m3-expand-chevron text-[var(--md-sys-color-on-surface-variant)]"
                             :class="selectedRunId === batch.runId ? 'rotate-180' : ''"
                           />
                         </div>
@@ -2502,7 +2564,7 @@ onUnmounted(() => {
 
                       <!-- Expandable Files in Run with M3E spring transition -->
                       <div
-                        class="grid transition-all duration-300 ease-[cubic-bezier(0.05,0.7,0.1,1.0)]"
+                        class="m3-expand-collapse grid"
                         :class="selectedRunId === batch.runId ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'"
                       >
                         <div class="overflow-hidden">
@@ -2523,7 +2585,7 @@ onUnmounted(() => {
                               <div
                                 v-for="file in getRunFiles(batch.runId)"
                                 :key="file.id"
-                                class="flex items-center justify-between gap-3 rounded-xl bg-[var(--md-sys-color-surface-container-high)]/50 px-3 py-2 border border-[var(--md-sys-color-outline-variant)]/20"
+                                class="flex items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-high)] px-3 py-2"
                               >
                                 <div class="flex items-center gap-2.5 min-w-0 flex-1">
                                   <M3Icon
@@ -2560,9 +2622,12 @@ onUnmounted(() => {
 
                     <div
                       v-if="displayBatches.length === 0"
-                      class="p-6 text-center m3-body-medium"
+                      class="flex flex-col items-center justify-center gap-2.5 p-6 text-center m3-body-medium"
                     >
-                      {{ t('activity.noRecentBatches') }}
+                      <div class="m3-shape-scallop flex size-12 items-center justify-center bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)]">
+                        <M3Icon name="cloud_done" :size="22" />
+                      </div>
+                      <span>{{ t('activity.noRecentBatches') }}</span>
                     </div>
                   </div>
                 </div>
@@ -2612,7 +2677,7 @@ onUnmounted(() => {
               <!-- Left Column: Active Account Card -->
               <div
                 v-if="displaySelectedOption"
-                class="flex flex-col gap-4 rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs"
+                class="flex flex-col gap-4 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-6"
               >
                 <div class="flex items-center justify-between border-b border-[var(--md-sys-color-outline-variant)]/30 pb-3">
                   <span class="m3-label-small text-[var(--md-sys-color-primary)]">
@@ -2626,7 +2691,7 @@ onUnmounted(() => {
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div class="flex items-center gap-4 min-w-0">
                     <div
-                      class="group/avatar relative size-16 shrink-0 cursor-pointer overflow-hidden rounded-[22px] border border-[var(--md-sys-color-outline-variant)] shadow-inner transition-transform hover:scale-105"
+                      class="m3-avatar-trigger group/avatar relative size-16 shrink-0 cursor-pointer overflow-hidden rounded-[var(--md-sys-shape-corner-large)] shadow-inner hover:scale-105"
                       :style="{
                         backgroundColor: customAvatar ? 'transparent' : getAvatarColor(displaySelectedOption).bg,
                         color: getAvatarColor(displaySelectedOption).text,
@@ -2649,7 +2714,7 @@ onUnmounted(() => {
                       >
                         {{ getEmailInitial(displaySelectedOption) }}
                       </span>
-                      <div class="absolute inset-0 flex items-center justify-center bg-black/60 opacity-0 group-hover/avatar:opacity-100 transition-opacity">
+                      <div class="m3-avatar-overlay absolute inset-0 flex items-center justify-center bg-black/60 opacity-0 group-hover/avatar:opacity-100">
                         <M3Icon
                           name="photo_camera"
                           :size="18"
@@ -2694,24 +2759,28 @@ onUnmounted(() => {
               <!-- Prompt if no account active -->
               <div
                 v-else
-                class="flex flex-col items-center justify-center p-8 text-center rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)]"
+                class="flex flex-col items-center justify-center gap-2 p-8 text-center rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)]"
               >
-                <M3Icon name="no_accounts" :size="36" class="mb-2 text-[var(--md-sys-color-outline)]" />
+                <div class="m3-shape-cookie mb-1 flex size-16 items-center justify-center bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)]">
+                  <M3Icon name="no_accounts" :size="32" />
+                </div>
                 <p class="m3-title-medium text-[var(--md-sys-color-on-surface)]">{{ t('accounts.noAccountSelected') }}</p>
-                <p class="m3-body-medium mt-1">{{ t('accounts.signInPrompt') }}</p>
+                <p class="m3-body-medium">{{ t('accounts.signInPrompt') }}</p>
               </div>
 
               <!-- Right Column: Connected Accounts List -->
-              <div class="flex flex-col gap-3 rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs">
+              <div class="flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-6">
                 <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)]">
                   {{ t('accounts.connectedAccounts') }} ({{ displayOptions.length }})
                 </h2>
 
                 <div
                   v-if="displayOptions.length === 0"
-                  class="flex flex-col items-center justify-center p-8 text-center m3-body-medium"
+                  class="flex flex-col items-center justify-center gap-2 p-8 text-center m3-body-medium"
                 >
-                  <M3Icon name="no_accounts" :size="36" class="mb-2 text-[var(--md-sys-color-outline)]" />
+                  <div class="m3-shape-cookie mb-1 flex size-16 items-center justify-center bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)]">
+                    <M3Icon name="no_accounts" :size="32" />
+                  </div>
                   <p>{{ t('accounts.noAccountsYet') }}</p>
                   <M3Button
                     variant="filled"
@@ -2843,6 +2912,169 @@ onUnmounted(() => {
       </Transition>
     </section>
 
+    <!-- Bottom Navigation Bar (M3 Expressive Style, visible at compact width < 600px) -->
+    <nav
+      class="flex min-[600px]:hidden h-16 w-full shrink-0 items-center justify-around bg-[var(--md-sys-color-surface-container)] px-1 select-none z-20"
+      style="--wails-draggable: none"
+      :aria-label="t('nav.ariaLabel')"
+    >
+      <button
+        type="button"
+        data-nav-tab="upload"
+        class="m3-nav-rail-btn group relative flex flex-1 min-w-[48px] min-h-[48px] h-full flex-col items-center justify-center gap-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
+        :title="t('nav.backup')"
+        :aria-label="t('nav.backup')"
+        :aria-current="activeTab === 'upload' ? 'page' : undefined"
+        @click="activeTab = 'upload'"
+      >
+        <div
+          class="m3-nav-pill flex items-center justify-center w-14 h-8 rounded-full"
+          :class="activeTab === 'upload'
+            ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+            : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/60 group-hover:text-[var(--md-sys-color-on-surface)]'"
+        >
+          <M3Icon name="cloud_upload" :filled="activeTab === 'upload'" :size="22" />
+        </div>
+        <span
+          class="m3-rail-label truncate max-w-full px-1"
+          :class="activeTab === 'upload' ? 'font-bold text-[var(--md-sys-color-on-surface)]' : 'text-[var(--md-sys-color-on-surface-variant)]'"
+        >
+          {{ t('nav.backup') }}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        data-nav-tab="folders"
+        class="m3-nav-rail-btn group relative flex flex-1 min-w-[48px] min-h-[48px] h-full flex-col items-center justify-center gap-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
+        :title="t('nav.folders')"
+        :aria-label="t('nav.folders')"
+        :aria-current="activeTab === 'folders' ? 'page' : undefined"
+        @click="activeTab = 'folders'"
+      >
+        <div
+          class="m3-nav-pill flex items-center justify-center w-14 h-8 rounded-full"
+          :class="activeTab === 'folders'
+            ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+            : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/60 group-hover:text-[var(--md-sys-color-on-surface)]'"
+        >
+          <M3Icon name="folder" :filled="activeTab === 'folders'" :size="22" />
+        </div>
+        <span
+          class="m3-rail-label truncate max-w-full px-1"
+          :class="activeTab === 'folders' ? 'font-bold text-[var(--md-sys-color-on-surface)]' : 'text-[var(--md-sys-color-on-surface-variant)]'"
+        >
+          {{ t('nav.folders') }}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        data-nav-tab="activity"
+        class="m3-nav-rail-btn group relative flex flex-1 min-w-[48px] min-h-[48px] h-full flex-col items-center justify-center gap-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
+        :title="t('nav.activity')"
+        :aria-label="t('nav.activity')"
+        :aria-current="activeTab === 'activity' ? 'page' : undefined"
+        @click="activeTab = 'activity'"
+      >
+        <div
+          class="m3-nav-pill relative flex items-center justify-center w-14 h-8 rounded-full"
+          :class="activeTab === 'activity'
+            ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+            : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/60 group-hover:text-[var(--md-sys-color-on-surface)]'"
+        >
+          <M3Icon name="list_alt" :filled="activeTab === 'activity'" :size="22" />
+          <span
+            v-if="logProblemCount > 0"
+            class="absolute -top-0.5 right-2 flex size-3.5 items-center justify-center rounded-full bg-[var(--md-sys-color-error)] m3-badge-label text-[var(--md-sys-color-on-error)]"
+          >
+            {{ logProblemCount > 9 ? '9+' : logProblemCount }}
+          </span>
+        </div>
+        <span
+          class="m3-rail-label truncate max-w-full px-1"
+          :class="activeTab === 'activity' ? 'font-bold text-[var(--md-sys-color-on-surface)]' : 'text-[var(--md-sys-color-on-surface-variant)]'"
+        >
+          {{ t('nav.activity') }}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        data-nav-tab="accounts"
+        class="m3-nav-rail-btn group relative flex flex-1 min-w-[48px] min-h-[48px] h-full flex-col items-center justify-center gap-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
+        :title="t('nav.accounts')"
+        :aria-label="t('nav.accounts')"
+        :aria-current="activeTab === 'accounts' ? 'page' : undefined"
+        @click="activeTab = 'accounts'"
+      >
+        <div
+          class="m3-nav-pill flex items-center justify-center w-14 h-8 rounded-full"
+          :class="activeTab === 'accounts'
+            ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+            : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/60 group-hover:text-[var(--md-sys-color-on-surface)]'"
+        >
+          <M3Icon name="manage_accounts" :filled="activeTab === 'accounts'" :size="22" />
+        </div>
+        <span
+          class="m3-rail-label truncate max-w-full px-1"
+          :class="activeTab === 'accounts' ? 'font-bold text-[var(--md-sys-color-on-surface)]' : 'text-[var(--md-sys-color-on-surface-variant)]'"
+        >
+          {{ t('nav.accounts') }}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        data-nav-tab="settings"
+        class="m3-nav-rail-btn group relative flex flex-1 min-w-[48px] min-h-[48px] h-full flex-col items-center justify-center gap-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
+        :title="t('nav.settings')"
+        :aria-label="t('nav.settings')"
+        :aria-current="activeTab === 'settings' ? 'page' : undefined"
+        @click="activeTab = 'settings'"
+      >
+        <div
+          class="m3-nav-pill flex items-center justify-center w-14 h-8 rounded-full"
+          :class="activeTab === 'settings'
+            ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+            : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/60 group-hover:text-[var(--md-sys-color-on-surface)]'"
+        >
+          <M3Icon name="settings" :filled="activeTab === 'settings'" :size="22" />
+        </div>
+        <span
+          class="m3-rail-label truncate max-w-full px-1"
+          :class="activeTab === 'settings' ? 'font-bold text-[var(--md-sys-color-on-surface)]' : 'text-[var(--md-sys-color-on-surface-variant)]'"
+        >
+          {{ t('nav.settings') }}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        data-nav-tab="about"
+        class="m3-nav-rail-btn group relative flex flex-1 min-w-[48px] min-h-[48px] h-full flex-col items-center justify-center gap-0.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--md-sys-color-primary)] rounded-[var(--md-sys-shape-corner-medium)]"
+        :title="t('nav.about')"
+        :aria-label="t('nav.about')"
+        :aria-current="activeTab === 'about' ? 'page' : undefined"
+        @click="activeTab = 'about'"
+      >
+        <div
+          class="m3-nav-pill flex items-center justify-center w-14 h-8 rounded-full"
+          :class="activeTab === 'about'
+            ? 'bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]'
+            : 'text-[var(--md-sys-color-on-surface-variant)] group-hover:bg-[var(--md-sys-color-surface-container-high)]/60 group-hover:text-[var(--md-sys-color-on-surface)]'"
+        >
+          <M3Icon name="info" :filled="activeTab === 'about'" :size="22" />
+        </div>
+        <span
+          class="m3-rail-label truncate max-w-full px-1"
+          :class="activeTab === 'about' ? 'font-bold text-[var(--md-sys-color-on-surface)]' : 'text-[var(--md-sys-color-on-surface-variant)]'"
+        >
+          {{ t('nav.about') }}
+        </span>
+      </button>
+    </nav>
+
     <!-- Add Account Dialog -->
     <GoogleAuthSetup
       v-model:open="isAccountSetupOpen"
@@ -2861,7 +3093,7 @@ onUnmounted(() => {
           <div
             ref="albumDialogCardRef"
             tabindex="-1"
-            class="m3-dialog-card relative flex w-full max-w-[460px] flex-col gap-5 rounded-[28px] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
+            class="m3-dialog-card relative flex w-full max-w-[460px] flex-col gap-5 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
             role="dialog"
             aria-modal="true"
             aria-labelledby="album-dialog-title"
@@ -2870,7 +3102,7 @@ onUnmounted(() => {
           >
             <!-- M3E Centered Hero Icon + Headline -->
             <div class="flex flex-col items-center text-center gap-3">
-              <div class="flex size-14 items-center justify-center rounded-[20px] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+              <div class="m3-shape-scallop flex size-14 items-center justify-center bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
                 <M3Icon
                   name="folder_special"
                   :filled="true"
@@ -2957,7 +3189,7 @@ onUnmounted(() => {
                 </button>
                 <div
                   v-if="showAlbumKeyHelp"
-                  class="mt-2 p-3.5 rounded-[16px] bg-[var(--md-sys-color-surface-container)] m3-body-medium text-[var(--md-sys-color-on-surface-variant)] whitespace-normal break-words leading-relaxed"
+                  class="mt-2 p-3.5 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container)] m3-body-medium text-[var(--md-sys-color-on-surface-variant)] whitespace-normal break-words leading-relaxed"
                 >
                   {{ t('dialogs.album.keyHelp') }}
                 </div>
@@ -2966,7 +3198,7 @@ onUnmounted(() => {
               <!-- Editable Nickname if using an AF1Qip album key -->
               <div
                 v-if="isInputAnAlbumKey"
-                class="flex flex-col gap-2 rounded-[20px] bg-[var(--md-sys-color-surface-container)] p-4 text-left mt-1"
+                class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-large)] bg-[var(--md-sys-color-surface-container)] p-4 text-left mt-1"
               >
                 <div class="flex flex-col gap-0.5">
                   <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
@@ -3096,3 +3328,48 @@ onUnmounted(() => {
     />
   </main>
 </template>
+
+<style scoped>
+.m3-rail-logo {
+  transition: transform var(--md-sys-motion-spatial-slow),
+              opacity var(--md-sys-motion-effects);
+}
+
+.m3-nav-rail-btn,
+.m3-nav-pill {
+  transition: transform var(--md-sys-motion-spatial-fast),
+              border-radius var(--md-sys-motion-spatial-fast),
+              background-color var(--md-sys-motion-effects-fast),
+              color var(--md-sys-motion-effects-fast);
+}
+
+.m3-nav-label-wrap {
+  transition: max-height var(--md-sys-motion-spatial-fast),
+              margin-top var(--md-sys-motion-spatial-fast),
+              opacity var(--md-sys-motion-effects-fast);
+}
+
+.m3-avatar-trigger {
+  transition: transform var(--md-sys-motion-spatial-fast),
+              background-color var(--md-sys-motion-effects-fast),
+              box-shadow var(--md-sys-motion-effects-fast);
+}
+
+.m3-avatar-overlay {
+  transition: opacity var(--md-sys-motion-effects-fast);
+}
+
+.m3-surface-transition {
+  transition: background-color var(--md-sys-motion-effects-fast),
+              color var(--md-sys-motion-effects-fast);
+}
+
+.m3-expand-chevron {
+  transition: transform var(--md-sys-motion-spatial-fast);
+}
+
+.m3-expand-collapse {
+  transition: grid-template-rows var(--md-sys-motion-spatial),
+              opacity var(--md-sys-motion-effects-fast);
+}
+</style>

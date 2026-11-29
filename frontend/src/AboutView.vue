@@ -268,7 +268,7 @@ function disableDevOptions() {
         class="inline-flex items-center justify-center size-24 cursor-pointer select-none rounded-full origin-center active:scale-95 transition-transform"
         :style="{
           transform: `rotate(${logoRotation}deg)`,
-          transition: isHoldingLogo ? 'none' : 'transform 600ms cubic-bezier(0.38, 1.21, 0.22, 1.00)',
+          transition: isHoldingLogo ? 'none' : 'transform var(--md-sys-motion-spatial-slow)',
         }"
         :title="t('about.tapForDevOptions')"
         @mousedown="onLogoMouseDown"
@@ -339,8 +339,8 @@ function disableDevOptions() {
       </div>
     </div>
 
-    <!-- Updates Group Card -->
-    <div class="flex flex-col gap-3 rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-5 shadow-xs">
+    <!-- Updates Segmented Group -->
+    <div class="flex flex-col gap-2.5">
       <div class="flex items-center gap-2.5 px-1 text-[var(--md-sys-color-primary)]">
         <M3Icon
           name="update"
@@ -351,8 +351,8 @@ function disableDevOptions() {
         </h2>
       </div>
 
-      <div class="flex flex-col gap-2">
-        <div class="flex items-center justify-between gap-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-4 transition-colors hover:bg-[var(--md-sys-color-surface-container-high)]/60">
+      <div class="flex flex-col gap-1">
+        <div class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] hover:bg-[var(--md-sys-color-surface-container-high)]">
           <div class="flex flex-col min-w-0 pr-2">
             <label
               for="auto-updates-toggle"
@@ -372,7 +372,7 @@ function disableDevOptions() {
           />
         </div>
 
-        <div class="flex items-center justify-between rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] px-4 py-3 m3-body-medium">
+        <div class="flex items-center justify-between rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] px-4 py-3.5 m3-body-medium">
           <span class="text-[var(--md-sys-color-on-surface)]">{{ t('about.lastChecked') }}</span>
           <span class="tabular-nums text-[var(--md-sys-color-on-surface)]">{{ lastCheckedFormatted }}</span>
         </div>
@@ -382,7 +382,7 @@ function disableDevOptions() {
     <!-- Developer Options Group (Shown when unlocked) -->
     <div
       v-if="devOptionsState.unlocked"
-      class="flex flex-col gap-3 rounded-[24px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-surface-container)] p-5 shadow-xs transition-all"
+      class="flex flex-col gap-2.5"
     >
       <div class="flex items-center justify-between px-1">
         <div class="flex items-center gap-2.5 text-[var(--md-sys-color-primary)]">
@@ -399,11 +399,11 @@ function disableDevOptions() {
         </span>
       </div>
 
-      <div class="flex flex-col gap-2">
+      <div class="flex flex-col gap-1">
         <!-- Mock Mode Toggle (Debug builds only) -->
         <div
           v-if="isDevMode()"
-          class="flex items-center justify-between gap-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-4 transition-colors hover:bg-[var(--md-sys-color-surface-container-high)]/60"
+          class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] hover:bg-[var(--md-sys-color-surface-container-high)]"
         >
           <div class="flex flex-col min-w-0 pr-2">
             <label
@@ -425,7 +425,7 @@ function disableDevOptions() {
         </div>
 
         <!-- Disable Developer Options Button -->
-        <div class="flex items-center justify-between rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-4">
+        <div class="flex items-center justify-between rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4">
           <div class="flex flex-col min-w-0 pr-2">
             <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
               {{ t('about.lockDevOptions') }}
@@ -447,8 +447,8 @@ function disableDevOptions() {
       </div>
     </div>
 
-    <!-- Credits Card -->
-    <div class="flex flex-col gap-3 rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-5 shadow-xs">
+    <!-- Credits Segmented Group -->
+    <div class="flex flex-col gap-2.5">
       <div class="flex items-center gap-2.5 px-1 text-[var(--md-sys-color-primary)]">
         <M3Icon
           name="favorite"
@@ -459,12 +459,12 @@ function disableDevOptions() {
         </h2>
       </div>
 
-      <div class="flex flex-col gap-2">
+      <div class="flex flex-col gap-1">
         <!-- Developer credit (Reiux) -->
-        <div class="flex items-center justify-between gap-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-4 transition-colors hover:bg-[var(--md-sys-color-surface-container-high)]/60">
+        <div class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] hover:bg-[var(--md-sys-color-surface-container-high)]">
           <div class="flex items-center gap-3.5 min-w-0 pr-2">
             <!-- Round 40px avatar with fallback -->
-            <div class="relative size-10 shrink-0 overflow-hidden rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-high)] flex items-center justify-center">
+            <div class="relative size-10 shrink-0 overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container-high)] flex items-center justify-center">
               <img
                 v-if="!reiuxAvatarError"
                 :src="reiuxAvatar"
@@ -501,10 +501,10 @@ function disableDevOptions() {
         </div>
 
         <!-- Core protocol logic credit (xob0t / gotohp) -->
-        <div class="flex items-center justify-between gap-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-4 transition-colors hover:bg-[var(--md-sys-color-surface-container-high)]/60">
+        <div class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] hover:bg-[var(--md-sys-color-surface-container-high)]">
           <div class="flex items-center gap-3.5 min-w-0 pr-2">
             <!-- Round 40px avatar with fallback -->
-            <div class="relative size-10 shrink-0 overflow-hidden rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-high)] flex items-center justify-center">
+            <div class="relative size-10 shrink-0 overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container-high)] flex items-center justify-center">
               <img
                 v-if="!xob0tAvatarError"
                 :src="xob0tAvatar"
@@ -541,7 +541,7 @@ function disableDevOptions() {
         </div>
       </div>
 
-      <p class="m3-body-medium text-[var(--md-sys-color-on-surface-variant)]/80 leading-relaxed border-t border-[var(--md-sys-color-outline-variant)]/20 pt-2.5 px-1">
+      <p class="m3-body-medium text-[var(--md-sys-color-on-surface-variant)]/80 leading-relaxed pt-1 px-1">
         {{ t('about.disclaimer') }}
       </p>
     </div>

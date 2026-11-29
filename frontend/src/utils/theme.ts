@@ -197,6 +197,9 @@ export function applyMatugenPalette(colors: Record<string, string>) {
   const outlineVariant = safeHexColor(colors.outline_variant) || safeHexColor(colors['--md-sys-color-outline-variant'])
   const error = safeHexColor(colors.error) || safeHexColor(colors['--md-sys-color-error'])
   const onError = safeHexColor(colors.on_error) || safeHexColor(colors['--md-sys-color-on-error'])
+  const inverseSurface = safeHexColor(colors.inverse_surface) || safeHexColor(colors['--md-sys-color-inverse-surface'])
+  const inverseOnSurface = safeHexColor(colors.inverse_on_surface) || safeHexColor(colors['--md-sys-color-inverse-on-surface'])
+  const inversePrimary = safeHexColor(colors.inverse_primary) || safeHexColor(colors['--md-sys-color-inverse-primary'])
 
   if (surface) root.style.setProperty('--background', surface)
   if (onSurface) root.style.setProperty('--foreground', onSurface)
@@ -216,6 +219,30 @@ export function applyMatugenPalette(colors: Record<string, string>) {
   }
   if (error) root.style.setProperty('--destructive', error)
   if (onError) root.style.setProperty('--destructive-foreground', onError)
+
+  if (inverseSurface) root.style.setProperty('--md-sys-color-inverse-surface', inverseSurface)
+  if (inverseOnSurface) root.style.setProperty('--md-sys-color-inverse-on-surface', inverseOnSurface)
+  if (inversePrimary) root.style.setProperty('--md-sys-color-inverse-primary', inversePrimary)
+
+  if (!inverseSurface || !inverseOnSurface || !inversePrimary) {
+    try {
+      const isDark = root.classList.contains('dark') || !root.classList.contains('light')
+      const fallbackScheme = generateM3Scheme(primary || currentThemeSeed.value, isDark, currentPaletteVariant.value)
+      if (!inverseSurface && fallbackScheme['--md-sys-color-inverse-surface']) {
+        root.style.setProperty('--md-sys-color-inverse-surface', fallbackScheme['--md-sys-color-inverse-surface'])
+      }
+      if (!inverseOnSurface && fallbackScheme['--md-sys-color-inverse-on-surface']) {
+        root.style.setProperty('--md-sys-color-inverse-on-surface', fallbackScheme['--md-sys-color-inverse-on-surface'])
+      }
+      if (!inversePrimary && fallbackScheme['--md-sys-color-inverse-primary']) {
+        root.style.setProperty('--md-sys-color-inverse-primary', fallbackScheme['--md-sys-color-inverse-primary'])
+      }
+    } catch {
+      if (!inverseSurface && onSurface) root.style.setProperty('--md-sys-color-inverse-surface', onSurface)
+      if (!inverseOnSurface && surface) root.style.setProperty('--md-sys-color-inverse-on-surface', surface)
+      if (!inversePrimary && primary) root.style.setProperty('--md-sys-color-inverse-primary', primary)
+    }
+  }
 
   themePulseCounter.value++
 }
@@ -252,7 +279,25 @@ function clearMatugenInlineOverrides() {
 export function applyTheme(seed: string = currentThemeSeed.value, variant: M3PaletteVariant = currentPaletteVariant.value) {
   clearMatugenInlineOverrides()
   try {
-    applyDynamicTheme(seed, true, variant)
+    const isDark = typeof document === 'undefined'
+      ? true
+      : document.documentElement.classList.contains('dark') || !document.documentElement.classList.contains('light')
+    const tokens = applyDynamicTheme(seed, isDark, variant)
+    if (typeof document !== 'undefined') {
+      const root = document.documentElement
+      const scheme = tokens && tokens['--md-sys-color-inverse-surface']
+        ? tokens
+        : generateM3Scheme(seed, isDark, variant)
+      if (scheme['--md-sys-color-inverse-surface']) {
+        root.style.setProperty('--md-sys-color-inverse-surface', scheme['--md-sys-color-inverse-surface'])
+      }
+      if (scheme['--md-sys-color-inverse-on-surface']) {
+        root.style.setProperty('--md-sys-color-inverse-on-surface', scheme['--md-sys-color-inverse-on-surface'])
+      }
+      if (scheme['--md-sys-color-inverse-primary']) {
+        root.style.setProperty('--md-sys-color-inverse-primary', scheme['--md-sys-color-inverse-primary'])
+      }
+    }
   } catch (e) {
     console.warn('Failed to apply dynamic theme:', e)
   }

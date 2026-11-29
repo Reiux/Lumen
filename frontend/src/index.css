@@ -204,43 +204,30 @@
   --md-sys-color-outline-variant: #283344;
   --md-sys-color-on-surface: #e2e8f0;
   --md-sys-color-on-surface-variant: #94a3b8;
+  --md-sys-color-inverse-surface: #e2e8f0;
+  --md-sys-color-inverse-on-surface: #28313d;
+  --md-sys-color-inverse-primary: #00639b;
 
-  /*
-    Material 3 Expressive Spring Motion Tokens
+  /* Material 3 Expressive Spring Motion Aliases & Composite Transitions */
+  --md-sys-motion-easing-spatial: var(--md-sys-motion-easing-default-spatial);
+  --md-sys-motion-easing-effects: var(--md-sys-motion-easing-default-effects);
 
-    Spring Math (Damped harmonic oscillator):
-      Spatial springs (movement, scale, shape, position; slight overshoot/bounce):
-        zeta = 0.6 (damping ratio), omega_n = 9.5 (natural frequency)
-        wd = omega_n * sqrt(1 - zeta^2)
-        x(t) = 1 - exp(-zeta * omega_n * t) * (cos(wd * t) + (zeta * omega_n / wd) * sin(wd * t))
-      Effects springs (color, opacity; no overshoot / critically damped):
-        zeta = 1.0 (damping ratio), omega_n = 9.5 (natural frequency)
-        x(t) = 1 - exp(-omega_n * t) * (1 + omega_n * t)
+  --md-sys-motion-duration-spatial-fast: var(--md-sys-motion-duration-fast-spatial);
+  --md-sys-motion-duration-spatial: var(--md-sys-motion-duration-default-spatial);
+  --md-sys-motion-duration-spatial-slow: var(--md-sys-motion-duration-slow-spatial);
 
-    Generator script:
-      node -e 'function s(z,w,n=25){let p=[],d=w*Math.sqrt(Math.max(0,1-z*z));for(let i=0;i<=n;i++){let t=i/n,v=z<1?1-Math.exp(-z*w*t)*(Math.cos(d*t)+(z*w/d)*Math.sin(d*t)):1-Math.exp(-w*t)*(1+w*t);p.push(i===n?1:Number(v.toFixed(3)));}console.log("linear("+p.join(", ")+")");} s(0.6,9.5); s(1.0,9.5);'
-  */
-  /* Hardware-accelerated GPU bezier curves (replaces 26-step linear math for 60fps compositor execution) */
-  --md-sys-motion-easing-spatial: cubic-bezier(0.05, 0.7, 0.1, 1.0);
-  --md-sys-motion-easing-effects: cubic-bezier(0.2, 0, 0, 1);
-
-  /* Snappy desktop durations */
-  --md-sys-motion-duration-spatial-fast: 120ms;
-  --md-sys-motion-duration-spatial: 200ms;
-  --md-sys-motion-duration-spatial-slow: 280ms;
-
-  --md-sys-motion-duration-effects-fast: 80ms;
-  --md-sys-motion-duration-effects: 140ms;
-  --md-sys-motion-duration-effects-slow: 200ms;
+  --md-sys-motion-duration-effects-fast: var(--md-sys-motion-duration-fast-effects);
+  --md-sys-motion-duration-effects: var(--md-sys-motion-duration-default-effects);
+  --md-sys-motion-duration-effects-slow: var(--md-sys-motion-duration-slow-effects);
 
   /* Composite transitions */
-  --md-sys-motion-spatial-fast: var(--md-sys-motion-duration-spatial-fast) var(--md-sys-motion-easing-spatial);
-  --md-sys-motion-spatial: var(--md-sys-motion-duration-spatial) var(--md-sys-motion-easing-spatial);
-  --md-sys-motion-spatial-slow: var(--md-sys-motion-duration-spatial-slow) var(--md-sys-motion-easing-spatial);
+  --md-sys-motion-spatial-fast: var(--md-sys-motion-duration-fast-spatial) var(--md-sys-motion-easing-fast-spatial);
+  --md-sys-motion-spatial: var(--md-sys-motion-duration-default-spatial) var(--md-sys-motion-easing-default-spatial);
+  --md-sys-motion-spatial-slow: var(--md-sys-motion-duration-slow-spatial) var(--md-sys-motion-easing-slow-spatial);
 
-  --md-sys-motion-effects-fast: var(--md-sys-motion-duration-effects-fast) var(--md-sys-motion-easing-effects);
-  --md-sys-motion-effects: var(--md-sys-motion-duration-effects) var(--md-sys-motion-easing-effects);
-  --md-sys-motion-effects-slow: var(--md-sys-motion-duration-effects-slow) var(--md-sys-motion-easing-effects);
+  --md-sys-motion-effects-fast: var(--md-sys-motion-duration-fast-effects) var(--md-sys-motion-easing-fast-effects);
+  --md-sys-motion-effects: var(--md-sys-motion-duration-default-effects) var(--md-sys-motion-easing-default-effects);
+  --md-sys-motion-effects-slow: var(--md-sys-motion-duration-slow-effects) var(--md-sys-motion-easing-slow-effects);
 
   --md-motion-spring: var(--md-sys-motion-easing-spatial);
   --md-motion-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -269,7 +256,7 @@
   --ring: var(--md-sys-color-primary);
   --success: var(--md-sys-color-success);
   --success-foreground: var(--md-sys-color-on-success);
-  --radius: 28px;
+  --radius: var(--md-sys-shape-corner-extra-large);
 }
 
 .dark {
@@ -312,10 +299,15 @@
   --md-sys-color-primary-container: #d0e4ff;
   --md-sys-color-on-primary-container: #001d36;
 
-  --md-sys-color-secondary: var(--md-sys-color-primary);
-  --md-sys-color-on-secondary: var(--md-sys-color-on-primary);
-  --md-sys-color-secondary-container: var(--md-sys-color-primary-container);
-  --md-sys-color-on-secondary-container: var(--md-sys-color-on-primary-container);
+  --md-sys-color-secondary: #526070;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #d5e4f7;
+  --md-sys-color-on-secondary-container: #0f1d2a;
+
+  --md-sys-color-tertiary: #5d5b84;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #e3dfff;
+  --md-sys-color-on-tertiary-container: #19173d;
 
   --md-sys-color-success: #198754;
   --md-sys-color-on-success: #ffffff;
@@ -331,6 +323,9 @@
   --md-sys-color-outline-variant: #c2c7cf;
   --md-sys-color-on-surface: #191c1e;
   --md-sys-color-on-surface-variant: #43474e;
+  --md-sys-color-inverse-surface: #2d3136;
+  --md-sys-color-inverse-on-surface: #f0f0f3;
+  --md-sys-color-inverse-primary: #a8c7fa;
 
   --background: var(--md-sys-color-surface);
   --foreground: var(--md-sys-color-on-surface);
@@ -368,19 +363,19 @@ input[type=range] {
 }
 input[type=range]::-webkit-slider-runnable-track {
   height: 12px;
-  border-radius: 9999px;
+  border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-surface-container-highest);
 }
 input[type=range]::-webkit-slider-thumb {
   -webkit-appearance: none;
   height: 24px;
   width: 24px;
-  border-radius: 9999px;
+  border-radius: var(--md-sys-shape-corner-full);
   background: var(--md-sys-color-primary);
   margin-top: -6px;
   cursor: pointer;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-  transition: transform 0.15s ease;
+  transition: transform var(--md-sys-motion-spatial-fast);
 }
 input[type=range]::-webkit-slider-thumb:hover {
   transform: scale(1.15);
@@ -390,9 +385,6 @@ input[type=range]::-webkit-slider-thumb:hover {
   * {
     border-color: var(--md-sys-color-outline-variant);
     box-sizing: border-box;
-  }
-  html {
-    zoom: 0.9;
   }
   html, body, #app {
     width: 100%;
@@ -408,7 +400,7 @@ input[type=range]::-webkit-slider-thumb:hover {
     font-optical-sizing: auto;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    transition: background-color 300ms ease, color 300ms ease;
+    transition: background-color var(--md-sys-motion-effects-slow), color var(--md-sys-motion-effects-slow);
   }
 
   code, pre, kbd, samp, .font-mono, .m3-mono {
@@ -701,33 +693,57 @@ button:not(.no-state-layer):active:not(:disabled)::before,
 }
 
 .m3-shape-squircle {
-  border-radius: 28px;
+  border-radius: var(--md-sys-shape-corner-extra-large);
   transition: border-radius var(--md-sys-motion-spatial),
               transform var(--md-sys-motion-spatial-fast);
 }
 
 .m3-shape-squircle:hover {
-  border-radius: 36px;
+  border-radius: var(--md-sys-shape-corner-extra-large-increased);
 }
 
 .m3-shape-squircle:active {
-  border-radius: 20px;
+  border-radius: var(--md-sys-shape-corner-large-increased);
   transform: scale(0.98);
 }
 
 .m3-shape-pill {
-  border-radius: 9999px;
+  border-radius: var(--md-sys-shape-corner-full);
   transition: border-radius var(--md-sys-motion-spatial),
               transform var(--md-sys-motion-spatial-fast);
 }
 
 .m3-shape-pill:hover {
-  border-radius: 22px;
+  border-radius: var(--md-sys-shape-corner-large-increased);
 }
 
 .m3-shape-pill:active {
-  border-radius: 14px;
+  border-radius: var(--md-sys-shape-corner-large);
   transform: scale(0.97);
+}
+
+/* M3 Expressive Segmented List Group Helpers */
+.m3-segmented-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.m3-segmented-item {
+  border-radius: var(--md-sys-shape-corner-extra-small);
+  background-color: var(--md-sys-color-surface-container);
+  transition: background-color var(--md-sys-motion-effects-fast),
+              border-radius var(--md-sys-motion-spatial-fast);
+}
+
+.m3-segmented-item:first-child {
+  border-top-left-radius: var(--md-sys-shape-corner-large-increased);
+  border-top-right-radius: var(--md-sys-shape-corner-large-increased);
+}
+
+.m3-segmented-item:last-child {
+  border-bottom-left-radius: var(--md-sys-shape-corner-large-increased);
+  border-bottom-right-radius: var(--md-sys-shape-corner-large-increased);
 }
 
 /* M3 Expressive Connected Button Group (Morphing Inner Corners) */
@@ -736,15 +752,15 @@ button:not(.no-state-layer):active:not(:disabled)::before,
   align-items: center;
   position: relative;
   isolation: isolate;
-  border-radius: 9999px;
+  border-radius: var(--md-sys-shape-corner-full);
 }
 
 .m3-button-group > button:first-child,
 .m3-button-group .m3-btn-group-start {
-  border-top-left-radius: 9999px !important;
-  border-bottom-left-radius: 9999px !important;
-  border-top-right-radius: 4px !important;
-  border-bottom-right-radius: 4px !important;
+  border-top-left-radius: var(--md-sys-shape-corner-full) !important;
+  border-bottom-left-radius: var(--md-sys-shape-corner-full) !important;
+  border-top-right-radius: var(--md-sys-shape-corner-extra-small) !important;
+  border-bottom-right-radius: var(--md-sys-shape-corner-extra-small) !important;
   position: relative;
   overflow: hidden;
   transition: border-radius var(--md-sys-motion-spatial-fast),
@@ -756,29 +772,29 @@ button:not(.no-state-layer):active:not(:disabled)::before,
 .m3-button-group > button:first-child:focus-visible,
 .m3-button-group .m3-btn-group-start:hover,
 .m3-button-group .m3-btn-group-start:focus-visible {
-  border-top-left-radius: 9999px !important;
-  border-bottom-left-radius: 9999px !important;
-  border-top-right-radius: 18px !important;
-  border-bottom-right-radius: 18px !important;
+  border-top-left-radius: var(--md-sys-shape-corner-full) !important;
+  border-bottom-left-radius: var(--md-sys-shape-corner-full) !important;
+  border-top-right-radius: var(--md-sys-shape-corner-large-increased) !important;
+  border-bottom-right-radius: var(--md-sys-shape-corner-large-increased) !important;
   z-index: 2;
   transform: scale(1.02);
 }
 
 .m3-button-group > button:first-child:active,
 .m3-button-group .m3-btn-group-start:active {
-  border-top-left-radius: 9999px !important;
-  border-bottom-left-radius: 9999px !important;
-  border-top-right-radius: 12px !important;
-  border-bottom-right-radius: 12px !important;
+  border-top-left-radius: var(--md-sys-shape-corner-full) !important;
+  border-bottom-left-radius: var(--md-sys-shape-corner-full) !important;
+  border-top-right-radius: var(--md-sys-shape-corner-medium) !important;
+  border-bottom-right-radius: var(--md-sys-shape-corner-medium) !important;
   transform: scale(0.98);
 }
 
 .m3-button-group > button:last-child,
 .m3-button-group .m3-btn-group-end {
-  border-top-right-radius: 9999px !important;
-  border-bottom-right-radius: 9999px !important;
-  border-top-left-radius: 4px !important;
-  border-bottom-left-radius: 4px !important;
+  border-top-right-radius: var(--md-sys-shape-corner-full) !important;
+  border-bottom-right-radius: var(--md-sys-shape-corner-full) !important;
+  border-top-left-radius: var(--md-sys-shape-corner-extra-small) !important;
+  border-bottom-left-radius: var(--md-sys-shape-corner-extra-small) !important;
   margin-left: -1px;
   position: relative;
   overflow: hidden;
@@ -791,20 +807,20 @@ button:not(.no-state-layer):active:not(:disabled)::before,
 .m3-button-group > button:last-child:focus-visible,
 .m3-button-group .m3-btn-group-end:hover,
 .m3-button-group .m3-btn-group-end:focus-visible {
-  border-top-right-radius: 9999px !important;
-  border-bottom-right-radius: 9999px !important;
-  border-top-left-radius: 18px !important;
-  border-bottom-left-radius: 18px !important;
+  border-top-right-radius: var(--md-sys-shape-corner-full) !important;
+  border-bottom-right-radius: var(--md-sys-shape-corner-full) !important;
+  border-top-left-radius: var(--md-sys-shape-corner-large-increased) !important;
+  border-bottom-left-radius: var(--md-sys-shape-corner-large-increased) !important;
   z-index: 2;
   transform: scale(1.02);
 }
 
 .m3-button-group > button:last-child:active,
 .m3-button-group .m3-btn-group-end:active {
-  border-top-right-radius: 9999px !important;
-  border-bottom-right-radius: 9999px !important;
-  border-top-left-radius: 12px !important;
-  border-bottom-left-radius: 12px !important;
+  border-top-right-radius: var(--md-sys-shape-corner-full) !important;
+  border-bottom-right-radius: var(--md-sys-shape-corner-full) !important;
+  border-top-left-radius: var(--md-sys-shape-corner-medium) !important;
+  border-bottom-left-radius: var(--md-sys-shape-corner-medium) !important;
   transform: scale(0.98);
 }
 
@@ -831,7 +847,7 @@ button:not(.no-state-layer):active:not(:disabled)::before,
 }
 
 .m3-btn-morph:not(.m3-btn-group-start):not(.m3-btn-group-end):not(.m3-switch):not([role="switch"]):not([role="checkbox"]) {
-  border-radius: 28px;
+  border-radius: var(--md-sys-shape-corner-extra-large);
   transition: transform var(--md-sys-motion-spatial-fast),
               border-radius var(--md-sys-motion-spatial),
               background-color var(--md-sys-motion-effects-fast),
@@ -839,13 +855,13 @@ button:not(.no-state-layer):active:not(:disabled)::before,
 }
 
 .m3-btn-morph:not(.m3-btn-group-start):not(.m3-btn-group-end):not(.m3-switch):not([role="switch"]):not([role="checkbox"]):active:not(:disabled) {
-  border-radius: 18px;
+  border-radius: var(--md-sys-shape-corner-large);
   transform: scale(0.97);
 }
 
 /* Navigation items shape swap: selected vs unselected morphs between round and squarer */
 .m3-nav-item {
-  border-radius: 12px;
+  border-radius: var(--md-sys-shape-corner-medium);
   transition: border-radius var(--md-sys-motion-spatial),
               transform var(--md-sys-motion-spatial-fast),
               background-color var(--md-sys-motion-effects-fast),
@@ -853,12 +869,12 @@ button:not(.no-state-layer):active:not(:disabled)::before,
 }
 
 .m3-nav-item.is-selected {
-  border-radius: 9999px;
+  border-radius: var(--md-sys-shape-corner-full);
 }
 
 .m3-nav-item:active:not(:disabled) {
   transform: scale(0.97);
-  border-radius: 16px;
+  border-radius: var(--md-sys-shape-corner-large);
 }
 
 /* Inline spinner with effects spring */
@@ -1188,7 +1204,7 @@ button:not(.no-state-layer):active:not(:disabled)::before,
 [data-sonner-toast] {
   transition: transform var(--md-sys-motion-duration-spatial) var(--md-sys-motion-easing-spatial),
               opacity var(--md-sys-motion-duration-effects) var(--md-sys-motion-easing-effects) !important;
-  border-radius: 20px !important;
+  border-radius: var(--md-sys-shape-corner-large-increased) !important;
 }
 
 [data-sonner-toast][data-mounted="true"] {
@@ -1323,7 +1339,7 @@ button:not(.no-state-layer):active:not(:disabled)::before,
 /* Drop zone styling */
 .drop-zone {
   position: relative;
-  border-radius: 32px;
+  border-radius: var(--md-sys-shape-corner-extra-large-increased);
   background-clip: padding-box;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
   transition: border-radius var(--md-sys-motion-spatial),
@@ -1452,19 +1468,21 @@ button:not(.no-state-layer):active:not(:disabled)::before,
   }
 }
 
-/* M3 Pane Fade-Through Transition: fast opacity + subtle 4px vertical glide, no full-pane scaling */
+/* M3E Pane Shared-Axis / Fade-Through Transition using spatial + effects spring tokens */
 .m3-fade-through-enter-active {
-  animation: m3-fade-through-in 140ms cubic-bezier(0.2, 0, 0, 1);
+  animation: m3-fade-through-in var(--md-sys-motion-spatial-fast) both;
 }
 
 .m3-fade-through-leave-active {
-  animation: m3-fade-through-out 80ms cubic-bezier(0.4, 0, 1, 1);
+  animation: m3-fade-through-out var(--md-sys-motion-effects-fast) both;
 }
 
-/* Top-level page fade transition */
-.fade-enter-active,
+/* Top-level page fade transition using effects spring tokens */
+.fade-enter-active {
+  transition: opacity var(--md-sys-motion-effects);
+}
 .fade-leave-active {
-  transition: opacity 120ms ease;
+  transition: opacity var(--md-sys-motion-effects-fast);
 }
 .fade-enter-from,
 .fade-leave-to {
@@ -1474,7 +1492,7 @@ button:not(.no-state-layer):active:not(:disabled)::before,
 @keyframes m3-fade-through-in {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -1546,6 +1564,18 @@ button:not(.no-state-layer):active:not(:disabled)::before,
 /* Reduced motion preference */
 @media (prefers-reduced-motion: reduce) {
   :root {
+    --md-sys-motion-duration-fast-spatial: 80ms;
+    --md-sys-motion-duration-default-spatial: 100ms;
+    --md-sys-motion-duration-slow-spatial: 120ms;
+    --md-sys-motion-duration-fast-effects: 80ms;
+    --md-sys-motion-duration-default-effects: 100ms;
+    --md-sys-motion-duration-slow-effects: 120ms;
+    --md-sys-motion-easing-fast-spatial: linear;
+    --md-sys-motion-easing-default-spatial: ease;
+    --md-sys-motion-easing-slow-spatial: ease;
+    --md-sys-motion-easing-fast-effects: linear;
+    --md-sys-motion-easing-default-effects: ease;
+    --md-sys-motion-easing-slow-effects: ease;
     --md-sys-motion-duration-spatial: 100ms;
     --md-sys-motion-duration-spatial-fast: 80ms;
     --md-sys-motion-duration-spatial-slow: 120ms;
@@ -1555,10 +1585,10 @@ button:not(.no-state-layer):active:not(:disabled)::before,
     --md-sys-motion-easing-spatial: ease;
     --md-sys-motion-easing-effects: ease;
     --md-sys-motion-spatial: 100ms ease;
-    --md-sys-motion-spatial-fast: 80ms ease;
+    --md-sys-motion-spatial-fast: 80ms linear;
     --md-sys-motion-spatial-slow: 120ms ease;
     --md-sys-motion-effects: 100ms ease;
-    --md-sys-motion-effects-fast: 80ms ease;
+    --md-sys-motion-effects-fast: 80ms linear;
     --md-sys-motion-effects-slow: 120ms ease;
   }
 
@@ -1831,7 +1861,7 @@ html[data-input="keyboard"] [data-slot="select-content"] [role="option"][data-hi
 
 .m3-dialog-body::-webkit-scrollbar-thumb {
   background-color: var(--md-sys-color-outline-variant);
-  border-radius: 9999px;
+  border-radius: var(--md-sys-shape-corner-full);
 }
 
 .m3-dialog-body::-webkit-scrollbar-thumb:hover {

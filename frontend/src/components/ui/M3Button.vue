@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import M3Icon from './M3Icon.vue'
+import M3LoadingIndicator from './M3LoadingIndicator.vue'
 
 interface Props {
   variant?: 'filled' | 'elevated' | 'tonal' | 'outlined' | 'text'
   size?: 'xs' | 's' | 'm' | 'l' | 'xl'
+  shape?: 'round' | 'square'
   color?: 'primary' | 'error' | 'secondary'
   destructive?: boolean
   selected?: boolean
@@ -22,6 +24,7 @@ interface Props {
 const props = withDefaults(defineProps<Props>(), {
   variant: 'filled',
   size: 's',
+  shape: 'round',
   color: 'primary',
   destructive: false,
   selected: undefined,
@@ -102,6 +105,7 @@ function onPointerLeave() {
     :class="[
       `m3e-btn--${effectiveVariant}`,
       `m3e-btn--${size}`,
+      shape === 'square' && 'm3e-btn--square',
       (destructive || color === 'error') && 'm3e-btn--destructive',
       color === 'secondary' && 'm3e-btn--secondary',
       toggle && 'm3e-btn--toggle',
@@ -126,11 +130,9 @@ function onPointerLeave() {
       class="m3e-btn__icon leading-none flex items-center justify-center shrink-0"
     >
       <slot name="icon">
-        <M3Icon
+        <M3LoadingIndicator
           v-if="loading"
-          name="progress_activity"
-          :size="18"
-          class="animate-spin"
+          size="xs"
         />
         <M3Icon
           v-else-if="icon"
@@ -170,7 +172,9 @@ function onPointerLeave() {
   white-space: nowrap;
   flex-shrink: 0;
   gap: 8px;
-  border-radius: 28px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-medium, 12px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-small, 8px);
+  border-radius: var(--md-sys-shape-corner-full, 9999px);
   border: 1px solid transparent;
   outline: none;
   font-family: inherit;
@@ -178,45 +182,47 @@ function onPointerLeave() {
   line-height: var(--m3-type-label-large-line-height);
   font-weight: var(--m3-type-label-large-weight);
   letter-spacing: var(--m3-type-label-large-letter-spacing);
-  overflow: hidden;
+  overflow: visible;
   box-sizing: border-box;
   text-decoration: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    border-radius 180ms cubic-bezier(0.2, 0, 0, 1),
-    transform 200ms cubic-bezier(0.38, 1.21, 0.22, 1),
-    background-color 150ms ease,
-    border-color 150ms ease,
-    color 150ms ease,
-    box-shadow 150ms ease;
+    border-radius var(--md-sys-motion-spatial-fast),
+    transform var(--md-sys-motion-spatial-fast),
+    background-color var(--md-sys-motion-effects-fast),
+    border-color var(--md-sys-motion-effects-fast),
+    color var(--md-sys-motion-effects-fast),
+    box-shadow var(--md-sys-motion-effects-fast);
 }
 
-/* Morph on press: from full-round (28px) to squarer squircle (14px) and 0.97 scale with recoil */
-.m3e-btn:active:not(:disabled),
-.m3e-btn--pressed:not(:disabled) {
-  border-radius: 14px;
-  transform: scale(0.97);
-}
-
-/* Toggle buttons: selected = rounded-square (~14px) with tonal/primary fill */
+/* Square shape & toggle selected shape: per-size M3E square corner */
+.m3e-btn--square,
 .m3e-btn--toggle.m3e-btn--selected {
-  border-radius: 14px;
+  border-radius: var(--m3e-btn-square-radius);
+}
+
+.m3e-btn--toggle.m3e-btn--selected {
   background-color: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
 }
 
-.m3e-btn--toggle:not(.m3e-btn--selected) {
-  border-radius: 28px;
+/* Morph on press: per-size M3E pressed corner and subtle recoil */
+.m3e-btn:active:not(:disabled),
+.m3e-btn.m3e-btn--pressed:not(:disabled) {
+  border-radius: var(--m3e-btn-pressed-radius);
+  transform: scale(0.97);
 }
 
-/* Sizes: S (40px), M (48px default for primary page actions), L (56px) */
+/* M3E Size Scale: XS (32), S (40), M (56), L (96), XL (136) */
 .m3e-btn--xs {
   height: 32px;
   padding: 0 12px;
   font-size: var(--m3-type-label-small-size);
   line-height: var(--m3-type-label-small-line-height);
   font-weight: var(--m3-type-label-small-weight);
-  gap: 6px;
+  gap: 8px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-medium, 12px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-small, 8px);
 }
 
 .m3e-btn--s {
@@ -227,34 +233,57 @@ function onPointerLeave() {
   font-weight: var(--m3-type-label-large-weight);
   letter-spacing: var(--m3-type-label-large-letter-spacing);
   gap: 8px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-medium, 12px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-small, 8px);
+}
+
+/* Ensure >= 48x48 hit target for XS (32px) and S (40px) buttons */
+.m3e-btn--xs::after,
+.m3e-btn--s::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  min-width: 48px;
+  min-height: 48px;
+  width: 100%;
+  height: 100%;
+  background: transparent;
 }
 
 .m3e-btn--m {
-  height: 48px;
+  height: 56px;
   padding: 0 24px;
   font-size: var(--m3-type-label-large-size);
   line-height: var(--m3-type-label-large-line-height);
   font-weight: var(--m3-type-label-large-weight);
   letter-spacing: var(--m3-type-label-large-letter-spacing);
   gap: 8px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-large, 16px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-medium, 12px);
 }
 
 .m3e-btn--l {
-  height: 56px;
-  padding: 0 32px;
+  height: 96px;
+  padding: 0 48px;
   font-size: var(--m3-type-title-medium-size);
   line-height: var(--m3-type-title-medium-line-height);
   font-weight: var(--m3-type-title-medium-weight);
-  gap: 10px;
+  gap: 12px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-extra-large, 28px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-large, 16px);
 }
 
 .m3e-btn--xl {
-  height: 64px;
-  padding: 0 36px;
+  height: 136px;
+  padding: 0 64px;
   font-size: var(--m3-type-headline-small-size);
   line-height: var(--m3-type-headline-small-line-height);
   font-weight: var(--m3-type-headline-small-weight);
-  gap: 12px;
+  gap: 16px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-extra-large, 28px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-large, 16px);
 }
 
 /* Icon 18px */
@@ -272,7 +301,7 @@ function onPointerLeave() {
   background-color: currentColor;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 150ms ease;
+  transition: opacity var(--md-sys-motion-effects-fast);
 }
 
 .m3e-btn:hover:not(:disabled) > .m3e-state-layer {
@@ -323,6 +352,14 @@ function onPointerLeave() {
   background-color: transparent;
   color: var(--md-sys-color-primary);
   border-color: var(--md-sys-color-outline);
+}
+
+.m3e-btn--l.m3e-btn--outlined {
+  border-width: 2px;
+}
+
+.m3e-btn--xl.m3e-btn--outlined {
+  border-width: 3px;
 }
 
 .m3e-btn--text {
@@ -411,16 +448,18 @@ function onPointerLeave() {
 @media (prefers-reduced-motion: reduce) {
   .m3e-btn {
     transition:
-      background-color 150ms ease,
-      border-color 150ms ease,
-      color 150ms ease !important;
+      background-color var(--md-sys-motion-effects-fast),
+      border-color var(--md-sys-motion-effects-fast),
+      color var(--md-sys-motion-effects-fast) !important;
   }
   .m3e-btn:active:not(:disabled),
   .m3e-btn--pressed:not(:disabled) {
-    border-radius: 9999px !important;
+    border-radius: var(--md-sys-shape-corner-full, 9999px) !important;
+    transform: none !important;
   }
+  .m3e-btn--square,
   .m3e-btn--toggle.m3e-btn--selected {
-    border-radius: 14px !important;
+    border-radius: var(--m3e-btn-square-radius) !important;
   }
 }
 </style>

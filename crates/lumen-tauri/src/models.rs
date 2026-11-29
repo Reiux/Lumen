@@ -22,6 +22,8 @@ pub struct Preferences {
     pub exclude_pattern: String,
     pub minimize_to_tray: bool,
     pub launch_on_startup: bool,
+    #[serde(default)]
+    pub launch_on_startup_minimized: bool,
     pub notify_on_complete: bool,
     pub use_local_hash_cache: bool,
     #[serde(rename = "uploadSpeedLimitKBps")]

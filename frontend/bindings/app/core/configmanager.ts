@@ -331,6 +331,10 @@ export function SetLaunchOnStartup(v: boolean): $CancellablePromise<void> {
     return $Call.ByID(929239971, v);
 }
 
+export function SetLaunchOnStartupMinimized(v: boolean): $CancellablePromise<void> {
+    return $Call.ByID(929239972, v);
+}
+
 export function SetNotifyOnComplete(v: boolean): $CancellablePromise<void> {
     return $Call.ByID(538645092, v);
 }

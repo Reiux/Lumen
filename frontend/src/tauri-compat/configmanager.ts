@@ -458,6 +458,12 @@ export const ConfigManager = {
     }
   },
 
+  async SetLaunchOnStartupMinimized(v: boolean): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('set_launch_on_startup_minimized', { v });
+    }
+  },
+
   async SetNotifyOnComplete(v: boolean): Promise<void> {
     if (hasTauri()) {
       return tauriInvoke('set_notify_on_complete', { v });
