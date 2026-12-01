@@ -11,26 +11,45 @@ use tracing::warn;
 use crate::album::{AlbumManager, AlbumRegistry};
 use crate::api::{Api, ApiError, ApiOptions, ScottyFinalizeToken};
 use crate::auth::TokenManager;
-use crate::config::ConfigManager;
+use crate::config::{ConfigManager, TimestampSource};
 use crate::dedup::{calculate_file_sha1, HashCache};
-use crate::filename_parser::parse_timestamp_from_filename;
 use crate::livephoto::{LivePhotoPair, UploadWorkItem};
+use crate::metadata::resolve_capture_timestamp;
 use crate::safety::{classify_error, is_retryable, CircuitBreaker, ErrorKind};
 
 const MAX_TRANSIENT_RETRIES: usize = 3;
 
-fn resolve_upload_timestamp(path: &Path, metadata: &fs::Metadata, set_date_from_filename: bool) -> i64 {
-    if set_date_from_filename {
-        if let Some(ts) = parse_timestamp_from_filename(path) {
-            return ts;
-        }
+fn resolve_timestamp_source(opts: &UploadOptions) -> TimestampSource {
+    match opts.timestamp_source {
+        Some(src) => src,
+        None if opts.set_date_from_filename => TimestampSource::FilenameOnly,
+        None => TimestampSource::AutoMetadata,
     }
-    metadata
+}
+
+#[cfg(test)]
+fn resolve_upload_timestamp(path: &Path, metadata: &fs::Metadata, opts: &UploadOptions) -> i64 {
+    let mtime_secs = metadata
         .modified()
         .unwrap_or(SystemTime::UNIX_EPOCH)
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs() as i64
+        .as_secs() as i64;
+    resolve_capture_timestamp(path, mtime_secs, resolve_timestamp_source(opts))
+}
+
+async fn resolve_upload_timestamp_async(path: &Path, metadata: &fs::Metadata, opts: &UploadOptions) -> i64 {
+    let mtime_secs = metadata
+        .modified()
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let source = resolve_timestamp_source(opts);
+    let owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || resolve_capture_timestamp(&owned, mtime_secs, source))
+        .await
+        .unwrap_or(mtime_secs)
 }
 
 async fn calculate_file_sha1_async(path: &Path) -> std::io::Result<(Vec<u8>, String)> {
@@ -48,11 +67,15 @@ pub struct UploadOptions {
     pub recursive: bool,
     pub force_upload: bool,
     pub delete_from_host: bool,
+    #[serde(default)]
+    pub trash_on_delete: bool,
     pub pair_live_photos: bool,
     pub skip_incomplete_live_photos: bool,
     pub update_existing_photos_to_live: bool,
     pub ignore_apple_metadata: bool,
     pub set_date_from_filename: bool,
+    #[serde(default)]
+    pub timestamp_source: Option<TimestampSource>,
     pub disable_unsupported_files_filter: bool,
     pub exclude_pattern: String,
     pub use_local_hash_cache: bool,
@@ -76,11 +99,13 @@ impl Default for UploadOptions {
             recursive: false,
             force_upload: false,
             delete_from_host: false,
+            trash_on_delete: false,
             pair_live_photos: false,
             skip_incomplete_live_photos: true,
             update_existing_photos_to_live: false,
             ignore_apple_metadata: false,
             set_date_from_filename: false,
+            timestamp_source: None,
             disable_unsupported_files_filter: false,
             exclude_pattern: String::new(),
             use_local_hash_cache: true,
@@ -694,6 +719,9 @@ impl UploadEngine {
                                 }).await;
                             }
                             Err(e) => {
+                                if matches!(e, crate::album::AlbumError::NotFound(_)) {
+                                    let _ = self.album_registry.mark_missing(&account, &name);
+                                }
                                 let err_msg = e.to_string();
                                 tracing::error!("Failed to add items to album '{}': {}", name, err_msg);
                                 let _ = event_tx.send(UploadEvent::AlbumError {
@@ -744,7 +772,7 @@ impl UploadEngine {
         }).await;
 
         let album_requested = opts.album_auto_mode || !opts.album_name.trim().is_empty();
-        if opts.delete_from_host && !opts.dry_run {
+        if (opts.delete_from_host || opts.trash_on_delete) && !opts.dry_run {
             for res in &finished_results {
                 if !res.is_error
                     && res.skip_code != "dry-run"
@@ -753,7 +781,7 @@ impl UploadEngine {
                     && !(album_requested && res.skipped)
                 {
                     for p in &res.paths {
-                        remove_regular_file_if_not_symlink(p);
+                        remove_regular_file_if_not_symlink(p, opts.trash_on_delete);
                     }
                 }
             }
@@ -868,9 +896,13 @@ impl UploadEngine {
             }
         };
 
-        // Stage 1.5: Local Hash Cache Check (never short-circuit when delete_from_host is enabled;
+        // Stage 1.5: Local Hash Cache Check (never short-circuit when delete_from_host or trash_on_delete is enabled;
         // always verify remotely before allowing local deletion)
-        if !opts.force_upload && opts.use_local_hash_cache && !opts.delete_from_host {
+        if !opts.force_upload
+            && opts.use_local_hash_cache
+            && !opts.delete_from_host
+            && !opts.trash_on_delete
+        {
             if let Some(cache) = hash_cache {
                 if let Ok(Some(cached_key)) = cache.get_async(account_email, &sha1_b64, file_size).await {
                     let _ = event_tx.send(UploadEvent::ThreadProgress(ThreadStatus {
@@ -919,7 +951,17 @@ impl UploadEngine {
                 Ok(Some(remote_key)) => {
                     if opts.use_local_hash_cache {
                         if let Some(cache) = hash_cache {
-                            let _ = cache.put_async(account_email, &sha1_b64, &remote_key, file_size, 0).await;
+                            let path_str = path.to_string_lossy();
+                            let _ = cache
+                                .put_with_path_async(
+                                    account_email,
+                                    &sha1_b64,
+                                    &remote_key,
+                                    file_size,
+                                    0,
+                                    &path_str,
+                                )
+                                .await;
                         }
                     }
 
@@ -1009,7 +1051,7 @@ impl UploadEngine {
             };
         }
 
-        let timestamp = resolve_upload_timestamp(path, &metadata, opts.set_date_from_filename);
+        let timestamp = resolve_upload_timestamp_async(path, &metadata, opts).await;
         let mut final_media_key: Option<String> = None;
         let mut cached_finalize_token: Option<ScottyFinalizeToken> = None;
 
@@ -1155,7 +1197,17 @@ impl UploadEngine {
 
         if opts.use_local_hash_cache {
             if let Some(cache) = hash_cache {
-                let _ = cache.put_async(account_email, &sha1_b64, &media_key, file_size, timestamp).await;
+                let path_str = path.to_string_lossy();
+                let _ = cache
+                    .put_with_path_async(
+                        account_email,
+                        &sha1_b64,
+                        &media_key,
+                        file_size,
+                        timestamp,
+                        &path_str,
+                    )
+                    .await;
             }
         }
 
@@ -1320,8 +1372,8 @@ impl UploadEngine {
             let mut photo_from_cache = false;
             let mut video_from_cache = false;
 
-            // Never short-circuit via local-only cache when delete_from_host is enabled
-            if opts.use_local_hash_cache && !opts.delete_from_host {
+            // Never short-circuit via local-only cache when delete_from_host or trash_on_delete is enabled
+            if opts.use_local_hash_cache && !opts.delete_from_host && !opts.trash_on_delete {
                 if let Some(cache) = hash_cache {
                     photo_remote = cache.get_async(account_email, &photo_b64, p_meta.len() as i64).await.ok().flatten();
                     photo_from_cache = photo_remote.is_some();
@@ -1336,7 +1388,17 @@ impl UploadEngine {
                         if let Some(ref key) = res {
                             if opts.use_local_hash_cache {
                                 if let Some(cache) = hash_cache {
-                                    let _ = cache.put_async(account_email, &photo_b64, key, p_meta.len() as i64, 0).await;
+                                    let p_str = pair.photo_path.to_string_lossy();
+                                    let _ = cache
+                                        .put_with_path_async(
+                                            account_email,
+                                            &photo_b64,
+                                            key,
+                                            p_meta.len() as i64,
+                                            0,
+                                            &p_str,
+                                        )
+                                        .await;
                                 }
                             }
                         }
@@ -1378,7 +1440,17 @@ impl UploadEngine {
                         if let Some(ref key) = res {
                             if opts.use_local_hash_cache {
                                 if let Some(cache) = hash_cache {
-                                    let _ = cache.put_async(account_email, &video_b64, key, v_meta.len() as i64, 0).await;
+                                    let v_str = pair.video_path.to_string_lossy();
+                                    let _ = cache
+                                        .put_with_path_async(
+                                            account_email,
+                                            &video_b64,
+                                            key,
+                                            v_meta.len() as i64,
+                                            0,
+                                            &v_str,
+                                        )
+                                        .await;
                                 }
                             }
                         }
@@ -1486,7 +1558,7 @@ impl UploadEngine {
             };
         }
 
-        let timestamp = resolve_upload_timestamp(&pair.photo_path, &p_meta, opts.set_date_from_filename);
+        let timestamp = resolve_upload_timestamp_async(&pair.photo_path, &p_meta, opts).await;
         let p_size = p_meta.len() as i64;
         let v_size = v_meta.len() as i64;
         let mut final_media_key: Option<String> = None;
@@ -1699,8 +1771,14 @@ impl UploadEngine {
 
         if opts.use_local_hash_cache {
             if let Some(cache) = hash_cache {
-                let _ = cache.put_async(account_email, &photo_b64, &media_key, p_size, timestamp).await;
-                let _ = cache.put_async(account_email, &video_b64, &media_key, v_size, timestamp).await;
+                let p_str = pair.photo_path.to_string_lossy();
+                let v_str = pair.video_path.to_string_lossy();
+                let _ = cache
+                    .put_with_path_async(account_email, &photo_b64, &media_key, p_size, timestamp, &p_str)
+                    .await;
+                let _ = cache
+                    .put_with_path_async(account_email, &video_b64, &media_key, v_size, timestamp, &v_str)
+                    .await;
             }
         }
 
@@ -1721,10 +1799,16 @@ impl UploadEngine {
     }
 }
 
-fn remove_regular_file_if_not_symlink(path: &Path) {
+fn remove_regular_file_if_not_symlink(path: &Path, trash_on_delete: bool) {
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.is_file() && !meta.file_type().is_symlink() {
-            let _ = fs::remove_file(path);
+            if trash_on_delete {
+                if let Err(e) = trash::delete(path) {
+                    warn!("Failed to move '{}' to Trash: {}", path.display(), e);
+                }
+            } else {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 }
@@ -1808,5 +1892,45 @@ impl UploadEngine {
         )
         .await
         .map_err(|e| ("upload-stream-failed", e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_resolve_upload_timestamp_respects_timestamp_source() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("PXL_20240606_120000.jpg");
+        fs::write(&path, b"not a jpeg").unwrap();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let mtime_secs = meta
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let fn_ts = crate::filename_parser::parse_timestamp_from_filename(&path).unwrap();
+
+        // None + set_date_from_filename=false -> AutoMetadata (falls back to filename here)
+        let opts_auto = UploadOptions::default();
+        assert_eq!(resolve_upload_timestamp(&path, &meta, &opts_auto), fn_ts);
+
+        // Some(FileMtime) overrides filename
+        let opts_mtime = UploadOptions {
+            timestamp_source: Some(TimestampSource::FileMtime),
+            set_date_from_filename: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve_upload_timestamp(&path, &meta, &opts_mtime), mtime_secs);
+
+        // None + set_date_from_filename=true -> FilenameOnly
+        let opts_fn = UploadOptions {
+            set_date_from_filename: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve_upload_timestamp(&path, &meta, &opts_fn), fn_ts);
     }
 }

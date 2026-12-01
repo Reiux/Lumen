@@ -20,7 +20,7 @@ export const i18n = createI18n({
 })
 
 export function setLocale(locale: string) {
-  (i18n.global.locale as any).value = locale
+  (i18n.global.locale as { value: string }).value = locale
   if (typeof localStorage !== 'undefined') {
     localStorage.setItem('lumen_locale', locale)
   }

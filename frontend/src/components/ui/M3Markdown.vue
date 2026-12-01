@@ -31,7 +31,7 @@ function renderInlineNodes(nodes: MdInline[]): (string | VNode)[] {
           {
             key: i,
             class:
-              'm3-mono rounded-[6px] bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface)] px-1.5 py-0.5 text-[0.85em]',
+              'm3-mono rounded-[var(--md-sys-shape-corner-extra-small)] bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface)] px-1.5 py-0.5 text-[0.85em]',
           },
           node.text,
         )
@@ -54,7 +54,7 @@ function renderInlineNodes(nodes: MdInline[]): (string | VNode)[] {
             target: '_blank',
             rel: 'noopener noreferrer',
             class:
-              'text-[var(--md-sys-color-primary)] underline decoration-[var(--md-sys-color-primary)]/40 underline-offset-2 hover:decoration-[var(--md-sys-color-primary)] transition-colors cursor-pointer break-all',
+              'text-[var(--md-sys-color-primary)] underline decoration-[var(--md-sys-color-primary)]/40 underline-offset-2 hover:decoration-[var(--md-sys-color-primary)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] cursor-pointer break-all',
             onClick: (e: MouseEvent) => {
               e.preventDefault()
               e.stopPropagation()
@@ -122,13 +122,13 @@ const MdInlineRenderer = defineComponent({
       <!-- Fenced Code Block -->
       <pre
         v-else-if="block.type === 'code'"
-        class="rounded-[12px] bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface)] p-3.5 overflow-x-auto m3-mono text-xs leading-relaxed"
+        class="rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface)] p-3.5 overflow-x-auto m3-mono m3-body-small leading-relaxed"
       ><code>{{ block.code }}</code></pre>
 
       <!-- Blockquote -->
       <blockquote
         v-else-if="block.type === 'blockquote'"
-        class="rounded-r-[12px] border-l-[3px] border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 m3-body-medium leading-relaxed"
+        class="rounded-r-[var(--md-sys-shape-corner-medium)] border-l-[3px] border-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-surface-container-low)] px-3.5 py-2.5 m3-body-medium leading-relaxed"
       >
         <MdInlineRenderer :nodes="block.children" />
       </blockquote>

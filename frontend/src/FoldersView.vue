@@ -1,25 +1,39 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-
-const { t } = useI18n()
+import { Events } from '@wailsio/runtime'
 import { ConfigManager } from '../bindings/app/core'
 import { WatchedFolderConfig } from '../bindings/app/core/models'
+import type { AlbumSyncProgress, TrackedAlbum } from './types/albums'
+import type { FreeUpSpaceResult } from './types/cache'
 import BacklogConfirmModal from './components/BacklogConfirmModal.vue'
+import FreeUpSpaceModal from './components/FreeUpSpaceModal.vue'
 import M3Button from './components/ui/M3Button.vue'
+import M3ButtonGroup from './components/ui/M3ButtonGroup.vue'
+import M3Chip from './components/ui/M3Chip.vue'
+import M3Fab from './components/ui/M3Fab.vue'
 import M3Icon from './components/ui/M3Icon.vue'
+import M3IconButton from './components/ui/M3IconButton.vue'
+import M3LoadingIndicator from './components/ui/M3LoadingIndicator.vue'
+import M3Select from './components/ui/M3Select.vue'
+import M3Shape from './components/ui/M3Shape.vue'
 import M3Switch from './components/ui/M3Switch.vue'
 import M3TextField from './components/ui/M3TextField.vue'
+import M3WavyProgress from './components/ui/M3WavyProgress.vue'
 import { useDialogFocusTrap } from './utils/useDialogFocusTrap'
+
+const { t } = useI18n()
 
 const emit = defineEmits<{
   (e: 'uploadFolder', path: string): void
+  (e: 'openAlbums'): void
 }>()
 
 const isLoading = ref(true)
 const watchFoldersEnabled = ref(false)
 const watchedConfigs = ref<WatchedFolderConfig[]>([])
+const trackedAlbums = ref<TrackedAlbum[]>([])
 const accountsList = ref<string[]>([])
 const selectedAccount = ref('')
 const inotifyError = ref('')
@@ -27,6 +41,42 @@ const isAddingFolder = ref(false)
 const recentAlbums = ref<string[]>([])
 const albumNicknamesByAccount = ref<Record<string, Record<string, string | undefined>>>({})
 const nicknameDrafts = ref<Record<string, string>>({})
+const excludePatternDrafts = ref<Record<string, string>>({})
+const excludePatternErrors = ref<Record<string, string>>({})
+const minSizeMbDrafts = ref<Record<string, string>>({})
+const maxSizeMbDrafts = ref<Record<string, string>>({})
+const sizeBoundsErrors = ref<Record<string, string>>({})
+
+// Free Up Space Modal state
+const showFreeUpSpaceModal = ref(false)
+const freeUpSpaceTarget = ref<{
+  folderPath: string
+  accountEmail: string
+  includeSubfolders: boolean
+} | null>(null)
+
+const mediaFilterOptions = computed(() => [
+  { value: 'all', label: t('folders.mediaFilterAll') },
+  { value: 'photos_only', label: t('folders.mediaFilterPhotos') },
+  { value: 'videos_only', label: t('folders.mediaFilterVideos') },
+  { value: 'skip_raw', label: t('folders.mediaFilterSkipRaw') },
+])
+
+// Inline Sync Existing state
+const syncingFolderPath = ref<string | null>(null)
+const syncProgress = ref<AlbumSyncProgress | null>(null)
+const isCancellingSync = ref(false)
+
+const accountSelectOptions = computed(() => [
+  {
+    value: '',
+    label: t('folders.defaultAccount', { account: selectedAccount.value || t('about.active') }),
+  },
+  ...accountsList.value.map((acc) => ({
+    value: acc,
+    label: acc,
+  })),
+])
 
 // Pending backlog dialog state
 const pendingBacklog = ref<{ folder: string; count: number; account: string } | null>(null)
@@ -87,6 +137,224 @@ function syncNicknameDraft(cfg: WatchedFolderConfig) {
   nicknameDrafts.value[cfg.path] = getAlbumNickname(cfg.albumNameOrKey || '', resolveFolderAccount(cfg))
 }
 
+function bytesToMbString(bytes?: number | null): string {
+  if (bytes === undefined || bytes === null || !Number.isFinite(bytes)) return ''
+  const mb = bytes / (1024 * 1024)
+  return String(Number(mb.toFixed(2)))
+}
+
+function syncFolderRuleDrafts(cfg: WatchedFolderConfig) {
+  excludePatternDrafts.value[cfg.path] = (cfg.excludePatterns || []).join(', ')
+  excludePatternErrors.value[cfg.path] = ''
+  minSizeMbDrafts.value[cfg.path] = bytesToMbString(cfg.minFileSizeBytes)
+  maxSizeMbDrafts.value[cfg.path] = bytesToMbString(cfg.maxFileSizeBytes)
+  sizeBoundsErrors.value[cfg.path] = ''
+}
+
+function mediaFilterLabel(filter?: string): string {
+  switch (filter) {
+    case 'photos_only':
+      return t('folders.mediaFilterPhotos')
+    case 'videos_only':
+      return t('folders.mediaFilterVideos')
+    case 'skip_raw':
+      return t('folders.mediaFilterSkipRaw')
+    default:
+      return t('folders.mediaFilterAll')
+  }
+}
+
+async function onMediaFilterChipUpdate(
+  cfg: WatchedFolderConfig,
+  value: string,
+  selected: boolean,
+) {
+  if (selected) {
+    await updateFolderField(cfg, { mediaFilter: value as WatchedFolderConfig['mediaFilter'] })
+  } else if (value !== 'all') {
+    await updateFolderField(cfg, { mediaFilter: 'all' })
+  }
+}
+
+async function commitExcludePatterns(cfg: WatchedFolderConfig) {
+  const raw = excludePatternDrafts.value[cfg.path] ?? ''
+  const patterns = raw
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0)
+  if (patterns.length > 32) {
+    excludePatternErrors.value[cfg.path] = t('folders.excludePatternsMaxCount')
+    return
+  }
+  if (patterns.some((p) => p.length > 256 || p.includes('\0'))) {
+    excludePatternErrors.value[cfg.path] = t('folders.excludePatternsMaxLen')
+    return
+  }
+  excludePatternErrors.value[cfg.path] = ''
+  await updateFolderField(cfg, { excludePatterns: patterns })
+}
+
+async function commitSizeBounds(cfg: WatchedFolderConfig) {
+  const parseMb = (raw: string): { ok: true; bytes: number | null } | { ok: false } => {
+    const trimmed = (raw ?? '').trim()
+    if (!trimmed) return { ok: true, bytes: null }
+    const num = Number(trimmed)
+    if (!Number.isFinite(num) || num < 0) return { ok: false }
+    return { ok: true, bytes: Math.round(num * 1024 * 1024) }
+  }
+  const minRes = parseMb(minSizeMbDrafts.value[cfg.path] ?? '')
+  const maxRes = parseMb(maxSizeMbDrafts.value[cfg.path] ?? '')
+  if (!minRes.ok || !maxRes.ok) {
+    sizeBoundsErrors.value[cfg.path] = t('folders.sizeInvalidError')
+    return
+  }
+  if (minRes.bytes !== null && maxRes.bytes !== null && minRes.bytes > maxRes.bytes) {
+    sizeBoundsErrors.value[cfg.path] = t('folders.sizeMinExceedsMax')
+    return
+  }
+  sizeBoundsErrors.value[cfg.path] = ''
+  await updateFolderField(cfg, {
+    minFileSizeBytes: minRes.bytes,
+    maxFileSizeBytes: maxRes.bytes,
+  })
+}
+
+async function onToggleDeleteAfterBackup(cfg: WatchedFolderConfig, enabled: boolean) {
+  await updateFolderField(cfg, { deleteAfterBackup: enabled })
+}
+
+function openFreeUpSpace(cfg: WatchedFolderConfig) {
+  const acct = resolveFolderAccount(cfg)
+  if (!acct) {
+    toast.info(t('accounts.signInPrompt'))
+    return
+  }
+  freeUpSpaceTarget.value = {
+    folderPath: cfg.path,
+    accountEmail: acct,
+    includeSubfolders: cfg.includeSubfolders,
+  }
+  showFreeUpSpaceModal.value = true
+}
+
+function handleFreeUpSpaceCompleted(_result: FreeUpSpaceResult) {
+  void loadData()
+}
+
+function resolveTargetAlbum(cfg: WatchedFolderConfig): string {
+  if (cfg.albumMode === 'auto') {
+    return folderBasename(cfg.path)
+  }
+  if (cfg.albumMode === 'custom') {
+    return (cfg.albumNameOrKey || '').trim()
+  }
+  return ''
+}
+
+function hasAlbumTarget(cfg: WatchedFolderConfig): boolean {
+  return cfg.albumMode === 'auto' || (cfg.albumMode === 'custom' && Boolean(cfg.albumNameOrKey?.trim()))
+}
+
+function extractAlbumKey(raw: string): string {
+  const idx = raw.indexOf('AF1Qip')
+  if (idx === -1) return raw.trim()
+  return raw.slice(idx).split(/[?#/&\s]/)[0]
+}
+
+function findTrackedAlbumForFolder(cfg: WatchedFolderConfig): TrackedAlbum | undefined {
+  const target = resolveTargetAlbum(cfg)
+  if (!target) return undefined
+  const acct = resolveFolderAccount(cfg).toLowerCase()
+  const keyCandidate = extractAlbumKey(target)
+  return trackedAlbums.value.find((a) => {
+    if (acct && a.accountEmail.toLowerCase() !== acct) return false
+    return (
+      a.albumKey === keyCandidate ||
+      a.albumKey === target ||
+      a.name.toLowerCase() === target.toLowerCase()
+    )
+  })
+}
+
+function isFolderAlbumMissing(cfg: WatchedFolderConfig): boolean {
+  return Boolean(findTrackedAlbumForFolder(cfg)?.missingOnRemote)
+}
+
+function inlineSyncPercent(): number {
+  if (!syncProgress.value) return 0
+  if (syncProgress.value.phase === 'complete') return 100
+  const total = syncProgress.value.matchedCached || syncProgress.value.totalFiles
+  if (total <= 0) return 0
+  return Math.min(100, Math.round((syncProgress.value.attachedCount / total) * 100))
+}
+
+async function refreshTrackedAlbums() {
+  try {
+    trackedAlbums.value = (await ConfigManager.GetTrackedAlbums()) || []
+  } catch (err) {
+    console.debug('Failed to refresh tracked albums:', err)
+  }
+}
+
+async function syncExistingForFolder(cfg: WatchedFolderConfig) {
+  const targetAlbum = resolveTargetAlbum(cfg)
+  if (!targetAlbum || syncingFolderPath.value) return
+
+  syncingFolderPath.value = cfg.path
+  isCancellingSync.value = false
+  syncProgress.value = {
+    folderPath: cfg.path,
+    albumName: getAlbumLabel(targetAlbum, resolveFolderAccount(cfg)),
+    phase: 'scanning',
+    scannedFiles: 0,
+    totalFiles: 0,
+    matchedCached: 0,
+    attachedCount: 0,
+    currentFile: '',
+  }
+
+  try {
+    const res = await ConfigManager.SyncFolderToAlbum(
+      cfg.path,
+      targetAlbum,
+      resolveFolderAccount(cfg) || undefined,
+      cfg.includeSubfolders,
+    )
+    if (res.cancelled) {
+      toast.info(t('albums.toastSyncCancelled'))
+    } else if (res.missingOnRemote) {
+      toast.error(t('albums.toastSyncMissing404', { album: res.albumName || targetAlbum }))
+    } else if (res.attachedCount > 0) {
+      toast.success(
+        t('albums.toastSyncSuccess', {
+          attached: res.attachedCount,
+          album: res.albumName || targetAlbum,
+        }),
+      )
+    } else {
+      toast.info(t('albums.toastSyncNoCached', { scanned: res.totalScanned }))
+    }
+    await refreshTrackedAlbums()
+  } catch (err) {
+    toast.error(t('albums.toastActionFailed'), {
+      description: err instanceof Error ? err.message : String(err),
+    })
+  } finally {
+    syncingFolderPath.value = null
+    isCancellingSync.value = false
+    syncProgress.value = null
+  }
+}
+
+async function cancelFolderSync() {
+  isCancellingSync.value = true
+  try {
+    await ConfigManager.CancelAlbumSync()
+  } catch (err) {
+    console.error('Failed to cancel album sync:', err)
+  }
+}
+
 async function loadData() {
   try {
     isLoading.value = true
@@ -102,6 +370,7 @@ async function loadData() {
     accountsList.value = accList
 
     watchedConfigs.value = (await ConfigManager.GetWatchedFolderConfigs()) || []
+    trackedAlbums.value = (await ConfigManager.GetTrackedAlbums()) || []
     inotifyError.value = (await ConfigManager.GetInotifyError()) || ''
 
     const accountsToFetch = new Set<string>()
@@ -118,12 +387,13 @@ async function loadData() {
     albumNicknamesByAccount.value = nextNicknames
     recentAlbums.value = (await ConfigManager.GetRecentAlbums()) || []
 
-    // Default expand all enabled folders and sync nickname drafts
+    // Default expand all enabled folders and sync nickname & rule drafts
     for (const fc of watchedConfigs.value) {
       if (expandedFolders.value[fc.path] === undefined) {
         expandedFolders.value[fc.path] = fc.enabled
       }
       syncNicknameDraft(fc)
+      syncFolderRuleDrafts(fc)
     }
   } catch (err) {
     console.error('Failed to load folders config:', err)
@@ -273,6 +543,11 @@ async function removeFolder(cfg: WatchedFolderConfig) {
     watchedConfigs.value = watchedConfigs.value.filter((c) => c.path !== cfg.path)
     delete expandedFolders.value[cfg.path]
     delete nicknameDrafts.value[cfg.path]
+    delete excludePatternDrafts.value[cfg.path]
+    delete excludePatternErrors.value[cfg.path]
+    delete minSizeMbDrafts.value[cfg.path]
+    delete maxSizeMbDrafts.value[cfg.path]
+    delete sizeBoundsErrors.value[cfg.path]
     inotifyError.value = (await ConfigManager.GetInotifyError()) || ''
     toast.success(t('folders.toastFolderRemoved', { name: folderBasename(cfg.path) }))
   } catch (err) {
@@ -312,33 +587,84 @@ async function saveAlbumNickname(accountEmail: string, key: string, nickname: st
   }
 }
 
+let unlistenTrayWatcher: (() => void) | null = null
+let unlistenAlbumSync: (() => void) | null = null
+
 onMounted(() => {
   loadData()
+  unlistenTrayWatcher = Events.On('tray:watcher-changed', (event: { data: boolean }) => {
+    watchFoldersEnabled.value = Boolean(event?.data)
+  })
+  unlistenAlbumSync = Events.On('album-sync:progress', (event: { data: AlbumSyncProgress }) => {
+    if (event?.data && syncingFolderPath.value === event.data.folderPath) {
+      syncProgress.value = event.data
+    }
+  })
+})
+
+onUnmounted(() => {
+  if (unlistenTrayWatcher) {
+    unlistenTrayWatcher()
+    unlistenTrayWatcher = null
+  }
+  if (unlistenAlbumSync) {
+    unlistenAlbumSync()
+    unlistenAlbumSync = null
+  }
 })
 </script>
 
 <template>
-  <div class="flex flex-col gap-6 max-w-4xl mx-auto px-4 py-6 w-full">
+  <div class="flex flex-col gap-6 max-w-4xl mx-auto px-4 pt-6 pb-12 w-full min-h-full">
     <!-- Header banner -->
     <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-      <div>
-        <h1 class="m3-headline-large text-[var(--md-sys-color-on-surface)] leading-tight">
-          {{ t('folders.title') }}
-        </h1>
-        <p class="m3-body-medium mt-0.5">
-          {{ t('folders.subtitle') }}
-        </p>
+      <div class="flex items-center gap-4 min-w-0">
+        <M3Shape
+          name="8-leaf-clover"
+          hover-name="sunny"
+          :size="48"
+          tone="primary"
+        >
+          <M3Icon
+            name="folder_special"
+            :size="24"
+            :filled="true"
+          />
+        </M3Shape>
+        <div class="min-w-0">
+          <h1 class="m3-headline-large text-[var(--md-sys-color-on-surface)] leading-tight">
+            {{ t('folders.title') }}
+          </h1>
+          <p class="m3-body-medium mt-0.5">
+            {{ t('folders.subtitle') }}
+          </p>
+        </div>
       </div>
 
-      <M3Button
-        variant="filled"
-        size="s"
-        icon="add"
-        :disabled="isAddingFolder"
-        @click="addFolder"
-      >
-        <span>{{ isAddingFolder ? t('folders.selecting') : t('folders.addFolder') }}</span>
-      </M3Button>
+      <div class="flex flex-wrap items-center gap-3 shrink-0">
+        <span
+          v-if="watchFoldersEnabled"
+          class="inline-flex items-center gap-1.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] px-3 py-1.5 m3-label-medium text-[var(--md-sys-color-on-tertiary-container)] shrink-0"
+        >
+          <M3Icon
+            name="visibility"
+            :size="16"
+            :filled="true"
+          />
+          <span>{{ t('about.active') }}</span>
+        </span>
+
+        <M3Fab
+          variant="extended"
+          color="primary-container"
+          icon="create_new_folder"
+          :label="isAddingFolder ? t('folders.selecting') : t('folders.addFolder')"
+          :aria-label="isAddingFolder ? t('folders.selecting') : t('folders.addFolder')"
+          :disabled="isAddingFolder"
+          class="shrink-0"
+          @click="addFolder"
+        />
+      </div>
     </div>
 
     <!-- Master Watcher Switch Card -->
@@ -368,7 +694,11 @@ onMounted(() => {
         v-if="inotifyError"
         class="mt-4 flex items-start gap-2.5 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-error-container)] p-3.5 m3-body-medium text-[var(--md-sys-color-on-error-container)]"
       >
-        <M3Icon name="error" :size="18" class="shrink-0 mt-0.5 text-[var(--md-sys-color-on-error-container)]" />
+        <M3Icon
+          name="error"
+          :size="18"
+          class="shrink-0 mt-0.5 text-[var(--md-sys-color-on-error-container)]"
+        />
         <div class="flex flex-col gap-1 leading-relaxed">
           <span class="m3-title-medium text-[var(--md-sys-color-on-error-container)]">{{ t('folders.watcherWarning') }}</span>
           <span>{{ inotifyError }}</span>
@@ -384,14 +714,30 @@ onMounted(() => {
         </span>
       </div>
 
+      <!-- Loading State -->
+      <div
+        v-if="isLoading"
+        class="flex flex-col items-center justify-center gap-3 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-low)] p-12"
+      >
+        <M3LoadingIndicator size="md" />
+      </div>
+
       <!-- Empty State -->
       <div
-        v-if="watchedConfigs.length === 0"
+        v-else-if="watchedConfigs.length === 0"
         class="flex flex-col items-center justify-center gap-3 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-low)] p-12 text-center"
       >
-        <div class="m3-shape-cookie flex size-16 items-center justify-center bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]">
-          <M3Icon name="folder_off" :size="28" />
-        </div>
+        <M3Shape
+          name="clam-shell"
+          hover-name="puffy"
+          :size="64"
+          tone="secondary"
+        >
+          <M3Icon
+            name="folder_off"
+            :size="28"
+          />
+        </M3Shape>
         <div class="flex flex-col gap-1 max-w-sm">
           <h3 class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
             {{ t('folders.noFolders') }}
@@ -403,7 +749,7 @@ onMounted(() => {
         <M3Button
           variant="tonal"
           size="s"
-          icon="add"
+          icon="create_new_folder"
           class="mt-2"
           :disabled="isAddingFolder"
           @click="addFolder"
@@ -413,28 +759,37 @@ onMounted(() => {
       </div>
 
       <!-- Folders Cards -->
-      <div v-else class="flex flex-col gap-1">
+      <div
+        v-else
+        class="flex flex-col gap-1"
+      >
         <div
           v-for="cfg in watchedConfigs"
           :key="cfg.path"
-          class="rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] overflow-hidden transition-[background-color,opacity] duration-[var(--md-sys-motion-duration-effects)] ease-[var(--md-sys-motion-easing-effects)]"
-          :class="cfg.enabled ? '' : 'opacity-70 bg-[var(--md-sys-color-surface-container-low)]'"
+          class="m3-folder-card rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] overflow-hidden"
+          :class="cfg.enabled ? 'bg-[var(--md-sys-color-surface-container)]' : 'bg-[var(--md-sys-color-surface-container-low)]'"
         >
           <!-- Main Folder Header Row -->
           <div class="flex items-center justify-between gap-3 p-4 sm:p-5">
-            <div
-              class="flex items-center gap-3.5 flex-1 min-w-0 cursor-pointer"
+            <button
+              type="button"
+              class="flex items-center gap-3.5 flex-1 min-w-0 min-h-12 p-1.5 -m-1.5 text-left cursor-pointer rounded-[var(--md-sys-shape-corner-medium)]"
+              :aria-expanded="!!expandedFolders[cfg.path]"
               @click="toggleExpand(cfg.path)"
             >
               <div
-                class="flex size-10 shrink-0 items-center justify-center rounded-[var(--md-sys-shape-corner-medium)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
+                class="m3-folder-icon flex size-10 shrink-0 items-center justify-center rounded-[var(--md-sys-shape-corner-small)]"
                 :class="
                   cfg.enabled
                     ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
-                    : 'bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-outline)]'
+                    : 'bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)]'
                 "
               >
-                <M3Icon name="folder" :filled="cfg.enabled" :size="22" />
+                <M3Icon
+                  name="folder"
+                  :filled="cfg.enabled"
+                  :size="22"
+                />
               </div>
 
               <div class="flex flex-col min-w-0 flex-1">
@@ -446,24 +801,32 @@ onMounted(() => {
                   <!-- Subfolders Pill Badge -->
                   <span
                     v-if="cfg.includeSubfolders && cfg.enabled"
-                    class="rounded-full bg-[var(--md-sys-color-primary-container)] px-2 py-0.5 m3-label-small normal-case text-[var(--md-sys-color-on-primary-container)]"
+                    class="rounded-full bg-[var(--md-sys-color-secondary-container)] px-2.5 py-0.5 m3-label-small text-[var(--md-sys-color-on-secondary-container)]"
                   >
                     {{ t('folders.subfolders') }}
                   </span>
 
-                  <!-- Album Mode Badge -->
+                  <!-- Album Mode Badge (tertiary-container role) -->
                   <span
                     v-if="cfg.albumMode === 'auto' && cfg.enabled"
-                    class="rounded-full bg-[var(--md-sys-color-secondary-container)] px-2 py-0.5 m3-label-small normal-case text-[var(--md-sys-color-on-secondary-container)]"
+                    class="rounded-full bg-[var(--md-sys-color-tertiary-container)] px-2.5 py-0.5 m3-label-small text-[var(--md-sys-color-on-tertiary-container)]"
                   >
                     {{ t('folders.autoAlbum') }}
                   </span>
                   <span
                     v-else-if="cfg.albumMode === 'custom' && cfg.albumNameOrKey && cfg.enabled"
-                    class="rounded-full bg-[var(--md-sys-color-secondary-container)] px-2 py-0.5 m3-label-small normal-case text-[var(--md-sys-color-on-secondary-container)] truncate max-w-[140px]"
+                    class="rounded-full bg-[var(--md-sys-color-tertiary-container)] px-2.5 py-0.5 m3-label-small text-[var(--md-sys-color-on-tertiary-container)] truncate max-w-[140px]"
                     :title="cfg.albumNameOrKey"
                   >
                     {{ getAlbumLabel(cfg.albumNameOrKey, resolveFolderAccount(cfg)) }}
+                  </span>
+
+                  <!-- Missing Album 404 Badge -->
+                  <span
+                    v-if="isFolderAlbumMissing(cfg)"
+                    class="rounded-full bg-[var(--md-sys-color-error-container)] px-2.5 py-0.5 m3-label-small text-[var(--md-sys-color-on-error-container)]"
+                  >
+                    {{ t('folders.missingAlbumBadge') }}
                   </span>
                 </div>
 
@@ -474,61 +837,145 @@ onMounted(() => {
                   {{ cfg.path }}
                 </span>
               </div>
-            </div>
+            </button>
 
             <!-- Header Controls -->
-            <div class="flex items-center gap-2 shrink-0">
-              <!-- Back Up Now Button -->
-              <button
-                type="button"
-                class="flex size-8 cursor-pointer items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)] hover:text-[var(--md-sys-color-primary)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
+            <div class="flex items-center gap-1 shrink-0">
+              <M3IconButton
+                icon="backup"
+                variant="standard"
+                size="s"
                 :title="t('folders.backupFolderAria')"
                 :aria-label="t('folders.backupFolderAria')"
                 @click="onUploadNow(cfg)"
-              >
-                <M3Icon name="backup" :size="18" />
-              </button>
+              />
 
-              <!-- Enable/Disable Switch -->
               <M3Switch
                 :model-value="cfg.enabled"
                 :aria-label="t('folders.toggleWatchAria', { name: folderBasename(cfg.path) })"
                 @update:model-value="toggleFolderEnabled(cfg)"
               />
 
-              <!-- Remove Folder Button -->
-              <button
-                type="button"
-                class="flex size-8 cursor-pointer items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-error-container)] hover:text-[var(--md-sys-color-on-error-container)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
+              <M3IconButton
+                icon="delete"
+                variant="standard"
+                size="s"
+                destructive
                 :title="t('folders.removeFolderAria')"
                 :aria-label="t('folders.removeFolderAria')"
                 @click="removeFolder(cfg)"
-              >
-                <M3Icon name="delete" :size="18" />
-              </button>
+              />
 
-              <!-- Expand/Collapse Chevron -->
-              <button
-                type="button"
-                class="flex size-8 cursor-pointer items-center justify-center rounded-full text-[var(--md-sys-color-on-surface-variant)] hover:bg-[var(--md-sys-color-surface-container-high)] transition-transform duration-[var(--md-sys-motion-duration-spatial)] ease-[var(--md-sys-motion-easing-spatial)]"
-                :class="expandedFolders[cfg.path] ? 'rotate-180' : ''"
+              <M3IconButton
+                icon="expand_more"
+                variant="standard"
+                size="s"
                 :aria-label="t('folders.toggleOptionsAria')"
+                :aria-expanded="!!expandedFolders[cfg.path]"
+                class="transition-transform duration-[var(--md-sys-motion-duration-spatial)] ease-[var(--md-sys-motion-easing-spatial)]"
+                :class="expandedFolders[cfg.path] ? 'rotate-180' : ''"
                 @click="toggleExpand(cfg.path)"
-              >
-                <M3Icon name="expand_more" :size="20" />
-              </button>
+              />
             </div>
           </div>
 
-          <!-- Expanded Folder Settings Section with M3E spring transition -->
+          <!-- Folder Card Action Bar -->
+          <div class="flex flex-wrap items-center justify-between gap-2 px-4 pb-4 sm:px-5">
+            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span
+                v-if="cfg.mediaFilter && cfg.mediaFilter !== 'all'"
+                class="rounded-full bg-[var(--md-sys-color-tertiary-container)] px-2.5 py-0.5 m3-label-small text-[var(--md-sys-color-on-tertiary-container)]"
+              >
+                {{ mediaFilterLabel(cfg.mediaFilter) }}
+              </span>
+              <span
+                v-if="cfg.deleteAfterBackup"
+                class="rounded-full bg-[var(--md-sys-color-warning-container)] px-2.5 py-0.5 m3-label-small text-[var(--md-sys-color-on-warning-container)]"
+              >
+                {{ t('folders.deleteAfterBackupBadge') }}
+              </span>
+            </div>
+
+            <M3ButtonGroup class="ml-auto flex-wrap">
+              <M3Button
+                variant="tonal"
+                size="s"
+                icon="delete_sweep"
+                data-testid="folder-free-up-space-btn"
+                @click="openFreeUpSpace(cfg)"
+              >
+                <span>{{ t('folders.freeUpSpace') }}</span>
+              </M3Button>
+            </M3ButtonGroup>
+          </div>
+
+          <!-- Inline Missing Album 404 Banner -->
           <div
-            class="grid transition-[grid-template-rows,opacity] duration-[var(--md-sys-motion-duration-spatial-slow)] ease-[var(--md-sys-motion-easing-slow-spatial)]"
+            v-if="isFolderAlbumMissing(cfg)"
+            class="mx-4 mb-3 sm:mx-5 flex flex-wrap items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-error-container)] px-3.5 py-2.5 text-[var(--md-sys-color-on-error-container)]"
+          >
+            <div class="flex items-center gap-2 min-w-0 flex-1">
+              <M3Icon
+                name="link_off"
+                :size="18"
+                class="shrink-0 text-[var(--md-sys-color-on-error-container)]"
+              />
+              <span class="m3-body-small text-[var(--md-sys-color-on-error-container)]">
+                {{ t('folders.missingAlbumBanner') }}
+              </span>
+            </div>
+            <M3Button
+              variant="filled"
+              destructive
+              size="xs"
+              icon="photo_library"
+              @click="emit('openAlbums')"
+            >
+              {{ t('folders.fixInAlbums') }}
+            </M3Button>
+          </div>
+
+          <!-- Inline Album Sync Progress Bar -->
+          <div
+            v-if="syncingFolderPath === cfg.path && syncProgress"
+            class="mx-4 mb-3 sm:mx-5 flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] p-3.5"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="m3-body-small text-[var(--md-sys-color-on-surface)] truncate">
+                {{
+                  t('folders.syncingInline', {
+                    album: syncProgress.albumName,
+                    scanned: syncProgress.scannedFiles,
+                    total: syncProgress.totalFiles,
+                    attached: syncProgress.attachedCount,
+                  })
+                }}
+              </span>
+              <M3Button
+                variant="text"
+                size="xs"
+                :disabled="isCancellingSync"
+                @click="cancelFolderSync"
+              >
+                {{ t('folders.cancelSync') }}
+              </M3Button>
+            </div>
+            <M3WavyProgress
+              :value="inlineSyncPercent()"
+              :max="100"
+              :indeterminate="syncProgress.phase === 'scanning' || syncProgress.phase === 'hashing'"
+            />
+          </div>
+
+          <!-- Expanded Folder Settings Section (spatial spring for grid-rows, effects spring for opacity) -->
+          <div
+            class="m3-folder-expand grid"
             :class="expandedFolders[cfg.path] ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'"
           >
             <div class="overflow-hidden">
-              <div class="flex flex-col gap-1 bg-[var(--md-sys-color-surface-container-high)]/40 p-4">
+              <div class="flex flex-col gap-1 bg-[var(--md-sys-color-surface-container-high)] p-4">
                 <!-- 1. Include Subfolders Option -->
-                <div class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-medium)] last:rounded-b-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5">
+                <div class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-small)] last:rounded-b-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5">
                   <div class="flex flex-col pr-2">
                     <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                       {{ t('folders.includeSubfolders') }}
@@ -545,7 +992,7 @@ onMounted(() => {
                 </div>
 
                 <!-- 2. Target Album Option -->
-                <div class="flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-medium)] last:rounded-b-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5">
+                <div class="flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-small)] last:rounded-b-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5">
                   <div class="flex flex-col">
                     <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                       {{ t('folders.destAlbum') }}
@@ -555,13 +1002,16 @@ onMounted(() => {
                     </span>
                   </div>
 
-                  <!-- Mode Buttons -->
-                  <div class="flex flex-wrap items-center gap-2">
+                  <!-- Connected Mode Button Group -->
+                  <M3ButtonGroup
+                    :connected="true"
+                    class="flex-wrap w-fit"
+                  >
                     <M3Button
                       size="xs"
                       :toggle="true"
                       :selected="cfg.albumMode === 'none' || !cfg.albumMode"
-                      :variant="cfg.albumMode === 'none' || !cfg.albumMode ? 'filled' : 'outlined'"
+                      :variant="cfg.albumMode === 'none' || !cfg.albumMode ? 'tonal' : 'text'"
                       @click="updateFolderField(cfg, { albumMode: 'none' })"
                     >
                       {{ t('folders.modeNone') }}
@@ -570,7 +1020,7 @@ onMounted(() => {
                       size="xs"
                       :toggle="true"
                       :selected="cfg.albumMode === 'auto'"
-                      :variant="cfg.albumMode === 'auto' ? 'filled' : 'outlined'"
+                      :variant="cfg.albumMode === 'auto' ? 'tonal' : 'text'"
                       @click="updateFolderField(cfg, { albumMode: 'auto' })"
                     >
                       {{ t('folders.modeAuto') }}
@@ -579,12 +1029,12 @@ onMounted(() => {
                       size="xs"
                       :toggle="true"
                       :selected="cfg.albumMode === 'custom'"
-                      :variant="cfg.albumMode === 'custom' ? 'filled' : 'outlined'"
+                      :variant="cfg.albumMode === 'custom' ? 'tonal' : 'text'"
                       @click="updateFolderField(cfg, { albumMode: 'custom' })"
                     >
                       {{ t('folders.modeCustom') }}
                     </M3Button>
-                  </div>
+                  </M3ButtonGroup>
 
                   <!-- Album Input when Specific Album is Selected -->
                   <div
@@ -595,6 +1045,8 @@ onMounted(() => {
                       :id="`album-input-${cfg.path}`"
                       v-model="cfg.albumNameOrKey"
                       :label="t('folders.albumInputLabel')"
+                      label-bg="var(--md-sys-color-surface-container-lowest)"
+                      style="--m3-field-bg: var(--md-sys-color-surface-container-lowest)"
                       :placeholder="t('folders.albumInputPlaceholder')"
                       variant="outlined"
                       leading-icon="folder"
@@ -619,6 +1071,8 @@ onMounted(() => {
                           :id="`album-nickname-${cfg.path}`"
                           v-model="nicknameDrafts[cfg.path]"
                           :label="t('dialogs.album.nicknameLabel')"
+                          label-bg="var(--md-sys-color-surface-container)"
+                          style="--m3-field-bg: var(--md-sys-color-surface-container)"
                           :placeholder="t('dialogs.album.nicknamePlaceholder')"
                           variant="outlined"
                           leading-icon="label"
@@ -627,7 +1081,7 @@ onMounted(() => {
                       </div>
                     </div>
 
-                    <!-- Recent Albums Chips -->
+                    <!-- Recent Albums Filter Chips -->
                     <div
                       v-if="recentAlbums.length > 0"
                       class="flex flex-col gap-1.5 pt-1"
@@ -635,28 +1089,48 @@ onMounted(() => {
                       <span class="m3-label-small text-[var(--md-sys-color-on-surface-variant)]">
                         {{ t('dialogs.album.recentAlbums') }}
                       </span>
-                      <div class="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-                        <M3Button
+                      <div
+                        role="group"
+                        :aria-label="t('dialogs.album.recentAlbums')"
+                        class="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto"
+                      >
+                        <M3Chip
                           v-for="recent in recentAlbums"
                           :key="recent"
-                          size="xs"
-                          :toggle="true"
+                          variant="filter"
                           :selected="cfg.albumNameOrKey === recent"
-                          :variant="cfg.albumNameOrKey === recent ? 'filled' : 'outlined'"
                           icon="folder"
-                          @click="updateFolderField(cfg, { albumNameOrKey: recent })"
+                          :aria-label="getAlbumLabel(recent, resolveFolderAccount(cfg))"
+                          @update:selected="updateFolderField(cfg, { albumNameOrKey: recent })"
                         >
                           <span class="max-w-[130px] truncate">{{ getAlbumLabel(recent, resolveFolderAccount(cfg)) }}</span>
-                        </M3Button>
+                        </M3Chip>
                       </div>
                     </div>
+                  </div>
+
+                  <!-- Sync existing to album button -->
+                  <div
+                    v-if="hasAlbumTarget(cfg)"
+                    class="flex flex-wrap items-center justify-between gap-2 pt-1"
+                  >
+                    <M3Button
+                      variant="tonal"
+                      size="s"
+                      icon="sync"
+                      :disabled="Boolean(syncingFolderPath)"
+                      :loading="syncingFolderPath === cfg.path"
+                      @click="syncExistingForFolder(cfg)"
+                    >
+                      {{ t('folders.syncExistingToAlbum') }}
+                    </M3Button>
                   </div>
                 </div>
 
                 <!-- 3. Target Account Selector (if multiple accounts exist) -->
                 <div
                   v-if="accountsList.length > 1"
-                  class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-medium)] last:rounded-b-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5"
+                  class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-small)] last:rounded-b-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-lowest)] p-3.5"
                 >
                   <div class="flex flex-col pr-2">
                     <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
@@ -666,29 +1140,161 @@ onMounted(() => {
                       {{ t('folders.accountDesc') }}
                     </span>
                   </div>
-                  <div class="relative inline-flex items-center shrink-0">
-                    <select
-                      v-model="cfg.accountEmail"
-                      class="appearance-none rounded-full bg-[var(--md-sys-color-surface-container-high)] pl-3.5 pr-8 py-1.5 m3-label-large text-[var(--md-sys-color-on-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--md-sys-color-primary)] cursor-pointer transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
-                      @change="saveFolderConfig(cfg)"
+                  <M3Select
+                    :model-value="cfg.accountEmail || ''"
+                    :options="accountSelectOptions"
+                    :aria-label="t('folders.account')"
+                    @update:model-value="(val) => { cfg.accountEmail = String(val); saveFolderConfig(cfg) }"
+                  />
+                </div>
+
+                <!-- 4. Per-Folder Backup Rules -->
+                <div
+                  data-testid="folder-backup-rules"
+                  class="flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-small)] last:rounded-b-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-low)] p-4"
+                >
+                  <div class="flex items-center gap-2.5">
+                    <M3Icon
+                      name="tune"
+                      :size="20"
+                      class="text-[var(--md-sys-color-primary)] shrink-0"
+                    />
+                    <div class="flex flex-col min-w-0">
+                      <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
+                        {{ t('folders.backupRules') }}
+                      </span>
+                      <span class="m3-body-small text-[var(--md-sys-color-on-surface-variant)]">
+                        {{ t('folders.backupRulesDesc') }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <!-- Media Filter Chips -->
+                  <div class="flex flex-col gap-2.5 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container)] px-3.5 py-3">
+                    <div class="flex flex-col min-w-0">
+                      <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
+                        {{ t('folders.mediaFilter') }}
+                      </span>
+                      <span class="m3-body-small text-[var(--md-sys-color-on-surface-variant)]">
+                        {{ t('folders.mediaFilterDesc') }}
+                      </span>
+                    </div>
+                    <div
+                      role="group"
+                      :aria-label="t('folders.mediaFilter')"
+                      class="flex flex-wrap gap-1.5"
                     >
-                      <option
-                        value=""
-                        class="bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface)]"
+                      <M3Chip
+                        v-for="opt in mediaFilterOptions"
+                        :key="opt.value"
+                        variant="filter"
+                        :selected="(cfg.mediaFilter || 'all') === opt.value"
+                        :aria-label="opt.label"
+                        @update:selected="(sel) => onMediaFilterChipUpdate(cfg, opt.value, sel)"
                       >
-                        {{ t('folders.defaultAccount', { account: selectedAccount || t('about.active') }) }}
-                      </option>
-                      <option
-                        v-for="acc in accountsList"
-                        :key="acc"
-                        :value="acc"
-                        class="bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface)]"
-                      >
-                        {{ acc }}
-                      </option>
-                    </select>
-                    <div class="pointer-events-none absolute right-2.5 flex items-center text-[var(--md-sys-color-on-surface-variant)]">
-                      <M3Icon name="arrow_drop_down" :size="18" />
+                        {{ opt.label }}
+                      </M3Chip>
+                    </div>
+                  </div>
+
+                  <!-- Exclude Patterns -->
+                  <div class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container)] p-3.5">
+                    <M3TextField
+                      :id="`exclude-patterns-${cfg.path}`"
+                      v-model="excludePatternDrafts[cfg.path]"
+                      :label="t('folders.excludePatternsLabel')"
+                      label-bg="var(--md-sys-color-surface-container)"
+                      style="--m3-field-bg: var(--md-sys-color-surface-container)"
+                      :placeholder="t('folders.excludePatternsPlaceholder')"
+                      :supporting-text="t('folders.excludePatternsHint')"
+                      :error="!!excludePatternErrors[cfg.path]"
+                      :error-text="excludePatternErrors[cfg.path]"
+                      variant="outlined"
+                      leading-icon="filter_alt_off"
+                      @change="commitExcludePatterns(cfg)"
+                    />
+                  </div>
+
+                  <!-- File Size Bounds (Min MB / Max MB) -->
+                  <div class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container)] p-3.5">
+                    <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
+                      {{ t('folders.fileSizeBounds') }}
+                    </span>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <M3TextField
+                        :id="`min-size-${cfg.path}`"
+                        v-model="minSizeMbDrafts[cfg.path]"
+                        type="number"
+                        :label="t('folders.minFileSizeMb')"
+                        label-bg="var(--md-sys-color-surface-container)"
+                        style="--m3-field-bg: var(--md-sys-color-surface-container)"
+                        placeholder="0"
+                        variant="outlined"
+                        leading-icon="compress"
+                        :error="!!sizeBoundsErrors[cfg.path]"
+                        @change="commitSizeBounds(cfg)"
+                      />
+                      <M3TextField
+                        :id="`max-size-${cfg.path}`"
+                        v-model="maxSizeMbDrafts[cfg.path]"
+                        type="number"
+                        :label="t('folders.maxFileSizeMb')"
+                        label-bg="var(--md-sys-color-surface-container)"
+                        style="--m3-field-bg: var(--md-sys-color-surface-container)"
+                        placeholder="∞"
+                        variant="outlined"
+                        leading-icon="expand"
+                        :error="!!sizeBoundsErrors[cfg.path]"
+                        @change="commitSizeBounds(cfg)"
+                      />
+                    </div>
+                    <p
+                      v-if="sizeBoundsErrors[cfg.path]"
+                      class="m3-body-small text-[var(--md-sys-color-error)] px-1"
+                    >
+                      {{ sizeBoundsErrors[cfg.path] }}
+                    </p>
+                    <p
+                      v-else
+                      class="m3-body-small text-[var(--md-sys-color-on-surface-variant)] px-1"
+                    >
+                      {{ t('folders.fileSizeBoundsHint') }}
+                    </p>
+                  </div>
+
+                  <!-- Delete After Backup -->
+                  <div class="flex flex-col gap-2.5 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container)] p-3.5">
+                    <div class="flex items-center justify-between gap-4">
+                      <div class="flex flex-col min-w-0 flex-1 pr-2">
+                        <label
+                          :for="`delete-after-backup-${cfg.path}`"
+                          class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
+                        >
+                          {{ t('folders.deleteAfterBackup') }}
+                        </label>
+                        <span class="m3-body-small text-[var(--md-sys-color-on-surface-variant)] mt-0.5">
+                          {{ t('folders.deleteAfterBackupDesc') }}
+                        </span>
+                      </div>
+                      <M3Switch
+                        :id="`delete-after-backup-${cfg.path}`"
+                        :model-value="!!cfg.deleteAfterBackup"
+                        variant="danger"
+                        :aria-label="t('folders.deleteAfterBackup')"
+                        @update:model-value="(val) => onToggleDeleteAfterBackup(cfg, val)"
+                      />
+                    </div>
+
+                    <div class="flex items-start gap-2.5 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-warning-container)] text-[var(--md-sys-color-on-warning-container)] px-3 py-2.5">
+                      <M3Icon
+                        name="recycling"
+                        :filled="true"
+                        :size="18"
+                        class="shrink-0 mt-0.5"
+                      />
+                      <p class="m3-body-small !text-[var(--md-sys-color-on-warning-container)] leading-relaxed">
+                        {{ t('folders.deleteAfterBackupNote') }}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -698,6 +1304,16 @@ onMounted(() => {
         </div>
       </div>
     </div>
+
+    <!-- Free Up Space Modal -->
+    <FreeUpSpaceModal
+      v-if="freeUpSpaceTarget"
+      v-model="showFreeUpSpaceModal"
+      :folder-path="freeUpSpaceTarget.folderPath"
+      :account-email="freeUpSpaceTarget.accountEmail"
+      :include-subfolders="freeUpSpaceTarget.includeSubfolders"
+      @completed="handleFreeUpSpaceCompleted"
+    />
 
     <!-- Backlog Confirmation Modal -->
     <BacklogConfirmModal
@@ -712,74 +1328,80 @@ onMounted(() => {
       <Transition name="m3-dialog-modal">
         <div
           v-if="showBroadWarning"
-          class="m3-dialog-wrapper fixed inset-0 z-50 grid place-items-center p-4 select-none overflow-y-auto"
+          class="m3-dialog-wrapper fixed inset-0 z-50 grid place-items-center p-4 max-sm:p-0 select-none overflow-y-auto"
           @click.self="cancelBroadFolder"
         >
           <div
             ref="broadWarningDialogCardRef"
             tabindex="-1"
-            class="m3-dialog-card relative flex flex-col gap-5 w-full max-w-[440px] rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
+            class="m3-dialog-card m3-dialog-capped m3-dialog-fullscreen-compact max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:max-w-none max-sm:rounded-none relative flex flex-col gap-5 w-full max-w-[440px] rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 outline-none overflow-hidden focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="broad-warning-title"
             aria-describedby="broad-warning-desc"
           >
-            <!-- M3E Centered Hero Icon + Headline -->
-            <div class="flex flex-col items-center text-center gap-3">
-              <div class="flex size-14 items-center justify-center rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]">
-                <M3Icon
-                  name="warning"
-                  :filled="true"
-                  :size="28"
-                />
+            <div class="flex flex-col gap-5 flex-1 min-h-0 overflow-y-auto justify-center sm:justify-start">
+              <!-- M3E Centered Hero Icon + Headline -->
+              <div class="flex flex-col items-center text-center gap-3">
+                <M3Shape
+                  name="soft-boom"
+                  :size="56"
+                  tone="error"
+                >
+                  <M3Icon
+                    name="warning"
+                    :filled="true"
+                    :size="28"
+                  />
+                </M3Shape>
+                <div class="flex flex-col gap-1.5">
+                  <h3
+                    id="broad-warning-title"
+                    class="m3-headline-small text-[var(--md-sys-color-on-surface)]"
+                  >
+                    {{ t('folders.broadWarningTitle') }}
+                  </h3>
+                  <p
+                    id="broad-warning-desc"
+                    class="m3-body-medium leading-relaxed text-[var(--md-sys-color-on-surface-variant)]"
+                  >
+                    {{ t('folders.broadWarningP1', { path: pendingBroadFolder?.path }) }}
+                  </p>
+                </div>
               </div>
-              <div class="flex flex-col gap-1.5">
-                <h3
-                  id="broad-warning-title"
-                  class="m3-headline-small text-[var(--md-sys-color-on-surface)]"
-                >
-                  {{ t('folders.broadWarningTitle') }}
-                </h3>
-                <p
-                  id="broad-warning-desc"
-                  class="m3-body-medium leading-relaxed text-[var(--md-sys-color-on-surface-variant)]"
-                >
-                  {{ t('folders.broadWarningP1', { path: pendingBroadFolder?.path }) }}
+
+              <!-- Tonal Warning Callout -->
+              <div class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container)] px-4 py-3.5 text-[var(--md-sys-color-on-surface)]">
+                <M3Icon
+                  name="folder_special"
+                  :filled="true"
+                  :size="20"
+                  class="shrink-0 mt-0.5 text-[var(--md-sys-color-error)]"
+                />
+                <p class="m3-body-medium leading-snug text-[var(--md-sys-color-on-surface-variant)]">
+                  {{ t('folders.broadWarningP2') }}
                 </p>
               </div>
             </div>
 
-            <!-- Tonal Warning Callout -->
-            <div class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container)] px-4 py-3.5 text-[var(--md-sys-color-on-surface)]">
-              <M3Icon
-                name="folder_special"
-                :filled="true"
-                :size="20"
-                class="shrink-0 mt-0.5 text-[var(--md-sys-color-error)]"
-              />
-              <p class="m3-body-medium leading-snug text-[var(--md-sys-color-on-surface-variant)]">
-                {{ t('folders.broadWarningP2') }}
-              </p>
-            </div>
-
             <!-- M3E Action Row -->
-            <div class="flex flex-col sm:flex-row items-center justify-end gap-2 pt-1">
-              <M3Button
-                variant="text"
-                size="s"
-                class="w-full sm:w-auto"
-                @click="cancelBroadFolder"
-              >
-                {{ t('settings.cancel') }}
-              </M3Button>
-              <M3Button
-                variant="filled"
-                size="m"
-                class="w-full sm:w-auto"
-                @click="confirmBroadFolder"
-              >
-                {{ t('folders.enableSubfolders') }}
-              </M3Button>
+            <div class="flex items-center justify-end pt-1 shrink-0">
+              <M3ButtonGroup class="flex-wrap justify-end">
+                <M3Button
+                  variant="text"
+                  size="s"
+                  @click="cancelBroadFolder"
+                >
+                  {{ t('settings.cancel') }}
+                </M3Button>
+                <M3Button
+                  variant="filled"
+                  size="s"
+                  @click="confirmBroadFolder"
+                >
+                  {{ t('folders.enableSubfolders') }}
+                </M3Button>
+              </M3ButtonGroup>
             </div>
           </div>
         </div>
@@ -787,3 +1409,21 @@ onMounted(() => {
     </Teleport>
   </div>
 </template>
+
+<style scoped>
+.m3-folder-card {
+  transition: background-color var(--md-sys-motion-effects);
+}
+
+.m3-folder-icon {
+  transition:
+    background-color var(--md-sys-motion-effects-fast),
+    color var(--md-sys-motion-effects-fast);
+}
+
+.m3-folder-expand {
+  transition:
+    grid-template-rows var(--md-sys-motion-spatial),
+    opacity var(--md-sys-motion-effects-fast);
+}
+</style>

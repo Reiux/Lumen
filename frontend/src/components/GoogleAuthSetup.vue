@@ -7,7 +7,9 @@ import { ConfigManager } from '../../bindings/app/core'
 import M3Button from './ui/M3Button.vue'
 import M3ButtonGroup from './ui/M3ButtonGroup.vue'
 import M3Icon from './ui/M3Icon.vue'
+import M3IconButton from './ui/M3IconButton.vue'
 import M3LoadingIndicator from './ui/M3LoadingIndicator.vue'
+import M3Shape from './ui/M3Shape.vue'
 import M3TextField from './ui/M3TextField.vue'
 import AccountRiskCard from './AccountRiskCard.vue'
 import { displayNameFromEmail, getAvatarColor, getEmailInitial } from '../utils/avatar'
@@ -423,15 +425,15 @@ function handleDoneSuccess() {
     <Transition name="m3-dialog-modal">
       <div
         v-if="isOpen"
-        class="m3-dialog-wrapper fixed inset-0 z-50 grid place-items-center p-4 select-none overflow-y-auto"
+        class="m3-dialog-wrapper fixed inset-0 z-50 grid place-items-center p-4 max-sm:p-0 select-none overflow-y-auto"
         style="--wails-draggable: none"
         @click.self="closeDialog"
       >
-        <!-- Centered M3E Modal Dialog -->
+        <!-- Centered M3E Modal Dialog (Full-screen on compact < 600px) -->
         <div
           ref="dialogCardRef"
           tabindex="-1"
-          class="m3-dialog-card relative flex flex-col w-full max-w-lg rounded-[28px] bg-[var(--md-sys-color-surface-container-high)] shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)] max-h-[calc(100dvh-32px)] overflow-hidden select-none"
+          class="m3-dialog-card m3-dialog-capped m3-dialog-fullscreen-compact max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:max-w-none max-sm:rounded-none relative flex flex-col w-full max-w-lg rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)] overflow-hidden select-none"
           role="dialog"
           aria-modal="true"
           aria-labelledby="google-auth-title"
@@ -440,13 +442,17 @@ function handleDoneSuccess() {
           <!-- Sticky M3E Header -->
           <div class="sticky top-0 z-20 flex shrink-0 items-center justify-between gap-3 bg-[var(--md-sys-color-surface-container-high)] px-6 pt-5 pb-4">
             <div class="flex items-center gap-3.5 min-w-0">
-              <div class="flex size-12 shrink-0 items-center justify-center rounded-[16px] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+              <M3Shape
+                name="4-leaf-clover"
+                :size="48"
+                tone="primary"
+              >
                 <M3Icon
                   name="lock"
                   :filled="true"
                   :size="24"
                 />
-              </div>
+              </M3Shape>
               <div class="flex flex-col min-w-0">
                 <h2
                   id="google-auth-title"
@@ -460,13 +466,13 @@ function handleDoneSuccess() {
               </div>
             </div>
 
-            <M3Button
-              variant="text"
-              size="s"
+            <M3IconButton
               icon="close"
+              variant="standard"
+              size="s"
               :disabled="isValidating"
               :aria-label="t('googleAuth.closeAria')"
-              class="!size-10 !min-w-0 !p-0 shrink-0"
+              class="shrink-0"
               @click="closeDialog"
             />
           </div>
@@ -484,7 +490,7 @@ function handleDoneSuccess() {
                 </span>
                 <span
                   v-if="hasAcknowledgedRisk"
-                  class="inline-flex items-center gap-1 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] px-2.5 py-0.5 m3-label-large text-xs"
+                  class="inline-flex items-center gap-1 rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] px-2.5 py-0.5 m3-label-medium"
                 >
                   <M3Icon
                     name="check_circle"
@@ -500,11 +506,11 @@ function handleDoneSuccess() {
             <!-- SUCCESS STATE: Visual Confirmation (fully M3 tokenized) -->
             <div
               v-if="verifiedUser"
-              class="flex flex-col items-center justify-center gap-4 rounded-[20px] bg-[var(--md-sys-color-surface-container)] p-6 text-center animate-fade-in"
+              class="m3-auth-fade flex flex-col items-center justify-center gap-4 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container)] p-6 text-center"
             >
               <div class="relative">
                 <div
-                  class="flex size-20 items-center justify-center rounded-full m3-headline-large shadow-md ring-4 ring-[var(--md-sys-color-tertiary-container)]"
+                  class="flex size-20 items-center justify-center rounded-full m3-headline-large ring-4 ring-[var(--md-sys-color-tertiary-container)]"
                   :style="{
                     backgroundColor: getAvatarColor(verifiedUser.email).bg,
                     color: getAvatarColor(verifiedUser.email).text,
@@ -512,7 +518,7 @@ function handleDoneSuccess() {
                 >
                   {{ getEmailInitial(verifiedUser.email) }}
                 </div>
-                <div class="absolute -bottom-1 -right-1 flex size-7 items-center justify-center rounded-full bg-[var(--md-sys-color-tertiary)] text-[var(--md-sys-color-on-tertiary)] shadow-md">
+                <div class="absolute -bottom-1 -right-1 flex size-7 items-center justify-center rounded-full bg-[var(--md-sys-color-tertiary)] text-[var(--md-sys-color-on-tertiary)]">
                   <M3Icon
                     name="check"
                     :size="16"
@@ -537,7 +543,7 @@ function handleDoneSuccess() {
                 </div>
                 <p
                   v-if="browserCloseFallbackMessage"
-                  class="mt-2 m3-body-medium text-[var(--md-sys-color-primary)] text-center animate-fade-in"
+                  class="m3-auth-fade mt-2 m3-body-medium text-[var(--md-sys-color-primary)] text-center"
                 >
                   {{ browserCloseFallbackMessage }}
                 </p>
@@ -547,7 +553,7 @@ function handleDoneSuccess() {
             <!-- Step 2: Sign-in Options (Gated until risk is acknowledged) -->
             <div
               v-else
-              class="flex flex-col gap-4 transition-opacity duration-200"
+              class="m3-auth-step flex flex-col gap-4"
               :class="!hasAcknowledgedRisk && 'opacity-40 pointer-events-none select-none'"
             >
               <div class="flex items-center justify-between px-1">
@@ -556,8 +562,8 @@ function handleDoneSuccess() {
                 </span>
               </div>
 
-              <!-- Primary In-App Google Sign-in Card -->
-              <div class="flex flex-col gap-3 rounded-[20px] bg-[var(--md-sys-color-surface-container)] p-4">
+              <!-- Primary In-App Google Sign-in Card (outer 28px - px-6 24px -> 12px medium) -->
+              <div class="flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container)] p-4">
                 <!-- State: IDLE -->
                 <div
                   v-if="browserState === 'idle'"
@@ -576,7 +582,7 @@ function handleDoneSuccess() {
                     variant="filled"
                     size="m"
                     icon="login"
-                    class="w-full justify-center shadow-xs"
+                    class="w-full justify-center"
                     :disabled="!hasAcknowledgedRisk || isValidating"
                     @click="handleEmbeddedSignIn"
                   >
@@ -589,7 +595,7 @@ function handleDoneSuccess() {
                   v-else-if="browserState === 'waiting' || browserState === 'waiting-external'"
                   class="flex flex-col items-center justify-center gap-3 py-3 text-center"
                 >
-                  <div class="flex size-12 items-center justify-center rounded-[16px] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+                  <div class="flex size-12 items-center justify-center rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
                     <M3LoadingIndicator size="sm" />
                   </div>
 
@@ -626,7 +632,7 @@ function handleDoneSuccess() {
                 <!-- State: ERROR (clean tonal error-container, >= 40px action targets) -->
                 <div
                   v-else-if="browserState === 'error'"
-                  class="flex flex-col gap-3 rounded-[16px] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)] p-4"
+                  class="flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)] p-4"
                 >
                   <div class="flex items-start gap-2.5">
                     <M3Icon
@@ -716,7 +722,7 @@ function handleDoneSuccess() {
               <!-- MANUAL FORM (Visible if showManualFallback is true) -->
               <div
                 v-if="showManualFallback"
-                class="flex flex-col gap-4 animate-fade-in"
+                class="m3-auth-fade flex flex-col gap-4"
               >
                 <!-- M3E Connected Button Group Tabs -->
                 <M3ButtonGroup
@@ -751,7 +757,7 @@ function handleDoneSuccess() {
                 <!-- Option A: Browser Sign-in Tab -->
                 <div
                   v-if="authMode === 'oauth'"
-                  class="flex flex-col gap-3 rounded-[20px] bg-[var(--md-sys-color-surface-container)] p-4"
+                  class="flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container)] p-4"
                 >
                   <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                     <div class="flex flex-col">
@@ -773,7 +779,7 @@ function handleDoneSuccess() {
                     </M3Button>
                   </div>
 
-                  <div class="rounded-[16px] bg-[var(--md-sys-color-surface-container-low)] p-3.5 m3-body-medium text-[var(--md-sys-color-on-surface-variant)] leading-relaxed">
+                  <div class="rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-low)] p-3.5 m3-body-medium text-[var(--md-sys-color-on-surface-variant)] leading-relaxed">
                     <ol class="list-decimal space-y-1 pl-4">
                       <li>{{ t('googleAuth.instr1') }} <strong class="text-[var(--md-sys-color-on-surface)]">{{ t('googleAuth.instr1Bold') }}</strong>.</li>
                       <li>{{ t('googleAuth.instr2') }}</li>
@@ -781,27 +787,22 @@ function handleDoneSuccess() {
                     </ol>
                   </div>
 
-                  <div class="relative w-full pt-1">
+                  <div class="w-full pt-1">
                     <M3TextField
                       id="google-oauth-token"
                       ref="tokenFieldRef"
                       v-model="oauthToken"
                       type="password"
                       :label="t('googleAuth.cookieLabel')"
+                      label-bg="var(--md-sys-color-surface-container)"
                       :placeholder="t('googleAuth.cookiePlaceholder')"
                       variant="outlined"
                       leading-icon="key"
+                      trailing-icon="content_paste"
+                      :trailing-icon-label="t('googleAuth.pasteClipboard')"
                       :disabled="isValidating"
+                      @trailing-icon-click="pasteFromClipboard"
                       @keydown.enter="handleConnect"
-                    />
-                    <M3Button
-                      variant="text"
-                      size="s"
-                      icon="content_paste"
-                      :aria-label="t('googleAuth.pasteClipboard')"
-                      :title="t('googleAuth.pasteClipboard')"
-                      class="!absolute right-1.5 top-2.5 !size-10 !min-w-0 !p-0"
-                      @click="pasteFromClipboard"
                     />
                   </div>
                 </div>
@@ -809,7 +810,7 @@ function handleDoneSuccess() {
                 <!-- Option B: Direct Token / Credential Tab -->
                 <div
                   v-else
-                  class="flex flex-col gap-3 rounded-[20px] bg-[var(--md-sys-color-surface-container)] p-4"
+                  class="flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container)] p-4"
                 >
                   <div class="flex flex-col">
                     <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
@@ -820,26 +821,21 @@ function handleDoneSuccess() {
                     </span>
                   </div>
 
-                  <div class="relative w-full">
+                  <div class="w-full">
                     <M3TextField
                       id="google-raw-credential"
                       v-model="rawCredential"
                       type="password"
                       :label="t('googleAuth.directLabel')"
+                      label-bg="var(--md-sys-color-surface-container)"
                       :placeholder="t('googleAuth.directPlaceholder')"
                       variant="outlined"
                       leading-icon="terminal"
+                      trailing-icon="content_paste"
+                      :trailing-icon-label="t('googleAuth.pasteClipboard')"
                       :disabled="isValidating"
+                      @trailing-icon-click="pasteFromClipboard"
                       @keydown.enter="handleConnect"
-                    />
-                    <M3Button
-                      variant="text"
-                      size="s"
-                      icon="content_paste"
-                      :aria-label="t('googleAuth.pasteClipboard')"
-                      :title="t('googleAuth.pasteClipboard')"
-                      class="!absolute right-1.5 top-2 !size-10 !min-w-0 !p-0"
-                      @click="pasteFromClipboard"
                     />
                   </div>
                 </div>
@@ -848,7 +844,7 @@ function handleDoneSuccess() {
               <!-- Validation Error Banner (tonal error-container + on-error-container) -->
               <div
                 v-if="validationError"
-                class="flex items-start gap-3 rounded-[16px] bg-[var(--md-sys-color-error-container)] px-4 py-3.5 m3-body-medium text-[var(--md-sys-color-on-error-container)]"
+                class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-error-container)] px-4 py-3.5 m3-body-medium text-[var(--md-sys-color-on-error-container)]"
                 role="alert"
               >
                 <M3Icon
@@ -866,18 +862,18 @@ function handleDoneSuccess() {
           </div>
 
           <!-- Sticky M3E Footer -->
-          <div class="sticky bottom-0 z-20 shrink-0 bg-[var(--md-sys-color-surface-container-high)] px-6 pt-4 pb-6 flex items-center justify-end gap-2">
+          <div class="sticky bottom-0 z-20 shrink-0 bg-[var(--md-sys-color-surface-container)] px-6 py-4 flex items-center justify-end gap-2">
             <template v-if="verifiedUser">
               <M3Button
                 variant="filled"
-                size="m"
+                size="s"
                 class="w-full"
                 @click="handleDoneSuccess"
               >
                 <span>{{ t('googleAuth.done') }}</span>
               </M3Button>
             </template>
-            <template v-else>
+            <M3ButtonGroup v-else>
               <M3Button
                 variant="text"
                 size="s"
@@ -887,20 +883,40 @@ function handleDoneSuccess() {
                 <span>{{ t('googleAuth.cancel') }}</span>
               </M3Button>
               <M3Button
+                v-if="showManualFallback"
                 variant="filled"
-                size="m"
+                size="s"
                 class="min-w-36 shrink-0 whitespace-nowrap"
-                :disabled="!showManualFallback || browserState !== 'idle' || !isFormValid || isValidating"
+                :disabled="browserState !== 'idle' || !isFormValid || isValidating"
                 :loading="isValidating"
                 :aria-label="t('googleAuth.verifyConnect')"
                 @click="handleConnect"
               >
                 <span>{{ isValidating ? t('googleAuth.verifying') : t('googleAuth.verifyConnect') }}</span>
               </M3Button>
-            </template>
+            </M3ButtonGroup>
           </div>
         </div>
       </div>
     </Transition>
   </Teleport>
 </template>
+
+<style scoped>
+.m3-auth-step {
+  transition: opacity var(--md-sys-motion-effects);
+}
+
+.m3-auth-fade {
+  animation: m3-auth-opacity-in var(--md-sys-motion-effects) forwards;
+}
+
+@keyframes m3-auth-opacity-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+</style>

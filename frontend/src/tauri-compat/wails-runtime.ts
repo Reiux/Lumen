@@ -1,22 +1,53 @@
 // Compatibility layer replacing @wailsio/runtime with Tauri 2 underneath
 
-export function hasTauri(): boolean {
-  return typeof window !== 'undefined' && (!!(window as any).__TAURI__ || !!(window as any).__TAURI_INTERNALS__);
+interface TauriCoreApi {
+  invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 }
 
-export async function tauriInvoke<T = any>(cmd: string, args?: Record<string, any>): Promise<T> {
-  if (typeof window !== 'undefined') {
-    const w = window as any;
+interface TauriEventApi {
+  listen?: (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void> | (() => void);
+  emit?: (event: string, data?: unknown) => Promise<void>;
+}
+
+interface TauriGlobal {
+  core?: TauriCoreApi;
+  event?: TauriEventApi;
+  invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+}
+
+interface TauriWindow extends Window {
+  __TAURI__?: TauriGlobal;
+  __TAURI_INTERNALS__?: TauriCoreApi & TauriEventApi;
+  __setTab?: (tab: string) => void;
+  __setTheme?: (mode: 'system' | 'dark' | 'light') => void;
+  __openSignIn?: () => void;
+  __startUpload?: (files: string[]) => Promise<unknown>;
+  __emitEvent?: (eventName: string, data?: unknown) => Promise<void>;
+}
+
+function getTauriWindow(): TauriWindow | undefined {
+  return typeof window !== 'undefined' ? (window as TauriWindow) : undefined;
+}
+
+export function hasTauri(): boolean {
+  const w = getTauriWindow();
+  return !!w && (!!w.__TAURI__ || !!w.__TAURI_INTERNALS__);
+}
+
+export async function tauriInvoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const w = getTauriWindow();
+  if (w) {
     const inv = w.__TAURI__?.core?.invoke || w.__TAURI_INTERNALS__?.invoke || w.__TAURI__?.invoke;
     if (inv) {
-      return inv(cmd, args);
+      return inv<T>(cmd, args);
     }
   }
-  return Promise.resolve(null as any);
+  return Promise.resolve(null as T);
 }
 
-if (typeof window !== 'undefined') {
-  (window as any).__setTab = (tab: string) => {
+if (typeof window !== 'undefined' && import.meta.env.DEV) {
+  const devWin = window as TauriWindow;
+  devWin.__setTab = (tab: string) => {
     const byTab = document.querySelector(`button[data-nav-tab="${tab}"]`) as HTMLElement | null;
     if (byTab) {
       byTab.click();
@@ -25,6 +56,7 @@ if (typeof window !== 'undefined') {
     const map: Record<string, string> = {
       'upload': 'Backup',
       'folders': 'Folders',
+      'albums': 'Albums',
       'activity': 'Activity',
       'accounts': 'Accounts',
       'settings': 'Settings',
@@ -36,23 +68,13 @@ if (typeof window !== 'undefined') {
     if (btn) btn.click();
   };
 
-  (window as any).__setTheme = (mode: 'dark' | 'light') => {
-    import('../utils/theme').then(({ currentThemeSeed, currentPaletteVariant }) => {
-      import('@materialwebunofficial/md3e-web').then(({ applyDynamicTheme }) => {
-        const isDark = mode === 'dark';
-        applyDynamicTheme(currentThemeSeed.value, isDark, currentPaletteVariant.value);
-        if (isDark) {
-          document.documentElement.classList.add('dark');
-          document.documentElement.classList.remove('light');
-        } else {
-          document.documentElement.classList.remove('dark');
-          document.documentElement.classList.add('light');
-        }
-      });
+  devWin.__setTheme = (mode: 'system' | 'dark' | 'light') => {
+    import('../utils/theme').then(({ setColorScheme }) => {
+      void setColorScheme(mode);
     });
   };
 
-  (window as any).__openSignIn = () => {
+  devWin.__openSignIn = () => {
     const accBtn = (document.querySelector('button[data-nav-tab="accounts"]') ||
       document.querySelector('button[aria-label="Accounts"]')) as HTMLElement | null;
     if (accBtn) accBtn.click();
@@ -64,28 +86,34 @@ if (typeof window !== 'undefined') {
     }, 200);
   };
 
-  (window as any).__startUpload = (files: string[]) => {
+  devWin.__startUpload = (files: string[]) => {
     return tauriInvoke('start_upload', { files });
   };
 
+  devWin.__emitEvent = (eventName: string, data?: unknown) => {
+    return Events.Emit(eventName, data);
+  };
 }
 
-const eventListeners: Record<string, Set<(event: { data: any }) => void>> = {};
+type EventCallback = (event: { data: unknown }) => void;
+
+const eventListeners: Record<string, Set<EventCallback>> = {};
 const nativeListenAttached: Record<string, boolean> = {};
 
 export const Events = {
-  On(eventName: string, callback: (event: { data: any }) => void): () => void {
+  On<T = unknown>(eventName: string, callback: (event: { data: T }) => void): () => void {
+    const wrapped = callback as unknown as EventCallback;
     if (!eventListeners[eventName]) {
       eventListeners[eventName] = new Set();
     }
-    eventListeners[eventName].add(callback);
+    eventListeners[eventName].add(wrapped);
 
-    if (hasTauri() && !nativeListenAttached[eventName]) {
+    const w = getTauriWindow();
+    if (hasTauri() && w && !nativeListenAttached[eventName]) {
       nativeListenAttached[eventName] = true;
-      const w = window as any;
       const tauriListen = w.__TAURI__?.event?.listen || w.__TAURI_INTERNALS__?.listen;
       if (tauriListen) {
-        tauriListen(eventName, (tauriEvent: any) => {
+        tauriListen(eventName, (tauriEvent) => {
           const payload = tauriEvent.payload;
           if (import.meta.env.DEV) {
             console.log(`[EVENT RECEIVED] ${eventName}:`, JSON.stringify(payload));
@@ -107,31 +135,31 @@ export const Events = {
     return () => {
       const set = eventListeners[eventName];
       if (set) {
-        set.delete(callback);
+        set.delete(wrapped);
       }
     };
   },
 
-  Once(eventName: string, callback: (event: { data: any }) => void): () => void {
-    const unlisten = Events.On(eventName, (ev) => {
+  Once<T = unknown>(eventName: string, callback: (event: { data: T }) => void): () => void {
+    const unlisten = Events.On<T>(eventName, (ev) => {
       unlisten();
       callback(ev);
     });
     return unlisten;
   },
 
-  Off(eventName: string, callback?: (event: { data: any }) => void) {
+  Off<T = unknown>(eventName: string, callback?: (event: { data: T }) => void) {
     if (!callback) {
       delete eventListeners[eventName];
     } else {
       const set = eventListeners[eventName];
       if (set) {
-        set.delete(callback);
+        set.delete(callback as unknown as EventCallback);
       }
     }
   },
 
-  async Emit(eventName: string, data?: any): Promise<void> {
+  async Emit(eventName: string, data?: unknown): Promise<void> {
     // Local dispatch
     const set = eventListeners[eventName];
     if (set) {
@@ -145,35 +173,41 @@ export const Events = {
     }
 
     if (hasTauri()) {
+      const payload = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
       if (eventName === 'startUpload') {
-        return tauriInvoke('start_upload', {
-          files: data?.files || [],
-          dryRun: data?.dryRun,
-          recursive: data?.recursive,
+        await tauriInvoke('start_upload', {
+          files: payload.files || [],
+          dryRun: payload.dryRun,
+          recursive: payload.recursive,
         });
+        return;
       }
       if (eventName === 'uploadCancel') {
-        return tauriInvoke('cancel_upload');
+        await tauriInvoke('cancel_upload');
+        return;
       }
       if (eventName === 'uploadPause') {
-        return tauriInvoke('pause_upload');
+        await tauriInvoke('pause_upload');
+        return;
       }
       if (eventName === 'uploadResume') {
-        return tauriInvoke('resume_upload');
+        await tauriInvoke('resume_upload');
+        return;
       }
       if (eventName === 'app:ready') {
-        return tauriInvoke('app_ready');
+        await tauriInvoke('app_ready');
+        return;
       }
       if (eventName === 'dev:test-notification') {
-        const payload = (data || {}) as { title?: string; body?: string };
-        return tauriInvoke('test_notification', {
+        await tauriInvoke('test_notification', {
           title: payload.title,
           body: payload.body,
         });
+        return;
       }
 
-      const w = window as any;
-      const tauriEmit = w.__TAURI__?.event?.emit || w.__TAURI_INTERNALS__?.emit;
+      const w = getTauriWindow();
+      const tauriEmit = w?.__TAURI__?.event?.emit || w?.__TAURI_INTERNALS__?.emit;
       if (tauriEmit) {
         return tauriEmit(eventName, data);
       }
@@ -184,7 +218,8 @@ export const Events = {
 export const Browser = {
   async OpenURL(url: string): Promise<void> {
     if (hasTauri()) {
-      return tauriInvoke('open_url', { url });
+      await tauriInvoke('open_url', { url });
+      return;
     }
     if (typeof window !== 'undefined') {
       window.open(url, '_blank', 'noopener,noreferrer');
@@ -235,25 +270,26 @@ export const Clipboard = {
 export const Window = {
   async SetResizable(resizable: boolean): Promise<void> {
     if (hasTauri()) {
-      return tauriInvoke('set_resizable', { resizable });
+      await tauriInvoke('set_resizable', { resizable });
     }
   },
 
   async SetMinSize(width: number, height: number): Promise<void> {
     if (hasTauri()) {
-      return tauriInvoke('set_min_size', { width, height });
+      await tauriInvoke('set_min_size', { width, height });
     }
   },
 
   async Center(): Promise<void> {
     if (hasTauri()) {
-      return tauriInvoke('center_window');
+      await tauriInvoke('center_window');
     }
   },
 
   async SetTitle(title: string): Promise<void> {
     if (hasTauri()) {
-      return tauriInvoke('set_title', { title });
+      await tauriInvoke('set_title', { title });
+      return;
     }
     if (typeof document !== 'undefined') {
       document.title = title;
@@ -262,14 +298,17 @@ export const Window = {
 };
 
 export const Create = {
-  Nullable: (fn: any) => (val: any) => (val === null || val === undefined ? null : fn ? fn(val) : val),
-  Array: (fn: any) => (arr: any[]) => (Array.isArray(arr) ? arr.map((item) => (fn ? fn(item) : item)) : []),
-  Map: (_k: any, _v: any) => (obj: any) => obj || {},
-  Any: (val: any) => val,
+  Nullable: <T, U>(fn?: (val: T) => U) => (val: T | null | undefined): U | T | null =>
+    val === null || val === undefined ? null : fn ? fn(val) : val,
+  Array: <T, U>(fn?: (item: T) => U) => (arr: T[]): Array<U | T> =>
+    Array.isArray(arr) ? arr.map((item) => (fn ? fn(item) : item)) : [],
+  Map: (_k: unknown, _v: unknown) => <T extends Record<string, unknown>>(obj: T | null | undefined): T | Record<string, never> =>
+    obj || {},
+  Any: <T>(val: T): T => val,
 };
 
 export const Call = {
-  async ByID(_id: number, ..._args: any[]): Promise<any> {
+  async ByID(_id: number, ..._args: unknown[]): Promise<null> {
     return null;
   },
 };

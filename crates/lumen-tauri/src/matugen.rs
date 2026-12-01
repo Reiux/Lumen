@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,6 +13,7 @@ pub struct MatugenStatus {
 pub mod linux {
     use super::*;
     use std::fs;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -21,6 +21,15 @@ pub mod linux {
     use tauri::{AppHandle, Emitter};
 
     static WATCHER_RUNNING: AtomicBool = AtomicBool::new(false);
+    static PREFER_DARK_MODE: AtomicBool = AtomicBool::new(true);
+
+    pub fn set_prefer_dark_mode(prefer_dark: bool) {
+        PREFER_DARK_MODE.store(prefer_dark, Ordering::SeqCst);
+    }
+
+    pub fn get_prefer_dark_mode() -> bool {
+        PREFER_DARK_MODE.load(Ordering::SeqCst)
+    }
 
     pub fn get_candidate_paths() -> Vec<PathBuf> {
         let mut paths = Vec::new();
@@ -43,10 +52,17 @@ pub mod linux {
         paths
     }
 
+    #[allow(dead_code)]
     pub fn find_active_color_source() -> Option<(PathBuf, HashMap<String, String>)> {
+        find_active_color_source_for_mode(true)
+    }
+
+    pub fn find_active_color_source_for_mode(
+        prefer_dark: bool,
+    ) -> Option<(PathBuf, HashMap<String, String>)> {
         for p in get_candidate_paths() {
             if p.is_file() {
-                if let Some(colors) = parse_color_file(&p) {
+                if let Some(colors) = parse_color_file_for_mode(&p, prefer_dark) {
                     if !colors.is_empty() {
                         return Some((p, colors));
                     }
@@ -55,7 +71,7 @@ pub mod linux {
         }
         // Fallback: If matugen CLI exists and wallpaper can be found
         if let Some(wallpaper) = find_wallpaper() {
-            if let Some(colors) = generate_colors_from_wallpaper(&wallpaper) {
+            if let Some(colors) = generate_colors_from_wallpaper_for_mode(&wallpaper, prefer_dark) {
                 return Some((wallpaper, colors));
             }
         }
@@ -86,7 +102,15 @@ pub mod linux {
         String::from_utf8(buf).ok()
     }
 
+    #[allow(dead_code)]
     pub fn parse_color_file(path: &Path) -> Option<HashMap<String, String>> {
+        parse_color_file_for_mode(path, true)
+    }
+
+    pub fn parse_color_file_for_mode(
+        path: &Path,
+        prefer_dark: bool,
+    ) -> Option<HashMap<String, String>> {
         let content = read_file_bounded(path, MAX_COLOR_FILE_BYTES)?;
         if path.extension().and_then(|s| s.to_str()) == Some("txt") {
             let trimmed = content.trim();
@@ -100,15 +124,23 @@ pub mod linux {
         }
 
         let val: serde_json::Value = serde_json::from_str(&content).ok()?;
-        parse_json_colors(&val)
+        parse_json_colors_for_mode(&val, prefer_dark)
     }
 
+    #[allow(dead_code)]
     pub fn parse_json_colors(val: &serde_json::Value) -> Option<HashMap<String, String>> {
+        parse_json_colors_for_mode(val, true)
+    }
+
+    pub fn parse_json_colors_for_mode(
+        val: &serde_json::Value,
+        prefer_dark: bool,
+    ) -> Option<HashMap<String, String>> {
         let mut map = HashMap::new();
         // Case 1: Raw matugen CLI output with { "colors": { "primary": { "default": { "color": "#..." } } } }
         if let Some(colors_obj) = val.get("colors").and_then(|v| v.as_object()) {
             for (key, color_val) in colors_obj {
-                if let Some(hex) = extract_hex_from_matugen_node(color_val) {
+                if let Some(hex) = extract_hex_from_matugen_node(color_val, prefer_dark) {
                     insert_color_aliases(&mut map, key, &hex);
                 }
             }
@@ -131,24 +163,31 @@ pub mod linux {
         }
     }
 
-    fn extract_hex_from_matugen_node(val: &serde_json::Value) -> Option<String> {
+    fn extract_hex_from_matugen_node(
+        val: &serde_json::Value,
+        prefer_dark: bool,
+    ) -> Option<String> {
         if let Some(s) = val.as_str() {
             let trimmed = s.trim();
             if is_valid_hex_color(trimmed) {
                 return Some(trimmed.to_string());
             }
         }
-        // Lumen runs in dark theme by default: check dark first, then default
-        if let Some(dark_hex) = val.get("dark").and_then(|v| v.get("color")).and_then(|s| s.as_str()) {
-            let trimmed = dark_hex.trim();
-            if is_valid_hex_color(trimmed) {
-                return Some(trimmed.to_string());
-            }
-        }
-        if let Some(def_hex) = val.get("default").and_then(|v| v.get("color")).and_then(|s| s.as_str()) {
-            let trimmed = def_hex.trim();
-            if is_valid_hex_color(trimmed) {
-                return Some(trimmed.to_string());
+        let order = if prefer_dark {
+            ["dark", "default", "light"]
+        } else {
+            ["light", "default", "dark"]
+        };
+        for key in order {
+            if let Some(hex) = val
+                .get(key)
+                .and_then(|v| v.get("color"))
+                .and_then(|s| s.as_str())
+            {
+                let trimmed = hex.trim();
+                if is_valid_hex_color(trimmed) {
+                    return Some(trimmed.to_string());
+                }
             }
         }
         None
@@ -180,7 +219,15 @@ pub mod linux {
         None
     }
 
+    #[allow(dead_code)]
     pub fn generate_colors_from_wallpaper(wp: &Path) -> Option<HashMap<String, String>> {
+        generate_colors_from_wallpaper_for_mode(wp, true)
+    }
+
+    pub fn generate_colors_from_wallpaper_for_mode(
+        wp: &Path,
+        prefer_dark: bool,
+    ) -> Option<HashMap<String, String>> {
         let dummy_cfg = tempfile::NamedTempFile::new().ok()?;
         fs::write(dummy_cfg.path(), "[config]\n\n[templates]\n").ok()?;
         let output = Command::new("matugen")
@@ -193,7 +240,7 @@ pub mod linux {
 
         if output.status.success() {
             let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-            return parse_json_colors(&parsed);
+            return parse_json_colors_for_mode(&parsed, prefer_dark);
         }
         None
     }
@@ -205,10 +252,12 @@ pub mod linux {
 
         tauri::async_runtime::spawn(async move {
             let color_file_paths = get_candidate_paths();
-            let active = tokio::task::spawn_blocking(find_active_color_source)
-                .await
-                .ok()
-                .flatten();
+            let active = tokio::task::spawn_blocking(|| {
+                find_active_color_source_for_mode(get_prefer_dark_mode())
+            })
+            .await
+            .ok()
+            .flatten();
             let watch_dir = match active {
                 Some((ref p, _)) if color_file_paths.contains(p) => {
                     p.parent().map(|d| d.to_path_buf())
@@ -277,10 +326,12 @@ pub mod linux {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 while rx.try_recv().is_ok() {}
 
-                if let Some((path, colors)) = tokio::task::spawn_blocking(find_active_color_source)
-                    .await
-                    .ok()
-                    .flatten()
+                if let Some((path, colors)) = tokio::task::spawn_blocking(|| {
+                    find_active_color_source_for_mode(get_prefer_dark_mode())
+                })
+                .await
+                .ok()
+                .flatten()
                 {
                     tracing::info!("Matugen dynamic colors updated from {:?}", path);
                     let _ = app_handle.emit("matugen:colors-changed", &colors);
@@ -294,7 +345,6 @@ pub mod linux {
 #[cfg(not(target_os = "linux"))]
 pub mod non_linux {
     use super::*;
-    use tauri::AppHandle;
 
     pub fn get_status() -> MatugenStatus {
         MatugenStatus {
@@ -304,15 +354,9 @@ pub mod non_linux {
             colors: None,
         }
     }
-
-    pub fn get_colors() -> Option<HashMap<String, String>> {
-        None
-    }
-
-    pub fn init_watcher(_app: AppHandle) {}
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
@@ -324,14 +368,11 @@ mod tests {
             "primary_container": "#332850"
         }"##;
         let val: serde_json::Value = serde_json::from_str(json_str).unwrap();
-        #[cfg(target_os = "linux")]
-        {
-            let colors = linux::parse_json_colors(&val).expect("should parse colors");
-            assert_eq!(colors.get("primary").unwrap(), "#CCC1E5");
-            assert_eq!(colors.get("primary_container").unwrap(), "#332850");
-            assert_eq!(colors.get("primary-container").unwrap(), "#332850");
-            assert_eq!(colors.get("surface").unwrap(), "#141216");
-        }
+        let colors = linux::parse_json_colors(&val).expect("should parse colors");
+        assert_eq!(colors.get("primary").unwrap(), "#CCC1E5");
+        assert_eq!(colors.get("primary_container").unwrap(), "#332850");
+        assert_eq!(colors.get("primary-container").unwrap(), "#332850");
+        assert_eq!(colors.get("surface").unwrap(), "#141216");
     }
 
     #[test]
@@ -348,15 +389,36 @@ mod tests {
             }
         }"##;
         let val: serde_json::Value = serde_json::from_str(json_str).unwrap();
-        #[cfg(target_os = "linux")]
-        {
-            let colors = linux::parse_json_colors(&val).expect("should parse colors");
-            assert_eq!(colors.get("primary").unwrap(), "#445566");
-            assert_eq!(colors.get("surface").unwrap(), "#001122");
-        }
+        let colors = linux::parse_json_colors(&val).expect("should parse colors");
+        assert_eq!(colors.get("primary").unwrap(), "#445566");
+        assert_eq!(colors.get("surface").unwrap(), "#001122");
     }
 
-    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_parse_nested_matugen_cli_json_light_mode() {
+        let json_str = r##"{
+            "colors": {
+                "primary": {
+                    "light": { "color": "#AABBCC" },
+                    "default": { "color": "#112233" },
+                    "dark": { "color": "#445566" }
+                },
+                "secondary": {
+                    "default": { "color": "#778899" },
+                    "dark": { "color": "#223344" }
+                },
+                "surface": {
+                    "dark": { "color": "#001122" }
+                }
+            }
+        }"##;
+        let val: serde_json::Value = serde_json::from_str(json_str).unwrap();
+        let colors = linux::parse_json_colors_for_mode(&val, false).expect("should parse light colors");
+        assert_eq!(colors.get("primary").unwrap(), "#AABBCC");
+        assert_eq!(colors.get("secondary").unwrap(), "#778899");
+        assert_eq!(colors.get("surface").unwrap(), "#001122");
+    }
+
     #[test]
     fn test_hex_color_validation_and_size_cap() {
         assert!(linux::is_valid_hex_color("#abc"));
@@ -384,5 +446,15 @@ mod tests {
         let payload = " ".repeat(1024 * 1024 + 64);
         std::fs::write(&oversized, payload).unwrap();
         assert!(linux::parse_color_file(&oversized).is_none());
+    }
+
+    #[test]
+    fn test_prefer_dark_mode_toggle_for_watcher() {
+        let initial = linux::get_prefer_dark_mode();
+        linux::set_prefer_dark_mode(false);
+        assert!(!linux::get_prefer_dark_mode());
+        linux::set_prefer_dark_mode(true);
+        assert!(linux::get_prefer_dark_mode());
+        linux::set_prefer_dark_mode(initial);
     }
 }

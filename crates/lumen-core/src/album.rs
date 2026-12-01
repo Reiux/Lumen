@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -34,6 +34,64 @@ pub struct AlbumRegistryEntry {
     pub created_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    #[serde(default)]
+    pub missing_on_remote: bool,
+    #[serde(default)]
+    pub last_used_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackedAlbum {
+    pub account_email: String,
+    pub name: String,
+    pub album_key: String,
+    pub created_at: u64,
+    pub last_used_at: u64,
+    pub missing_on_remote: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAlbum {
+    pub id: String,
+    pub title: String,
+    pub media_items_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAlbumsResult {
+    pub albums: Vec<RemoteAlbum>,
+    pub scope_limited: bool,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumSyncProgress {
+    pub folder_path: String,
+    pub album_name: String,
+    pub phase: String,
+    pub scanned_files: usize,
+    pub total_files: usize,
+    pub matched_cached: usize,
+    pub attached_count: usize,
+    pub current_file: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumSyncResult {
+    pub folder_path: String,
+    pub album_name: String,
+    pub resolved_album_key: String,
+    pub total_scanned: usize,
+    pub matched_cached: usize,
+    pub unmatched_not_uploaded: usize,
+    pub attached_count: usize,
+    pub cancelled: bool,
+    pub missing_on_remote: bool,
 }
 
 pub fn normalize_album_account(account: &str) -> String {
@@ -207,7 +265,10 @@ impl AlbumRegistry {
             f.write_all(json.as_bytes()).map_err(|e| AlbumError::Io(e.to_string()))?;
             f.sync_all().map_err(|e| AlbumError::Io(e.to_string()))?;
         }
-        if let Err(e) = fs::rename(&tmp, &self.file_path) {
+        #[cfg(windows)]
+        crate::config::restrict_file_permissions_windows(&tmp);
+
+        if let Err(e) = crate::config::atomic_rename_with_retry(&tmp, &self.file_path) {
             let _ = fs::remove_file(&tmp);
             return Err(AlbumError::Io(e.to_string()));
         }
@@ -216,6 +277,8 @@ impl AlbumRegistry {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&self.file_path, fs::Permissions::from_mode(0o600));
         }
+        #[cfg(windows)]
+        crate::config::restrict_file_permissions_windows(&self.file_path);
         Ok(())
     }
 
@@ -226,10 +289,58 @@ impl AlbumRegistry {
         entries.get(&acct_key)?.get(&name_key).cloned()
     }
 
+    fn now_secs() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    }
+
+    fn entry_matches_needle(map_key: &str, entry: &AlbumRegistryEntry, needle: &str, parsed_key: Option<&str>) -> bool {
+        let norm_needle = normalize_album_name(needle);
+        if entry.album_key == needle {
+            return true;
+        }
+        if let Some(pk) = parsed_key {
+            if entry.album_key == pk {
+                return true;
+            }
+        }
+        if map_key == norm_needle {
+            return true;
+        }
+        if let Some(ref disp) = entry.display_name {
+            if normalize_album_name(disp) == norm_needle {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn find_by_name_or_key(&self, account: &str, name_or_key: &str) -> Option<(String, AlbumRegistryEntry)> {
+        let needle = name_or_key.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        let acct_key = normalize_album_account(account);
+        let parsed_key = parse_album_link(needle).ok();
+        let entries = self.entries.read().unwrap();
+        let acct_map = entries.get(&acct_key)?;
+        for (map_key, entry) in acct_map {
+            if Self::entry_matches_needle(map_key, entry, needle, parsed_key.as_deref()) {
+                return Some((map_key.clone(), entry.clone()));
+            }
+        }
+        None
+    }
+
     pub fn set(&self, account: &str, name: &str, album_key: &str) -> Result<(), AlbumError> {
         let acct_key = normalize_album_account(account);
-        let name_key = normalize_album_name(name);
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let trimmed_name = name.trim();
+        let name_key = normalize_album_name(trimmed_name);
+        let now = Self::now_secs();
+        let display = if trimmed_name.is_empty() {
+            None
+        } else {
+            Some(trimmed_name.to_string())
+        };
 
         {
             let mut entries = self.entries.write().unwrap();
@@ -239,7 +350,9 @@ impl AlbumRegistry {
                 AlbumRegistryEntry {
                     album_key: album_key.to_string(),
                     created_at: now,
-                    display_name: None,
+                    display_name: display,
+                    missing_on_remote: false,
+                    last_used_at: now,
                 },
             );
         }
@@ -253,11 +366,17 @@ impl AlbumRegistry {
             return Ok(());
         }
         let clean_nick = nickname.trim();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let now = Self::now_secs();
 
         {
             let mut entries = self.entries.write().unwrap();
             let acct_map = entries.entry(acct_key).or_default();
+            let prev = acct_map
+                .values()
+                .find(|e| e.album_key == clean_key)
+                .cloned();
+            let created_at = prev.as_ref().map(|e| e.created_at).unwrap_or(now);
+            let missing_on_remote = prev.as_ref().map(|e| e.missing_on_remote).unwrap_or(false);
             acct_map.retain(|_, entry| entry.album_key != clean_key);
             if !clean_nick.is_empty() {
                 let name_key = normalize_album_name(clean_nick);
@@ -265,13 +384,322 @@ impl AlbumRegistry {
                     name_key,
                     AlbumRegistryEntry {
                         album_key: clean_key,
-                        created_at: now,
+                        created_at,
                         display_name: Some(clean_nick.to_string()),
+                        missing_on_remote,
+                        last_used_at: now,
                     },
                 );
             }
         }
         self.save_locked()
+    }
+
+    pub fn list_tracked(&self, account: Option<&str>) -> Vec<TrackedAlbum> {
+        let entries = self.entries.read().unwrap();
+        let mut out = Vec::new();
+        let filter_acct = account
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_album_account);
+
+        let push_acct = |acct: &str, map: &HashMap<String, AlbumRegistryEntry>, out: &mut Vec<TrackedAlbum>| {
+            for (map_key, entry) in map {
+                let name = entry
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| map_key.clone());
+                out.push(TrackedAlbum {
+                    account_email: acct.to_string(),
+                    name,
+                    album_key: entry.album_key.clone(),
+                    created_at: entry.created_at,
+                    last_used_at: entry.last_used_at,
+                    missing_on_remote: entry.missing_on_remote,
+                });
+            }
+        };
+
+        if let Some(ref acct_key) = filter_acct {
+            if let Some(acct_map) = entries.get(acct_key) {
+                push_acct(acct_key, acct_map, &mut out);
+            }
+        } else {
+            for (acct_key, acct_map) in entries.iter() {
+                push_acct(acct_key, acct_map, &mut out);
+            }
+        }
+
+        out.sort_by(|a, b| {
+            b.missing_on_remote
+                .cmp(&a.missing_on_remote)
+                .then_with(|| b.last_used_at.cmp(&a.last_used_at))
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| {
+                    a.name
+                        .to_lowercase()
+                        .cmp(&b.name.to_lowercase())
+                        .then_with(|| a.name.cmp(&b.name))
+                })
+        });
+        out
+    }
+
+    pub fn upsert_tracked(&self, account: &str, name: &str, album_key: &str) -> Result<TrackedAlbum, AlbumError> {
+        let clean_acct = account.trim();
+        if clean_acct.is_empty() {
+            return Err(AlbumError::InvalidLink("account cannot be empty".to_string()));
+        }
+        let clean_key = album_key.trim();
+        if clean_key.is_empty() {
+            return Err(AlbumError::InvalidLink("album key cannot be empty".to_string()));
+        }
+        let acct_key = normalize_album_account(clean_acct);
+        let clean_name = name.trim();
+        let display_name = if clean_name.is_empty() {
+            clean_key.to_string()
+        } else {
+            clean_name.to_string()
+        };
+        let name_key = normalize_album_name(&display_name);
+        let now = Self::now_secs();
+
+        let tracked = {
+            let mut entries = self.entries.write().unwrap();
+            let acct_map = entries.entry(acct_key.clone()).or_default();
+            let existing_created = acct_map
+                .values()
+                .find(|e| e.album_key == clean_key)
+                .map(|e| e.created_at)
+                .or_else(|| acct_map.get(&name_key).filter(|e| e.album_key == clean_key).map(|e| e.created_at))
+                .unwrap_or(now);
+
+            acct_map.retain(|_, entry| entry.album_key != clean_key);
+            acct_map.insert(
+                name_key,
+                AlbumRegistryEntry {
+                    album_key: clean_key.to_string(),
+                    created_at: existing_created,
+                    display_name: Some(display_name.clone()),
+                    missing_on_remote: false,
+                    last_used_at: now,
+                },
+            );
+
+            TrackedAlbum {
+                account_email: acct_key,
+                name: display_name,
+                album_key: clean_key.to_string(),
+                created_at: existing_created,
+                last_used_at: now,
+                missing_on_remote: false,
+            }
+        };
+
+        self.save_locked()?;
+        Ok(tracked)
+    }
+
+    pub fn mark_missing(&self, account: &str, name_or_key: &str) -> Result<bool, AlbumError> {
+        let needle = name_or_key.trim();
+        if needle.is_empty() {
+            return Ok(false);
+        }
+        let acct_key = normalize_album_account(account);
+        let parsed_key = parse_album_link(needle).ok();
+        let now = Self::now_secs();
+
+        let changed = {
+            let mut entries = self.entries.write().unwrap();
+            let acct_map = entries.entry(acct_key).or_default();
+            let mut matched = false;
+            for (map_key, entry) in acct_map.iter_mut() {
+                if Self::entry_matches_needle(map_key, entry, needle, parsed_key.as_deref()) {
+                    entry.missing_on_remote = true;
+                    matched = true;
+                }
+            }
+            if !matched {
+                if let Some(pk) = parsed_key {
+                    let map_key = normalize_album_name(&pk);
+                    acct_map.insert(
+                        map_key,
+                        AlbumRegistryEntry {
+                            album_key: pk.clone(),
+                            created_at: now,
+                            display_name: Some(pk),
+                            missing_on_remote: true,
+                            last_used_at: now,
+                        },
+                    );
+                    matched = true;
+                }
+            }
+            matched
+        };
+
+        if changed {
+            self.save_locked()?;
+        }
+        Ok(changed)
+    }
+
+    pub fn mark_used(&self, account: &str, album_key: &str) -> Result<(), AlbumError> {
+        let clean_key = album_key.trim();
+        if clean_key.is_empty() {
+            return Ok(());
+        }
+        let acct_key = normalize_album_account(account);
+        let now = Self::now_secs();
+        let mut updated = false;
+
+        {
+            let mut entries = self.entries.write().unwrap();
+            if let Some(acct_map) = entries.get_mut(&acct_key) {
+                for entry in acct_map.values_mut() {
+                    if entry.album_key == clean_key {
+                        entry.last_used_at = now;
+                        entry.missing_on_remote = false;
+                        updated = true;
+                    }
+                }
+            }
+        }
+
+        if updated {
+            self.save_locked()?;
+        }
+        Ok(())
+    }
+
+    pub fn remove_by_key_or_name(&self, account: &str, key_or_name: &str) -> Result<bool, AlbumError> {
+        let needle = key_or_name.trim();
+        if needle.is_empty() {
+            return Ok(false);
+        }
+        let acct_key = normalize_album_account(account);
+        let parsed_key = parse_album_link(needle).ok();
+
+        let removed = {
+            let mut entries = self.entries.write().unwrap();
+            if let Some(acct_map) = entries.get_mut(&acct_key) {
+                let before = acct_map.len();
+                acct_map.retain(|map_key, entry| {
+                    !Self::entry_matches_needle(map_key, entry, needle, parsed_key.as_deref())
+                });
+                acct_map.len() != before
+            } else {
+                false
+            }
+        };
+
+        if removed {
+            self.save_locked()?;
+        }
+        Ok(removed)
+    }
+
+    pub fn relink(
+        &self,
+        account: &str,
+        old_key_or_name: &str,
+        new_key_or_link: &str,
+        new_nickname: Option<&str>,
+    ) -> Result<TrackedAlbum, AlbumError> {
+        let clean_acct = account.trim();
+        if clean_acct.is_empty() {
+            return Err(AlbumError::InvalidLink("account cannot be empty".to_string()));
+        }
+        let old_needle = old_key_or_name.trim();
+        if old_needle.is_empty() {
+            return Err(AlbumError::InvalidLink("target album cannot be empty".to_string()));
+        }
+        let new_key = parse_album_link(new_key_or_link)?;
+        let acct_key = normalize_album_account(clean_acct);
+        let old_parsed_key = parse_album_link(old_needle).ok();
+        let now = Self::now_secs();
+
+        let tracked = {
+            let mut entries = self.entries.write().unwrap();
+            let acct_map = entries.entry(acct_key.clone()).or_default();
+
+            let mut existing_created: Option<u64> = None;
+            let mut existing_display: Option<String> = None;
+            let mut keys_to_remove = Vec::new();
+
+            for (map_key, entry) in acct_map.iter() {
+                if Self::entry_matches_needle(map_key, entry, old_needle, old_parsed_key.as_deref()) {
+                    if existing_created.is_none() {
+                        existing_created = Some(entry.created_at);
+                    }
+                    if existing_display.is_none() {
+                        let disp = entry
+                            .display_name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| map_key.clone());
+                        existing_display = Some(disp);
+                    }
+                    keys_to_remove.push(map_key.clone());
+                }
+            }
+
+            for k in keys_to_remove {
+                acct_map.remove(&k);
+            }
+
+            // Also deduplicate any stale entry already holding the target new_key
+            if existing_created.is_none() {
+                existing_created = acct_map
+                    .values()
+                    .find(|e| e.album_key == new_key)
+                    .map(|e| e.created_at);
+            }
+            acct_map.retain(|_, entry| entry.album_key != new_key);
+
+            let final_name = new_nickname
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or(existing_display)
+                .unwrap_or_else(|| {
+                    if is_album_key(old_needle) || is_album_link(old_needle) {
+                        new_key.clone()
+                    } else {
+                        old_needle.to_string()
+                    }
+                });
+            let created_at = existing_created.unwrap_or(now);
+            let final_map_key = normalize_album_name(&final_name);
+
+            acct_map.insert(
+                final_map_key,
+                AlbumRegistryEntry {
+                    album_key: new_key.clone(),
+                    created_at,
+                    display_name: Some(final_name.clone()),
+                    missing_on_remote: false,
+                    last_used_at: now,
+                },
+            );
+
+            TrackedAlbum {
+                account_email: acct_key,
+                name: final_name,
+                album_key: new_key,
+                created_at,
+                last_used_at: now,
+                missing_on_remote: false,
+            }
+        };
+
+        self.save_locked()?;
+        Ok(tracked)
     }
 
     pub fn delete(&self, account: &str, name: &str) -> Result<(), AlbumError> {
@@ -346,8 +774,17 @@ impl AlbumManager {
         // Direct key or link
         if is_album_link(trimmed) || is_album_key(trimmed) {
             let key = parse_album_link(trimmed)?;
-            self.add_media_in_batches(&key, media_keys).await?;
-            return Ok(vec![key]);
+            match self.add_media_in_batches(&key, media_keys).await {
+                Ok(()) => {
+                    let _ = self.registry.mark_used(&self.account_email, &key);
+                    return Ok(vec![key]);
+                }
+                Err(AlbumError::NotFound(_)) => {
+                    let _ = self.registry.mark_missing(&self.account_email, &key);
+                    return Err(AlbumError::NotFound(key));
+                }
+                Err(e) => return Err(e),
+            }
         }
 
         // Multiple albums if exceeding ALBUM_LIMIT
@@ -374,7 +811,10 @@ impl AlbumManager {
 
         if let Some(entry) = self.registry.get(&self.account_email, album_name) {
             match self.add_media_in_batches(&entry.album_key, media_keys).await {
-                Ok(()) => return Ok(entry.album_key),
+                Ok(()) => {
+                    let _ = self.registry.mark_used(&self.account_email, &entry.album_key);
+                    return Ok(entry.album_key);
+                }
                 Err(AlbumError::NotFound(_k)) => {
                     // Deleted or missing: clear registry and recreate once
                     let _ = self.registry.delete(&self.account_email, album_name);
@@ -407,6 +847,444 @@ impl AlbumManager {
         }
         Ok(())
     }
+
+    pub async fn attach_existing_to_album<F>(
+        &self,
+        media_keys: &[String],
+        album_name_or_key: &str,
+        cancel: &AtomicBool,
+        mut on_batch: F,
+    ) -> Result<String, AlbumError>
+    where
+        F: FnMut(usize),
+    {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AlbumError::Cancelled);
+        }
+        let trimmed = album_name_or_key.trim();
+        if trimmed.is_empty() {
+            return Err(AlbumError::InvalidLink("album name or key cannot be empty".to_string()));
+        }
+
+        if media_keys.is_empty() {
+            if is_album_link(trimmed) || is_album_key(trimmed) {
+                return parse_album_link(trimmed);
+            }
+            if let Some((_, entry)) = self.registry.find_by_name_or_key(&self.account_email, trimmed) {
+                return Ok(entry.album_key);
+            }
+            return Ok(String::new());
+        }
+
+        // Direct key or link: never recreate if 404
+        if is_album_link(trimmed) || is_album_key(trimmed) {
+            let key = parse_album_link(trimmed)?;
+            let mut attached = 0usize;
+            for chunk in media_keys.chunks(ALBUM_BATCH_SIZE) {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(AlbumError::Cancelled);
+                }
+                match self.api.add_media_to_album(&key, chunk).await {
+                    Ok(()) => {
+                        attached += chunk.len();
+                        on_batch(attached);
+                    }
+                    Err(AlbumError::NotFound(_)) => {
+                        let _ = self.registry.mark_missing(&self.account_email, &key);
+                        return Err(AlbumError::NotFound(key));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            let _ = self.registry.mark_used(&self.account_email, &key);
+            return Ok(key);
+        }
+
+        let lock = self.registry.get_name_lock(&self.account_email, trimmed);
+        let _guard = lock.lock().await;
+
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AlbumError::Cancelled);
+        }
+
+        // Already tracked in registry: try add_media_to_album; on 404 mark_missing and NEVER silently recreate!
+        if let Some((_, entry)) = self.registry.find_by_name_or_key(&self.account_email, trimmed) {
+            let mut attached = 0usize;
+            for chunk in media_keys.chunks(ALBUM_BATCH_SIZE) {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(AlbumError::Cancelled);
+                }
+                match self.api.add_media_to_album(&entry.album_key, chunk).await {
+                    Ok(()) => {
+                        attached += chunk.len();
+                        on_batch(attached);
+                    }
+                    Err(AlbumError::NotFound(_)) => {
+                        let _ = self.registry.mark_missing(&self.account_email, &entry.album_key);
+                        return Err(AlbumError::NotFound(entry.album_key));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            let _ = self.registry.mark_used(&self.account_email, &entry.album_key);
+            return Ok(entry.album_key);
+        }
+
+        // Not yet tracked: create with first batch (up to 500), record in registry, attach remaining batches
+        let first_end = std::cmp::min(ALBUM_BATCH_SIZE, media_keys.len());
+        let first_batch = &media_keys[..first_end];
+        let album_key = self.api.create_album(trimmed, first_batch).await?;
+        self.registry.set(&self.account_email, trimmed, &album_key)?;
+
+        let mut attached = first_batch.len();
+        on_batch(attached);
+
+        for chunk in media_keys[first_end..].chunks(ALBUM_BATCH_SIZE) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(AlbumError::Cancelled);
+            }
+            match self.api.add_media_to_album(&album_key, chunk).await {
+                Ok(()) => {
+                    attached += chunk.len();
+                    on_batch(attached);
+                }
+                Err(AlbumError::NotFound(_)) => {
+                    let _ = self.registry.mark_missing(&self.account_email, &album_key);
+                    return Err(AlbumError::NotFound(album_key));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+
+        let _ = self.registry.mark_used(&self.account_email, &album_key);
+        Ok(album_key)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn sync_files_to_album<F>(
+    api: Arc<dyn AlbumApi>,
+    registry: &AlbumRegistry,
+    hash_cache: &crate::dedup::HashCache,
+    account_email: &str,
+    folder_path: &str,
+    files: &[PathBuf],
+    album_name_or_key: &str,
+    cancel: &AtomicBool,
+    mut progress_cb: F,
+) -> Result<AlbumSyncResult, AlbumError>
+where
+    F: FnMut(AlbumSyncProgress) + Send,
+{
+    let clean_acct = account_email.trim();
+    if clean_acct.is_empty() {
+        return Err(AlbumError::InvalidLink("account email cannot be empty".to_string()));
+    }
+    let trimmed_album = album_name_or_key.trim();
+    if trimmed_album.is_empty() {
+        return Err(AlbumError::InvalidLink("album name or key cannot be empty".to_string()));
+    }
+
+    let total_files = files.len();
+    let mut matched_cached = 0usize;
+    let mut unmatched_not_uploaded = 0usize;
+    let mut matched_keys: Vec<String> = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut last_emit = Instant::now();
+
+    for (idx, path) in files.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(AlbumSyncResult {
+                folder_path: folder_path.to_string(),
+                album_name: trimmed_album.to_string(),
+                resolved_album_key: String::new(),
+                total_scanned: idx,
+                matched_cached,
+                unmatched_not_uploaded,
+                attached_count: 0,
+                cancelled: true,
+                missing_on_remote: false,
+            });
+        }
+
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+
+        let owned_path = path.clone();
+        let hash_res = tokio::task::spawn_blocking(move || {
+            let meta = fs::symlink_metadata(&owned_path)?;
+            if !meta.is_file() || meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Path is not a regular file",
+                ));
+            }
+            let size = meta.len() as i64;
+            let (_raw, sha1_b64) = crate::dedup::calculate_file_sha1(&owned_path)?;
+            Ok::<_, std::io::Error>((sha1_b64, size))
+        })
+        .await
+        .map_err(|e| AlbumError::Io(e.to_string()))?;
+
+        match hash_res {
+            Ok((sha1_b64, file_size)) => {
+                match hash_cache.get_async(clean_acct, &sha1_b64, file_size).await {
+                    Ok(Some(media_key)) if !media_key.trim().is_empty() => {
+                        matched_cached += 1;
+                        if seen_keys.insert(media_key.clone()) {
+                            matched_keys.push(media_key);
+                        }
+                    }
+                    _ => {
+                        unmatched_not_uploaded += 1;
+                    }
+                }
+            }
+            Err(_) => {
+                unmatched_not_uploaded += 1;
+            }
+        }
+
+        if idx == 0 || idx + 1 == total_files || last_emit.elapsed() >= std::time::Duration::from_millis(50) {
+            last_emit = Instant::now();
+            progress_cb(AlbumSyncProgress {
+                folder_path: folder_path.to_string(),
+                album_name: trimmed_album.to_string(),
+                phase: "hashing".to_string(),
+                scanned_files: idx + 1,
+                total_files,
+                matched_cached,
+                attached_count: 0,
+                current_file: file_name,
+            });
+        }
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(AlbumSyncResult {
+            folder_path: folder_path.to_string(),
+            album_name: trimmed_album.to_string(),
+            resolved_album_key: String::new(),
+            total_scanned: total_files,
+            matched_cached,
+            unmatched_not_uploaded,
+            attached_count: 0,
+            cancelled: true,
+            missing_on_remote: false,
+        });
+    }
+
+    if matched_keys.is_empty() {
+        let resolved_key = if is_album_link(trimmed_album) || is_album_key(trimmed_album) {
+            parse_album_link(trimmed_album).unwrap_or_default()
+        } else {
+            registry
+                .find_by_name_or_key(clean_acct, trimmed_album)
+                .map(|(_, e)| e.album_key)
+                .unwrap_or_default()
+        };
+        progress_cb(AlbumSyncProgress {
+            folder_path: folder_path.to_string(),
+            album_name: trimmed_album.to_string(),
+            phase: "complete".to_string(),
+            scanned_files: total_files,
+            total_files,
+            matched_cached,
+            attached_count: 0,
+            current_file: String::new(),
+        });
+        return Ok(AlbumSyncResult {
+            folder_path: folder_path.to_string(),
+            album_name: trimmed_album.to_string(),
+            resolved_album_key: resolved_key,
+            total_scanned: total_files,
+            matched_cached,
+            unmatched_not_uploaded,
+            attached_count: 0,
+            cancelled: false,
+            missing_on_remote: false,
+        });
+    }
+
+    progress_cb(AlbumSyncProgress {
+        folder_path: folder_path.to_string(),
+        album_name: trimmed_album.to_string(),
+        phase: "attaching".to_string(),
+        scanned_files: total_files,
+        total_files,
+        matched_cached,
+        attached_count: 0,
+        current_file: String::new(),
+    });
+
+    let mgr = AlbumManager::new(api, clean_acct, registry.clone());
+    let total_to_attach = matched_keys.len();
+    let folder_owned = folder_path.to_string();
+    let album_owned = trimmed_album.to_string();
+
+    match mgr
+        .attach_existing_to_album(&matched_keys, trimmed_album, cancel, |attached| {
+            progress_cb(AlbumSyncProgress {
+                folder_path: folder_owned.clone(),
+                album_name: album_owned.clone(),
+                phase: "attaching".to_string(),
+                scanned_files: total_files,
+                total_files,
+                matched_cached,
+                attached_count: attached,
+                current_file: String::new(),
+            });
+        })
+        .await
+    {
+        Ok(resolved_key) => {
+            progress_cb(AlbumSyncProgress {
+                folder_path: folder_path.to_string(),
+                album_name: trimmed_album.to_string(),
+                phase: "complete".to_string(),
+                scanned_files: total_files,
+                total_files,
+                matched_cached,
+                attached_count: total_to_attach,
+                current_file: String::new(),
+            });
+            Ok(AlbumSyncResult {
+                folder_path: folder_path.to_string(),
+                album_name: trimmed_album.to_string(),
+                resolved_album_key: resolved_key,
+                total_scanned: total_files,
+                matched_cached,
+                unmatched_not_uploaded,
+                attached_count: total_to_attach,
+                cancelled: false,
+                missing_on_remote: false,
+            })
+        }
+        Err(AlbumError::Cancelled) => Ok(AlbumSyncResult {
+            folder_path: folder_path.to_string(),
+            album_name: trimmed_album.to_string(),
+            resolved_album_key: String::new(),
+            total_scanned: total_files,
+            matched_cached,
+            unmatched_not_uploaded,
+            attached_count: 0,
+            cancelled: true,
+            missing_on_remote: false,
+        }),
+        Err(AlbumError::NotFound(missing_key)) => {
+            let _ = registry.mark_missing(clean_acct, &missing_key);
+            Ok(AlbumSyncResult {
+                folder_path: folder_path.to_string(),
+                album_name: trimmed_album.to_string(),
+                resolved_album_key: missing_key,
+                total_scanned: total_files,
+                matched_cached,
+                unmatched_not_uploaded,
+                attached_count: 0,
+                cancelled: false,
+                missing_on_remote: true,
+            })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn sync_folder_to_album<F>(
+    api: Arc<dyn AlbumApi>,
+    registry: &AlbumRegistry,
+    hash_cache: &crate::dedup::HashCache,
+    account_email: &str,
+    folder_path: &Path,
+    album_name_or_key: &str,
+    include_subfolders: bool,
+    filter_unsupported: bool,
+    exclude_pattern: &str,
+    cancel: &AtomicBool,
+    mut progress_cb: F,
+) -> Result<AlbumSyncResult, AlbumError>
+where
+    F: FnMut(AlbumSyncProgress) + Send,
+{
+    let folder_str = folder_path.to_string_lossy().to_string();
+    let trimmed_album = album_name_or_key.trim().to_string();
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(AlbumSyncResult {
+            folder_path: folder_str,
+            album_name: trimmed_album,
+            resolved_album_key: String::new(),
+            total_scanned: 0,
+            matched_cached: 0,
+            unmatched_not_uploaded: 0,
+            attached_count: 0,
+            cancelled: true,
+            missing_on_remote: false,
+        });
+    }
+
+    let meta = fs::symlink_metadata(folder_path).map_err(|e| AlbumError::Io(e.to_string()))?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(AlbumError::Io(format!(
+            "'{}' is not an accessible directory",
+            folder_str
+        )));
+    }
+
+    progress_cb(AlbumSyncProgress {
+        folder_path: folder_str.clone(),
+        album_name: trimmed_album.clone(),
+        phase: "scanning".to_string(),
+        scanned_files: 0,
+        total_files: 0,
+        matched_cached: 0,
+        attached_count: 0,
+        current_file: String::new(),
+    });
+
+    let scan_opts = crate::scanner::ScanOptions {
+        recursive: include_subfolders,
+        filter_unsupported_files: filter_unsupported,
+        exclude_pattern: exclude_pattern.to_string(),
+        ..Default::default()
+    };
+    let folder_owned = folder_path.to_path_buf();
+    let scan_cancel = Arc::new(AtomicBool::new(cancel.load(Ordering::Relaxed)));
+    let files = tokio::task::spawn_blocking(move || {
+        crate::scanner::scan_media_files(&folder_owned, &scan_opts, scan_cancel)
+    })
+    .await
+    .map_err(|e| AlbumError::Io(e.to_string()))?
+    .map_err(AlbumError::Io)?;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(AlbumSyncResult {
+            folder_path: folder_str,
+            album_name: trimmed_album,
+            resolved_album_key: String::new(),
+            total_scanned: 0,
+            matched_cached: 0,
+            unmatched_not_uploaded: 0,
+            attached_count: 0,
+            cancelled: true,
+            missing_on_remote: false,
+        });
+    }
+
+    sync_files_to_album(
+        api,
+        registry,
+        hash_cache,
+        account_email,
+        &folder_str,
+        &files,
+        &trimmed_album,
+        cancel,
+        progress_cb,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -543,5 +1421,234 @@ mod tests {
         reg.set_nickname("user@example.com", "AF1Qip_123", "").unwrap();
         assert!(reg.find_name_by_key("user@example.com", "AF1Qip_123").is_none());
         assert!(reg.get_all_nicknames("user@example.com").is_empty());
+    }
+
+    #[test]
+    fn test_album_registry_backward_compat_deserialization() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg_path = dir.path().join("albums.json");
+        let legacy_json = r#"{
+            "alice@example.com": {
+                "vacation": {
+                    "album_key": "AF1Qip_legacy_vac",
+                    "created_at": 1700000000,
+                    "display_name": "Vacation"
+                }
+            }
+        }"#;
+        fs::write(&reg_path, legacy_json).unwrap();
+
+        let reg = AlbumRegistry::new(reg_path).unwrap();
+        let listed = reg.list_tracked(Some("Alice@Example.com"));
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "Vacation");
+        assert_eq!(listed[0].album_key, "AF1Qip_legacy_vac");
+        assert_eq!(listed[0].created_at, 1700000000);
+        assert_eq!(listed[0].last_used_at, 0);
+        assert!(!listed[0].missing_on_remote);
+    }
+
+    #[test]
+    fn test_album_registry_account_isolation_missing_relink_and_remove() {
+        let reg = AlbumRegistry::in_memory();
+        let alice_trip = reg.upsert_tracked("Alice@Example.com", "Road Trip", "AF1Qip_alice_1").unwrap();
+        let _bob_trip = reg.upsert_tracked("bob@example.com", "Road Trip", "AF1Qip_bob_1").unwrap();
+
+        assert_eq!(alice_trip.account_email, "alice@example.com");
+        assert_eq!(reg.list_tracked(Some("alice@example.com")).len(), 1);
+        assert_eq!(reg.list_tracked(Some("bob@example.com")).len(), 1);
+        assert_eq!(reg.list_tracked(None).len(), 2);
+
+        // mark_missing on Alice must NOT affect Bob
+        assert!(reg.mark_missing("alice@example.com", "AF1Qip_alice_1").unwrap());
+        let alice_list = reg.list_tracked(Some("alice@example.com"));
+        let bob_list = reg.list_tracked(Some("bob@example.com"));
+        assert!(alice_list[0].missing_on_remote);
+        assert!(!bob_list[0].missing_on_remote);
+
+        // mark_missing with untracked direct AF1Qip link/key inserts missing entry
+        assert!(reg
+            .mark_missing(
+                "alice@example.com",
+                "https://photos.google.com/album/AF1Qip_untracked99?authuser=0"
+            )
+            .unwrap());
+        let alice_list2 = reg.list_tracked(Some("alice@example.com"));
+        assert_eq!(alice_list2.len(), 2);
+        assert!(alice_list2.iter().all(|a| a.missing_on_remote));
+
+        // relink clears missing_on_remote and preserves nickname when None/empty
+        let relinked = reg
+            .relink(
+                "alice@example.com",
+                "Road Trip",
+                "https://photos.google.com/album/AF1Qip_alice_new?usp=sharing",
+                None,
+            )
+            .unwrap();
+        assert_eq!(relinked.name, "Road Trip");
+        assert_eq!(relinked.album_key, "AF1Qip_alice_new");
+        assert!(!relinked.missing_on_remote);
+
+        // remove_by_key_or_name is strictly isolated per account
+        assert!(reg.remove_by_key_or_name("alice@example.com", "AF1Qip_alice_new").unwrap());
+        assert!(!reg.remove_by_key_or_name("bob@example.com", "AF1Qip_alice_new").unwrap());
+        assert_eq!(reg.list_tracked(Some("bob@example.com")).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_sync_folder_to_album_matches_only_active_account_and_attaches() {
+        let dir = tempfile::tempdir().unwrap();
+        let p1 = dir.path().join("img1.jpg");
+        let p2 = dir.path().join("img2.jpg");
+        let p3 = dir.path().join("img3.jpg");
+        fs::write(&p1, b"photo one bytes").unwrap();
+        fs::write(&p2, b"photo two bytes").unwrap();
+        fs::write(&p3, b"photo three not uploaded").unwrap();
+
+        let (_, h1) = crate::dedup::calculate_file_sha1(&p1).unwrap();
+        let (_, h2) = crate::dedup::calculate_file_sha1(&p2).unwrap();
+        let (_, h3) = crate::dedup::calculate_file_sha1(&p3).unwrap();
+
+        let cache = crate::dedup::HashCache::in_memory().unwrap();
+        // p1 cached for Alice
+        cache.put("alice@example.com", &h1, "media_alice_1", fs::metadata(&p1).unwrap().len() as i64, 1).unwrap();
+        // p2 cached for Alice AND Bob (must only pick Alice's key, and p3 cached only for Bob must be ignored!)
+        cache.put("alice@example.com", &h2, "media_alice_2", fs::metadata(&p2).unwrap().len() as i64, 1).unwrap();
+        cache.put("bob@example.com", &h2, "media_bob_2", fs::metadata(&p2).unwrap().len() as i64, 1).unwrap();
+        cache.put("bob@example.com", &h3, "media_bob_3", fs::metadata(&p3).unwrap().len() as i64, 1).unwrap();
+
+        let api = Arc::new(MockAlbumApi {
+            created: Mutex::new(Vec::new()),
+            added: Mutex::new(Vec::new()),
+            deleted_keys: Mutex::new(Vec::new()),
+        });
+        let reg = AlbumRegistry::in_memory();
+        let cancel = AtomicBool::new(false);
+        let mut events = Vec::new();
+
+        let res = sync_folder_to_album(
+            api.clone(),
+            &reg,
+            &cache,
+            "alice@example.com",
+            dir.path(),
+            "Synced Memories",
+            false,
+            true,
+            "",
+            &cancel,
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+
+        assert!(!res.cancelled);
+        assert!(!res.missing_on_remote);
+        assert_eq!(res.total_scanned, 3);
+        assert_eq!(res.matched_cached, 2);
+        assert_eq!(res.unmatched_not_uploaded, 1);
+        assert_eq!(res.attached_count, 2);
+        assert_eq!(res.resolved_album_key, "AF1Qip_Synced Memories");
+
+        let created = api.created.lock().unwrap();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].0, "Synced Memories");
+        assert_eq!(created[0].1.len(), 2);
+        assert!(created[0].1.contains(&"media_alice_1".to_string()));
+        assert!(created[0].1.contains(&"media_alice_2".to_string()));
+        assert!(!created[0].1.contains(&"media_bob_3".to_string()));
+        assert!(!events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_sync_folder_to_album_404_marks_missing_and_preserves_hash_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let p1 = dir.path().join("img1.jpg");
+        fs::write(&p1, b"cached photo bytes").unwrap();
+        let (_, h1) = crate::dedup::calculate_file_sha1(&p1).unwrap();
+        let size1 = fs::metadata(&p1).unwrap().len() as i64;
+
+        let cache = crate::dedup::HashCache::in_memory().unwrap();
+        cache.put("alice@example.com", &h1, "media_alice_1", size1, 1).unwrap();
+
+        let api = Arc::new(MockAlbumApi {
+            created: Mutex::new(Vec::new()),
+            added: Mutex::new(Vec::new()),
+            deleted_keys: Mutex::new(vec!["AF1Qip_deleted_album".to_string()]),
+        });
+        let reg = AlbumRegistry::in_memory();
+        reg.upsert_tracked("alice@example.com", "Old Trip", "AF1Qip_deleted_album").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let res = sync_folder_to_album(
+            api.clone(),
+            &reg,
+            &cache,
+            "alice@example.com",
+            dir.path(),
+            "Old Trip",
+            false,
+            true,
+            "",
+            &cancel,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert!(res.missing_on_remote);
+        assert!(!res.cancelled);
+        assert_eq!(res.attached_count, 0);
+        assert_eq!(res.matched_cached, 1);
+        // Must NEVER silently recreate a missing tracked album
+        assert!(api.created.lock().unwrap().is_empty());
+        // Registry marks missing_on_remote = true
+        let tracked = reg.list_tracked(Some("alice@example.com"));
+        assert_eq!(tracked.len(), 1);
+        assert!(tracked[0].missing_on_remote);
+        // HashCache remains completely intact
+        assert_eq!(
+            cache.get("alice@example.com", &h1, size1).unwrap().as_deref(),
+            Some("media_alice_1")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_sync_folder_to_album_respects_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let p1 = dir.path().join("img1.jpg");
+        fs::write(&p1, b"photo bytes").unwrap();
+        let (_, h1) = crate::dedup::calculate_file_sha1(&p1).unwrap();
+        let cache = crate::dedup::HashCache::in_memory().unwrap();
+        cache.put("alice@example.com", &h1, "media_alice_1", fs::metadata(&p1).unwrap().len() as i64, 1).unwrap();
+
+        let api = Arc::new(MockAlbumApi {
+            created: Mutex::new(Vec::new()),
+            added: Mutex::new(Vec::new()),
+            deleted_keys: Mutex::new(Vec::new()),
+        });
+        let reg = AlbumRegistry::in_memory();
+        let cancel = AtomicBool::new(true);
+
+        let res = sync_folder_to_album(
+            api.clone(),
+            &reg,
+            &cache,
+            "alice@example.com",
+            dir.path(),
+            "Cancelled Album",
+            false,
+            true,
+            "",
+            &cancel,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert!(res.cancelled);
+        assert_eq!(res.attached_count, 0);
+        assert!(api.created.lock().unwrap().is_empty());
     }
 }

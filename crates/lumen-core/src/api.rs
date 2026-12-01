@@ -5,13 +5,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use prost::Message;
 use thiserror::Error;
 
-use crate::album::{AlbumApi, AlbumError};
+use crate::album::{AlbumApi, AlbumError, RemoteAlbum, RemoteAlbumsResult};
 use crate::auth::{TokenManager, GOOGLE_PHOTOS_PACKAGE};
 use crate::net::{create_http_client, format_reqwest_error, GlobalRateLimiter};
 use crate::proto::lumen::*;
 
 pub const DEFAULT_PHOTOS_DATA_BASE: &str = "https://photosdata-pa.googleapis.com/6439526531001121323";
 pub const DEFAULT_PHOTOS_UPLOAD_BASE: &str = "https://photos.googleapis.com";
+pub const DEFAULT_PHOTOS_LIBRARY_BASE: &str = "https://photoslibrary.googleapis.com";
 pub const DEFAULT_AUTH_BASE: &str = "https://android.clients.google.com";
 
 pub const LIVE_PHOTO_RESULT_ITEM_MASK_BASE64: &str = "CnsKAggBEAEaAggBIgIIASoQCgIIARICCAEaAggBIgIIATICCAGCAQIIAYoBAggBmgECCAGiAQIIAaoBCggBKgIgATICCAHKAQIIAfIBBggBEgIIAfoBAggBggICCAGKAgQKAggBkgIGCAESAggBogICCAGqAgC6AgDCAgAQASpiCAESKggBEhIIARoGCAESAggBIgQIASIAKAEiBggBEgIQASoGCAESAggBMAE4ARoWCAESDAgBGgIIASICCAEoARoCCAEwASIKCAESBggBEgIIASoOCgQIATABEgYIARICCAE6AggBQgIIAUoKCAESAggBGgISAFoSEgIIARoCCAEiCAgBEgQIARACYgIIAXISEgIIARoCCAEiCAgBEgQIARACeggKAggBIgIIAYoBBAoCCAGSAQQIARABqgECCgA=";
@@ -1025,6 +1026,163 @@ impl Api {
             body: "Live Photo media key not received".to_string(),
         })
     }
+
+    pub async fn list_albums(&self) -> Result<RemoteAlbumsResult, ApiError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ListAlbumsResponse {
+            #[serde(default)]
+            albums: Vec<ListAlbumEntry>,
+            next_page_token: Option<String>,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ListAlbumEntry {
+            #[serde(default)]
+            id: String,
+            #[serde(default)]
+            title: String,
+            #[serde(default, deserialize_with = "deserialize_optional_u64")]
+            media_items_count: Option<u64>,
+        }
+
+        fn deserialize_optional_u64<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            struct Visitor;
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = Option<u64>;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("an optional integer or numeric string")
+                }
+                fn visit_none<E>(self) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok(None) }
+                fn visit_some<D2>(self, d: D2) -> Result<Self::Value, D2::Error>
+                where
+                    D2: serde::Deserializer<'de>,
+                {
+                    d.deserialize_any(Visitor)
+                }
+                fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> { Ok(Some(v)) }
+                fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                    Ok((v >= 0).then_some(v as u64))
+                }
+                fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(v.trim().parse::<u64>().ok())
+                }
+            }
+            deserializer.deserialize_any(Visitor)
+        }
+
+        fn is_scope_limited_body(body: &str) -> bool {
+            let lower = body.to_ascii_lowercase();
+            lower.contains("access_token_scope_insufficient")
+                || lower.contains("insufficient authentication scopes")
+                || lower.contains("permission_denied")
+        }
+
+        const SCOPE_FALLBACK_MSG: &str = "This Google account token does not expose remote album listing. Paste an album link/key or enter a new album name instead.";
+        const MAX_PAGES: usize = 5;
+
+        let base = match &self.custom_endpoint_base {
+            Some(b) => b.trim_end_matches('/').to_string(),
+            None => DEFAULT_PHOTOS_LIBRARY_BASE.to_string(),
+        };
+
+        let mut all_albums = Vec::new();
+        let mut page_token: Option<String> = None;
+        let max_attempts = if self.token_manager.is_some() { 2 } else { 1 };
+
+        for _page in 0..MAX_PAGES {
+            let url = match &page_token {
+                Some(tok) if !tok.is_empty() => {
+                    let encoded = url::form_urlencoded::byte_serialize(tok.as_bytes()).collect::<String>();
+                    format!("{}/v1/albums?pageSize=50&pageToken={}", base, encoded)
+                }
+                _ => format!("{}/v1/albums?pageSize=50", base),
+            };
+
+            let mut page_bytes = Vec::new();
+            for attempt in 0..max_attempts {
+                let bearer = self.bearer_token().await?;
+
+                let resp = self
+                    .client
+                    .get(&url)
+                    .header("Accept", "application/json")
+                    .header("Accept-Encoding", "gzip")
+                    .header("User-Agent", &self.user_agent)
+                    .header("Authorization", format!("Bearer {}", bearer))
+                    .send()
+                    .await
+                    .map_err(|e| ApiError::Network(format_reqwest_error(&e)))?;
+
+                let status = resp.status();
+                if status == reqwest::StatusCode::UNAUTHORIZED && attempt + 1 < max_attempts {
+                    self.invalidate_token_if_unauthorized(status.as_u16(), &bearer);
+                    continue;
+                }
+
+                let resp_bytes = crate::net::read_response_bytes_bounded(resp, crate::net::MAX_RESPONSE_BODY_BYTES)
+                    .await
+                    .map_err(ApiError::Network)?;
+
+                if status == reqwest::StatusCode::FORBIDDEN {
+                    return Ok(RemoteAlbumsResult {
+                        albums: Vec::new(),
+                        scope_limited: true,
+                        message: Some(SCOPE_FALLBACK_MSG.to_string()),
+                    });
+                }
+
+                let body_str = String::from_utf8_lossy(&resp_bytes).to_string();
+                if !status.is_success() {
+                    if matches!(status.as_u16(), 400 | 401) && is_scope_limited_body(&body_str) {
+                        return Ok(RemoteAlbumsResult {
+                            albums: Vec::new(),
+                            scope_limited: true,
+                            message: Some(SCOPE_FALLBACK_MSG.to_string()),
+                        });
+                    }
+                    self.invalidate_token_if_unauthorized(status.as_u16(), &bearer);
+                    return Err(ApiError::HttpStatus {
+                        status: status.as_u16(),
+                        body: body_str,
+                    });
+                }
+
+                page_bytes = resp_bytes;
+                break;
+            }
+
+            let parsed: ListAlbumsResponse = serde_json::from_slice(&page_bytes)
+                .map_err(|e| ApiError::Protobuf(format!("Failed to parse albums JSON: {}", e)))?;
+
+            for entry in parsed.albums {
+                if entry.id.trim().is_empty() {
+                    continue;
+                }
+                all_albums.push(RemoteAlbum {
+                    id: entry.id,
+                    title: entry.title,
+                    media_items_count: entry.media_items_count,
+                });
+            }
+
+            match parsed.next_page_token {
+                Some(tok) if !tok.trim().is_empty() => page_token = Some(tok),
+                _ => break,
+            }
+        }
+
+        Ok(RemoteAlbumsResult {
+            albums: all_albums,
+            scope_limited: false,
+            message: None,
+        })
+    }
 }
 
 #[async_trait::async_trait]
@@ -1207,4 +1365,111 @@ pub async fn validate_google_photos_credential(
     api.bearer_token().await?;
     let _ = api.find_remote_media_by_hash(&[0u8; 20]).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_list_albums_happy_path_and_pagination() {
+        use wiremock::matchers::{header, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=bearer_list_1\nExpiry=3600\n"))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/v1/albums"))
+            .and(query_param("pageSize", "50"))
+            .and(query_param("pageToken", "next_p2"))
+            .and(header("Authorization", "Bearer bearer_list_1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "albums": [
+                    { "id": "AF1Qip_page2_album", "title": "Japan 2026", "mediaItemsCount": 42 }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/v1/albums"))
+            .and(query_param("pageSize", "50"))
+            .and(header("Authorization", "Bearer bearer_list_1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "albums": [
+                    { "id": "AF1Qip_page1_album", "title": "Family", "mediaItemsCount": "15" }
+                ],
+                "nextPageToken": "next_p2"
+            })))
+            .mount(&server)
+            .await;
+
+        let api = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server.uri()),
+                ..Default::default()
+            },
+            "androidId=123&Email=alice@example.com&Token=tok",
+        )
+        .unwrap();
+
+        let result = api.list_albums().await.unwrap();
+        assert!(!result.scope_limited);
+        assert!(result.message.is_none());
+        assert_eq!(result.albums.len(), 2);
+        assert_eq!(result.albums[0].id, "AF1Qip_page1_album");
+        assert_eq!(result.albums[0].title, "Family");
+        assert_eq!(result.albums[0].media_items_count, Some(15));
+        assert_eq!(result.albums[1].id, "AF1Qip_page2_album");
+        assert_eq!(result.albums[1].title, "Japan 2026");
+        assert_eq!(result.albums[1].media_items_count, Some(42));
+    }
+
+    #[tokio::test]
+    async fn test_list_albums_403_graceful_scope_fallback() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=bearer_scope\nExpiry=3600\n"))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/v1/albums"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                "error": {
+                    "code": 403,
+                    "message": "Request had insufficient authentication scopes.",
+                    "status": "PERMISSION_DENIED"
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let api = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server.uri()),
+                ..Default::default()
+            },
+            "androidId=123&Email=alice@example.com&Token=tok",
+        )
+        .unwrap();
+
+        let result = api.list_albums().await.unwrap();
+        assert!(result.scope_limited);
+        assert!(result.albums.is_empty());
+        assert!(result.message.unwrap().contains("does not expose remote album listing"));
+    }
 }

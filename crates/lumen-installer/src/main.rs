@@ -25,6 +25,8 @@ const SHORTCUT_FILENAME: &str = if IS_DEV_CHANNEL { "Lumen Dev.lnk" } else { "Lu
 #[cfg(windows)]
 const STARTUP_REG_VALUE_NAME: &str = if IS_DEV_CHANNEL { "Lumen Dev" } else { "Lumen" };
 #[cfg(windows)]
+const CONTEXT_MENU_REG_KEY_NAME: &str = if IS_DEV_CHANNEL { "UploadWithLumenDev" } else { "UploadWithLumen" };
+#[cfg(windows)]
 const INSTALL_DIR_NAME_WIN: &str = if IS_DEV_CHANNEL { "Lumen Dev" } else { "Lumen" };
 #[cfg(unix)]
 const INSTALL_DIR_NAME_UNIX: &str = if IS_DEV_CHANNEL { "Lumen-dev" } else { "Lumen" };
@@ -519,7 +521,7 @@ fn get_config_display_path() -> String {
         if let Ok(appdata) = env::var("APPDATA") {
             return format!("{}\\{}", appdata, CONFIG_DIR_NAME);
         }
-        return format!("%APPDATA%\\{}", CONFIG_DIR_NAME);
+        format!("%APPDATA%\\{}", CONFIG_DIR_NAME)
     }
     #[cfg(target_os = "macos")]
     {
@@ -1127,7 +1129,7 @@ fn check_not_symlink_or_reparse(path: &Path) -> Result<(), String> {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
                 return Err(format!(
-                    "Target install directory '{}' must not be a symlink.",
+                    "Choose a regular folder instead of a symlink: '{}'.",
                     path.display()
                 ));
             }
@@ -1137,7 +1139,7 @@ fn check_not_symlink_or_reparse(path: &Path) -> Result<(), String> {
                 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
                 if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
                     return Err(format!(
-                        "Target install directory '{}' must not be a junction or reparse point.",
+                        "Choose a regular folder instead of a junction or link: '{}'.",
                         path.display()
                     ));
                 }
@@ -1146,11 +1148,75 @@ fn check_not_symlink_or_reparse(path: &Path) -> Result<(), String> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!(
-            "Failed to inspect target install directory '{}': {}",
+            "Could not check the folder '{}': {}",
             path.display(),
             e
         )),
     }
+}
+
+#[cfg(any(windows, test))]
+fn config_has_launch_minimized(content: &str) -> bool {
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(content) {
+        if let Some(val) = json
+            .get("preferences")
+            .and_then(|p| p.get("launch_on_startup_minimized"))
+            .and_then(|v| v.as_bool())
+        {
+            return val;
+        }
+    }
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim().trim_matches('"').trim_matches('\'');
+            if key == "launch_on_startup_minimized" {
+                let val = v.split('#').next().unwrap_or("").trim().trim_end_matches(',');
+                return val.eq_ignore_ascii_case("true");
+            }
+        }
+    }
+    false
+}
+
+#[cfg(any(windows, test))]
+fn format_windows_run_command(main_exe: &Path, minimized: bool) -> String {
+    if minimized {
+        format!("\"{}\" --minimized", main_exe.to_string_lossy())
+    } else {
+        format!("\"{}\"", main_exe.to_string_lossy())
+    }
+}
+
+#[cfg(windows)]
+fn should_launch_minimized_on_startup(run_key: &winreg::RegKey) -> bool {
+    if let Ok(existing) = run_key.get_value::<String, _>(STARTUP_REG_VALUE_NAME) {
+        if existing
+            .split_whitespace()
+            .any(|tok| tok.eq_ignore_ascii_case("--minimized") || tok.eq_ignore_ascii_case("--silent"))
+        {
+            return true;
+        }
+    }
+    if let Ok(appdata) = env::var("APPDATA") {
+        let trimmed = appdata.trim();
+        if !trimmed.is_empty() {
+            let cfg_path = PathBuf::from(trimmed)
+                .join(CONFIG_DIR_NAME)
+                .join("lumen.config");
+            if let Ok(meta) = fs::symlink_metadata(&cfg_path) {
+                if meta.is_file() && !meta.file_type().is_symlink() && meta.len() <= 5 * 1024 * 1024 {
+                    if let Ok(content) = fs::read_to_string(&cfg_path) {
+                        return config_has_launch_minimized(&content);
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 #[tauri::command]
@@ -1172,25 +1238,25 @@ async fn start_install(
     };
     if !is_safe_dedicated_install_dir(&raw_dest_path) {
         return Err(format!(
-            "Target install directory '{}' is not a dedicated, safe Lumen directory.",
+            "Pick a dedicated Lumen folder instead of '{}'.",
             raw_dest_path.display()
         ));
     }
     check_not_symlink_or_reparse(&raw_dest_path)?;
     fs::create_dir_all(&raw_dest_path)
-        .map_err(|e| format!("Failed to create install dir: {}", e))?;
+        .map_err(|e| format!("Could not create the install folder: {}", e))?;
     check_not_symlink_or_reparse(&raw_dest_path)?;
 
     let canonical_dest = raw_dest_path.canonicalize().map_err(|e| {
         format!(
-            "Failed to resolve target install directory '{}': {}",
+            "Could not open the install folder '{}': {}",
             raw_dest_path.display(),
             e
         )
     })?;
     if !is_safe_dedicated_install_dir(&canonical_dest) {
         return Err(format!(
-            "Resolved target install directory '{}' is not a dedicated, safe Lumen directory.",
+            "Pick a dedicated Lumen folder instead of '{}'.",
             canonical_dest.display()
         ));
     }
@@ -1211,14 +1277,14 @@ async fn start_install(
     // 1. Extract embedded payload securely (preventing Tar Slip and rejecting non-file/non-dir entries)
     let decoder = GzDecoder::new(Cursor::new(EMBEDDED_PAYLOAD));
     let mut archive = Archive::new(decoder);
-    for entry in archive.entries().map_err(|e| format!("Failed to read payload: {}", e))? {
-        let mut entry = entry.map_err(|e| format!("Corrupt payload entry: {}", e))?;
-        let entry_path = entry.path().map_err(|e| format!("Invalid payload path: {}", e))?.to_path_buf();
+    for entry in archive.entries().map_err(|e| format!("Could not read the installer files: {}", e))? {
+        let mut entry = entry.map_err(|e| format!("An installer file looks damaged: {}", e))?;
+        let entry_path = entry.path().map_err(|e| format!("An installer file has an invalid path: {}", e))?.to_path_buf();
 
         for comp in entry_path.components() {
             match comp {
                 std::path::Component::ParentDir | std::path::Component::Prefix(_) | std::path::Component::RootDir => {
-                    return Err(format!("Unsafe path component in payload entry: {}", entry_path.display()));
+                    return Err(format!("Blocked an unsafe file path in the package: {}", entry_path.display()));
                 }
                 _ => {}
             }
@@ -1227,12 +1293,12 @@ async fn start_install(
         let entry_type = entry.header().entry_type();
         if !entry_type.is_file() && !entry_type.is_dir() {
             return Err(format!(
-                "Unsupported entry type in payload entry: {}",
+                "Blocked an unsupported file type in the package: {}",
                 entry_path.display()
             ));
         }
 
-        entry.unpack_in(&dest_path).map_err(|e| format!("Failed to unpack {}: {}", entry_path.display(), e))?;
+        entry.unpack_in(&dest_path).map_err(|e| format!("Could not unpack {}: {}", entry_path.display(), e))?;
     }
 
     // Standardize executable name on Windows per channel (Lumen.exe vs Lumen-dev.exe)
@@ -1251,7 +1317,7 @@ async fn start_install(
                 if target.exists() {
                     fs::remove_file(&target).map_err(|e| {
                         format!(
-                            "Failed to replace existing {}: {}",
+                            "Could not replace {}: {}",
                             target.display(),
                             e
                         )
@@ -1259,7 +1325,7 @@ async fn start_install(
                 }
                 fs::rename(&src, &target).map_err(|e| {
                     format!(
-                        "Failed to rename {} to {}: {}",
+                        "Could not rename {} to {}: {}",
                         src.display(),
                         target.display(),
                         e
@@ -1273,7 +1339,7 @@ async fn start_install(
             let src = dest_path.join("lumen.exe");
             fs::rename(&src, &target).map_err(|e| {
                 format!(
-                    "Failed to rename {} to {}: {}",
+                    "Could not rename {} to {}: {}",
                     src.display(),
                     target.display(),
                     e
@@ -1295,7 +1361,7 @@ async fn start_install(
         if !same_file {
             fs::copy(&current_exe, &uninstaller_dest).map_err(|e| {
                 format!(
-                    "Failed to copy uninstaller to {}: {}",
+                    "Could not copy the uninstaller to {}: {}",
                     uninstaller_dest.display(),
                     e
                 )
@@ -1346,7 +1412,8 @@ async fn start_install(
             use winreg::RegKey;
             let hkcu = RegKey::predef(HKEY_CURRENT_USER);
             if let Ok((run_key, _)) = hkcu.create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run") {
-                let exe_str = format!("\"{}\"", main_exe.to_string_lossy());
+                let minimized = should_launch_minimized_on_startup(&run_key);
+                let exe_str = format_windows_run_command(&main_exe, minimized);
                 let _ = run_key.set_value(STARTUP_REG_VALUE_NAME, &exe_str);
             }
         }
@@ -1357,7 +1424,7 @@ async fn start_install(
 
     // 4. Launch app if requested
     if launch_after && main_exe.exists() && is_safe_dedicated_install_dir(&dest_path) {
-        let _ = std::process::Command::new(&main_exe).spawn();
+        let _ = spawn_detached_app(&main_exe, &dest_path);
     }
 
     Ok(())
@@ -1512,18 +1579,49 @@ async fn start_uninstall(purge_config: bool) -> Result<(), String> {
     run_uninstall_sync(purge_config)
 }
 
-#[tauri::command]
-fn launch_app(target_dir: String) -> Result<(), String> {
-    let dest_path = PathBuf::from(&target_dir);
+fn resolve_launch_binary(target_dir: &str) -> Result<(PathBuf, PathBuf), String> {
+    let dest_path = PathBuf::from(target_dir);
     if !is_safe_dedicated_install_dir(&dest_path) {
-        return Err("Untrusted execution directory".to_string());
+        return Err(
+            "Cannot launch from that folder. Choose a valid Lumen install folder.".to_string(),
+        );
     }
-    if let Some(main_exe) = find_app_binary(&dest_path) {
-        std::process::Command::new(main_exe)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+    let main_exe = find_app_binary(&dest_path).ok_or_else(|| {
+        format!(
+            "Could not find {} in '{}'. Try repairing the install.",
+            APP_DISPLAY_NAME,
+            dest_path.display()
+        )
+    })?;
+    Ok((dest_path, main_exe))
+}
+
+fn spawn_detached_app(main_exe: &Path, work_dir: &Path) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(main_exe);
+    cmd.current_dir(work_dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x00000008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
+    cmd.spawn()
+        .map_err(|e| format!("Could not start {}: {}", APP_DISPLAY_NAME, e))?;
     Ok(())
+}
+
+#[tauri::command]
+async fn launch_app(target_dir: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let (dest_path, main_exe) = resolve_launch_binary(&target_dir)?;
+        spawn_detached_app(&main_exe, &dest_path)
+    })
+    .await
+    .map_err(|e| format!("Could not start {}: {}", APP_DISPLAY_NAME, e))?
 }
 
 #[tauri::command]
@@ -1560,7 +1658,7 @@ fn show_window(window: Window) {
                 // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2
                 let preference: u32 = 2;
                 let _ = DwmSetWindowAttribute(
-                    hwnd.0 as *mut c_void,
+                    hwnd.0,
                     33,
                     &preference as *const u32 as *const c_void,
                     std::mem::size_of::<u32>() as u32,
@@ -1748,7 +1846,7 @@ const PS_REMOVE_DIR_SAFE_FN: &str = r#"function Remove-DirSafe([string]$Path) {
 #[cfg(windows)]
 fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0];
         let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
@@ -2022,14 +2120,14 @@ fn create_windows_shortcut(target_exe: &Path, shortcut_path: &Path) -> Result<()
         $s.IconLocation = \"$($env:LUMEN_TARGET_EXE),0\"; \
         $s.Save()";
     let ps_exe = get_system_powershell()
-        .ok_or_else(|| "System PowerShell executable not found".to_string())?;
+        .ok_or_else(|| "Could not find Windows PowerShell to create a shortcut.".to_string())?;
     let output = Command::new(&ps_exe)
         .creation_flags(CREATE_NO_WINDOW)
         .env("LUMEN_SHORTCUT_PATH", shortcut_path)
         .env("LUMEN_TARGET_EXE", target_exe)
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", SCRIPT])
         .output()
-        .map_err(|e| format!("PowerShell shortcut creation failed: {}", e))?;
+        .map_err(|e| format!("Could not create the shortcut: {}", e))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).to_string());
     }
@@ -2073,7 +2171,18 @@ fn register_windows_uninstall(
 
     // Register Windows Toast Notification AUMID display name & icon so
     // Windows Action Center shows "Lumen" / "Lumen Dev" + app icon instead of raw AUMID.
-    let icon_path = install_dir.join("app-icon.png");
+    // Sync icon path with lumen-tauri (`%APPDATA%\<CONFIG_DIR_NAME>\app-icon.png`) so
+    // installer and app never fight over IconUri and wipe user notification preferences.
+    let icon_path = env::var("APPDATA")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|appdata| PathBuf::from(appdata).join(CONFIG_DIR_NAME))
+        .unwrap_or_else(|| install_dir.to_path_buf())
+        .join("app-icon.png");
+    if let Some(parent) = icon_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     let _ = fs::write(&icon_path, WINDOWS_NOTIFICATION_ICON_PNG);
     let icon_path_str = icon_path.to_string_lossy().to_string();
 
@@ -2082,18 +2191,26 @@ fn register_windows_uninstall(
         "Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\{}",
         APP_AUMID
     );
-    let existing_display_name = hkcu
-        .open_subkey(&aumid_subkey)
-        .ok()
-        .and_then(|k| k.get_value::<String, _>("DisplayName").ok());
-    let existing_icon_uri = hkcu
-        .open_subkey(&aumid_subkey)
-        .ok()
-        .and_then(|k| k.get_value::<String, _>("IconUri").ok());
-    let aumid_changed = existing_display_name.as_deref() != Some(APP_DISPLAY_NAME)
-        || existing_icon_uri.as_deref() != Some(icon_path_str.as_str());
+    let needs_cache_reset = match hkcu.open_subkey(&aumid_subkey) {
+        Ok(existing) => {
+            let vtype_mismatch = existing
+                .get_raw_value("DisplayName")
+                .map(|v| v.vtype != REG_EXPAND_SZ)
+                .unwrap_or(true)
+                || existing
+                    .get_raw_value("IconUri")
+                    .map(|v| v.vtype != REG_EXPAND_SZ)
+                    .unwrap_or(true);
+            let name_mismatch = existing
+                .get_value::<String, _>("DisplayName")
+                .map(|v| v != APP_DISPLAY_NAME)
+                .unwrap_or(true);
+            vtype_mismatch || name_mismatch
+        }
+        Err(_) => false,
+    };
 
-    if aumid_changed {
+    if needs_cache_reset {
         let _ = hkcu.delete_subkey_all(&aumid_subkey);
         let _ = hkcu.delete_subkey_all(&notif_settings_subkey);
     }
@@ -2321,7 +2438,7 @@ if ($pubDesktop) {{
     let b64_encoded = encode_base64(&utf16_bytes);
 
     let ps_path = get_system_powershell()
-        .ok_or_else(|| "System PowerShell executable not found for legacy cleanup.".to_string())?;
+        .ok_or_else(|| "Could not find Windows PowerShell to remove the older install.".to_string())?;
     const ELEVATE_SCRIPT: &str = "\
         try { \
             $p = Start-Process -FilePath $env:LUMEN_PS_EXE \
@@ -2340,16 +2457,16 @@ if ($pubDesktop) {{
         .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ELEVATE_SCRIPT])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("Failed to request administrator elevation for legacy cleanup: {}", e))?;
+        .map_err(|e| format!("Could not ask for administrator permission to remove the older install: {}", e))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let detail = if stderr.is_empty() {
-            "Administrator elevation was canceled or failed.".to_string()
+            "Administrator permission was canceled or denied.".to_string()
         } else {
             stderr
         };
-        return Err(format!("Failed to remove legacy Lumen installation: {}", detail));
+        return Err(format!("Could not remove the older Lumen install: {}", detail));
     }
 
     cleanup_user_legacy_shortcuts_and_hkcu();
@@ -2398,6 +2515,14 @@ fn unregister_windows_uninstall() -> Result<(), String> {
     let _ = hkcu.delete_subkey_all(&reg_path);
     let aumid_subkey = format!("Software\\Classes\\AppUserModelId\\{}", APP_AUMID);
     let _ = hkcu.delete_subkey_all(&aumid_subkey);
+    let _ = hkcu.delete_subkey_all(format!(
+        "Software\\Classes\\*\\shell\\{}",
+        CONTEXT_MENU_REG_KEY_NAME
+    ));
+    let _ = hkcu.delete_subkey_all(format!(
+        "Software\\Classes\\Directory\\shell\\{}",
+        CONTEXT_MENU_REG_KEY_NAME
+    ));
     if !IS_DEV_CHANNEL {
         let _ = hkcu.delete_subkey_all("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ReiuxLumen");
         let _ = hkcu.delete_subkey_all("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\gotohp");
@@ -2659,5 +2784,44 @@ mod tests {
 
         let already_win_dev = PathBuf::from("D:\\Apps\\Lumen Dev");
         assert_eq!(ensure_dedicated_install_subdir(&already_win_dev), already_win_dev);
+    }
+
+    #[test]
+    fn test_config_has_launch_minimized_and_run_command() {
+        assert!(config_has_launch_minimized("preferences:\n  launch_on_startup_minimized: true\n"));
+        assert!(config_has_launch_minimized("{\"preferences\":{\"launch_on_startup_minimized\": true}}"));
+        assert!(!config_has_launch_minimized("preferences:\n  launch_on_startup_minimized: false\n"));
+        assert!(!config_has_launch_minimized("# launch_on_startup_minimized: true\n"));
+
+        let exe = Path::new("C:\\Users\\Rei\\AppData\\Local\\Programs\\Lumen\\Lumen.exe");
+        assert_eq!(
+            format_windows_run_command(exe, true),
+            "\"C:\\Users\\Rei\\AppData\\Local\\Programs\\Lumen\\Lumen.exe\" --minimized"
+        );
+        assert_eq!(
+            format_windows_run_command(exe, false),
+            "\"C:\\Users\\Rei\\AppData\\Local\\Programs\\Lumen\\Lumen.exe\""
+        );
+    }
+
+    #[test]
+    fn test_resolve_launch_binary() {
+        assert!(resolve_launch_binary("/tmp/not-lumen").is_err());
+
+        let base = env::temp_dir().join(format!("lumen_launch_test_{}", std::process::id()));
+        let dir = base.join("Lumen");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&dir).unwrap();
+
+        let missing = resolve_launch_binary(&dir.to_string_lossy());
+        assert!(missing.is_err());
+
+        let expected = dir.join(app_binary_names()[0]);
+        fs::write(&expected, b"bin").unwrap();
+        let found = resolve_launch_binary(&dir.to_string_lossy()).unwrap();
+        assert_eq!(found.0, dir);
+        assert_eq!(found.1, expected);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

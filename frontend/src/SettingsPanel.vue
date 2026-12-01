@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
+import { Events } from '@wailsio/runtime'
 import { ConfigManager } from '../bindings/app/core'
 import { setLocale } from './i18n'
 import M3Switch from './components/ui/M3Switch.vue'
@@ -9,34 +10,44 @@ import M3Slider from './components/ui/M3Slider.vue'
 import M3Button from './components/ui/M3Button.vue'
 import M3ButtonGroup from './components/ui/M3ButtonGroup.vue'
 import M3Icon from './components/ui/M3Icon.vue'
+import M3Select from './components/ui/M3Select.vue'
+import M3Shape from './components/ui/M3Shape.vue'
 import M3TextField from './components/ui/M3TextField.vue'
+import CacheInspectorModal from './components/CacheInspectorModal.vue'
+import DiagnosticsModal from './components/DiagnosticsModal.vue'
 import {
   THEME_PRESETS,
   PALETTE_VARIANTS,
   currentThemeSeed,
   currentPaletteVariant,
+  currentColorScheme,
+  resolvedIsDark,
   setThemeSeed,
   setPaletteVariant,
+  setColorScheme,
   getPresetPreviewColors,
   isMatugenSupported,
   isMatugenActive,
   matugenColors,
   setMatugenEnabled,
+  type ColorSchemePreference,
 } from './utils/theme'
 import {
   preferencesState,
   setUseQuota,
   setSaver,
   setNotifyOnComplete,
-  setAutoCheckUpdates,
+  setTimestampSource,
+  type TimestampSource,
 } from './utils/configStore'
 import { useDialogFocusTrap } from './utils/useDialogFocusTrap'
 
 const { t, locale } = useI18n()
 
-const _emit = defineEmits<{
+const emit = defineEmits<{
   (e: 'uploadFolder', path: string): void
   (e: 'navigateTab', tab: 'folders'): void
+  (e: 'replayOnboarding'): void
 }>()
 
 interface Settings {
@@ -51,6 +62,7 @@ interface Settings {
   deleteFromHost: boolean
   disableUnsupportedFilesFilter: boolean
   setDateFromFilename: boolean
+  timestampSource: TimestampSource
   excludePattern: string
   uploadThreads: number
   minimizeToTray: boolean
@@ -80,6 +92,7 @@ const settings = ref<Settings>({
   deleteFromHost: false,
   disableUnsupportedFilesFilter: false,
   setDateFromFilename: false,
+  timestampSource: 'auto_metadata',
   excludePattern: '',
   uploadThreads: 1,
   minimizeToTray: false,
@@ -99,11 +112,15 @@ const settings = ref<Settings>({
 
 const isHydrating = ref(true)
 const showDeleteConfirm = ref(false)
+const showCacheInspector = ref(false)
+const showDiagnosticsModal = ref(false)
 const deleteDialogCardRef = ref<HTMLElement | null>(null)
 const languageDialogCardRef = ref<HTMLElement | null>(null)
 const hashCacheCount = ref(0)
 const isClearingCache = ref(false)
 const isTrayAvailable = ref(true)
+const isContextMenuSupported = ref(false)
+const contextMenuEnabled = ref(false)
 const hasBattery = ref(false)
 const activeAccountEmail = ref('')
 const proxyError = ref('')
@@ -121,7 +138,14 @@ const sections = computed(() => [
   { id: 'section-uploads', label: t('settings.backup'), icon: 'cloud_upload' },
   { id: 'section-performance', label: t('settings.performance'), icon: 'speed' },
   { id: 'section-background', label: t('settings.background'), icon: 'notifications' },
+  { id: 'section-diagnostics', label: t('settings.diagnosticsSection'), icon: 'monitor_heart' },
   { id: 'section-danger', label: t('settings.dangerZone'), icon: 'local_fire_department' },
+])
+
+const timestampSourceOptions = computed(() => [
+  { value: 'auto_metadata', label: t('settings.timestampSourceAuto') },
+  { value: 'filename_only', label: t('settings.timestampSourceFilename') },
+  { value: 'file_mtime', label: t('settings.timestampSourceMtime') },
 ])
 
 const activeSectionId = ref<string>('section-appearance')
@@ -204,14 +228,19 @@ const speedStepIndex = computed({
   },
 })
 
-const speedLimitDisplay = computed(() => {
-  const kbps = settings.value.uploadSpeedLimitKBps
+function formatSpeedKbps(kbps: number): string {
   if (!kbps || kbps <= 0) return t('settings.unlimited')
-  if (kbps >= 1024) {
-    const mb = (kbps / 1024).toFixed(1).replace(/\.0$/, '')
-    return `${mb} MB/s`
-  }
-  return `${kbps} KB/s`
+  const mb = (kbps / 1024).toFixed(1).replace(/\.0$/, '')
+  return `${mb} MB/s`
+}
+
+function formatSpeedStep(stepIdx: number): string {
+  const clamped = Math.max(0, Math.min(SPEED_STEPS.length - 1, Math.round(stepIdx)))
+  return formatSpeedKbps(SPEED_STEPS[clamped])
+}
+
+const speedLimitDisplay = computed(() => {
+  return formatSpeedKbps(settings.value.uploadSpeedLimitKBps)
 })
 
 function onToggleDelete(targetValue: boolean) {
@@ -236,6 +265,14 @@ useDialogFocusTrap(() => showDeleteConfirm.value, deleteDialogCardRef, {
   onEscape: cancelDeleteFromHost,
 })
 
+async function refreshHashCacheCount() {
+  try {
+    hashCacheCount.value = await ConfigManager.GetHashCacheCount()
+  } catch {
+    // Ignore
+  }
+}
+
 async function clearHashCache() {
   try {
     isClearingCache.value = true
@@ -251,19 +288,78 @@ async function clearHashCache() {
   }
 }
 
+async function onChangeTimestampSource(value: string | number) {
+  const source = String(value) as TimestampSource
+  if (source !== 'auto_metadata' && source !== 'filename_only' && source !== 'file_mtime') return
+  const prevSource = settings.value.timestampSource
+  const prevDateFromFilename = settings.value.setDateFromFilename
+  const nextDateFromFilename = source === 'filename_only'
+
+  settings.value.timestampSource = source
+  if (settings.value.setDateFromFilename !== nextDateFromFilename) {
+    runSuppressedFor('setDateFromFilename', () => {
+      settings.value.setDateFromFilename = nextDateFromFilename
+    })
+  }
+
+  try {
+    await setTimestampSource(source)
+    if (prevDateFromFilename !== nextDateFromFilename) {
+      await ConfigManager.SetSetDateFromFilename(nextDateFromFilename)
+    }
+  } catch (err) {
+    settings.value.timestampSource = prevSource
+    runSuppressedFor('setDateFromFilename', () => {
+      settings.value.setDateFromFilename = prevDateFromFilename
+    })
+    toast.error(t('settings.saveFailed'), {
+      description: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
+
 let isUnmounted = false
+let unlistenTrayWatcher: (() => void) | null = null
+
+async function onToggleContextMenu(enabled: boolean) {
+  const prev = contextMenuEnabled.value
+  contextMenuEnabled.value = enabled
+  try {
+    await ConfigManager.SetContextMenuEnabled(enabled)
+  } catch (err) {
+    contextMenuEnabled.value = prev
+    console.error('Failed to update context menu setting:', err)
+    toast.error(t('settings.saveFailed'), {
+      description: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
 
 onMounted(async () => {
   try {
-    const [config, hashCount, trayAvail, batteryPresent] = await Promise.all([
+    const [config, hashCount, trayAvail, batteryPresent, ctxSupported] = await Promise.all([
       ConfigManager.GetSettings(),
       ConfigManager.GetHashCacheCount(),
       ConfigManager.IsTrayAvailable(),
       ConfigManager.HasBattery().catch(() => false),
+      ConfigManager.IsContextMenuSupported?.().catch(() => false) ?? Promise.resolve(false),
       refreshActiveAccount(),
     ])
     if (isUnmounted) return
     hasBattery.value = !!batteryPresent
+    isContextMenuSupported.value = !!ctxSupported
+    if (isContextMenuSupported.value) {
+      contextMenuEnabled.value = !!(await ConfigManager.GetContextMenuEnabled?.().catch(() => false))
+    }
+    if (isUnmounted) return
+    const rawTimestampSource = config.timestampSource
+    const effectiveTimestampSource: TimestampSource =
+      rawTimestampSource === 'filename_only' || rawTimestampSource === 'file_mtime'
+        ? rawTimestampSource
+        : config.setDateFromFilename
+          ? 'filename_only'
+          : 'auto_metadata'
+
     settings.value = {
       proxy: config.proxy || '',
       useQuota: config.useQuota || false,
@@ -276,6 +372,7 @@ onMounted(async () => {
       deleteFromHost: config.deleteFromHost || false,
       disableUnsupportedFilesFilter: config.disableUnsupportedFilesFilter || false,
       setDateFromFilename: config.setDateFromFilename || false,
+      timestampSource: effectiveTimestampSource,
       excludePattern: config.excludePattern || '',
       uploadThreads: config.uploadThreads || 4,
       minimizeToTray: config.minimizeToTray || false,
@@ -317,10 +414,21 @@ onMounted(async () => {
   if (scrollContainerEl) {
     scrollContainerEl.addEventListener('scroll', handleScroll, { passive: true })
   }
+
+  unlistenTrayWatcher = Events.On('tray:watcher-changed', (event: { data: boolean }) => {
+    const enabled = Boolean(event?.data)
+    runSuppressedFor('watchFoldersEnabled', () => {
+      settings.value.watchFoldersEnabled = enabled
+    })
+  })
 })
 
 onUnmounted(() => {
   isUnmounted = true
+  if (unlistenTrayWatcher) {
+    unlistenTrayWatcher()
+    unlistenTrayWatcher = null
+  }
   if (scrollContainerEl) {
     scrollContainerEl.removeEventListener('scroll', handleScroll)
     scrollContainerEl = null
@@ -586,10 +694,26 @@ watch(() => settings.value.disableUnsupportedFilesFilter, (newValue, oldValue) =
 
 watch(() => settings.value.setDateFromFilename, (newValue, oldValue) => {
   if (isKeySuppressed('setDateFromFilename')) return
+  const prevSource = settings.value.timestampSource
+  const nextSource: TimestampSource = newValue
+    ? 'filename_only'
+    : prevSource === 'filename_only'
+      ? 'auto_metadata'
+      : prevSource
+
+  settings.value.timestampSource = nextSource
   saveSetting(
     'setDateFromFilename',
-    () => ConfigManager.SetSetDateFromFilename(newValue),
-    () => { settings.value.setDateFromFilename = oldValue },
+    async () => {
+      await ConfigManager.SetSetDateFromFilename(newValue)
+      if (nextSource !== prevSource) {
+        await setTimestampSource(nextSource)
+      }
+    },
+    () => {
+      settings.value.setDateFromFilename = oldValue
+      settings.value.timestampSource = prevSource
+    },
   )
 })
 
@@ -706,6 +830,68 @@ const currentLanguageLabel = computed(() => {
   return match ? match.nativeName : 'English'
 })
 
+const activeThemeBadgeLabel = computed(() => {
+  if (isMatugenActive.value) return t('settings.matugenThemeTitle')
+  const preset = THEME_PRESETS.find(
+    (p) => p.seed.toLowerCase() === currentThemeSeed.value.toLowerCase(),
+  )
+  const presetName = preset ? getPresetName(preset.id, preset.name) : ''
+  const variant = localizedPaletteVariants.value.find((v) => v.id === currentPaletteVariant.value)
+  return [presetName, variant?.label].filter(Boolean).join(' · ')
+})
+
+const colorModeOptions = computed<Array<{ id: ColorSchemePreference; label: string; icon: string }>>(() => [
+  { id: 'system', label: t('settings.colorModeSystem'), icon: 'brightness_auto' },
+  { id: 'light', label: t('settings.colorModeLight'), icon: 'light_mode' },
+  { id: 'dark', label: t('settings.colorModeDark'), icon: 'dark_mode' },
+])
+
+const localizedPaletteVariants = computed(() =>
+  PALETTE_VARIANTS.map((v) => ({
+    ...v,
+    label:
+      v.id === 'tonal-spot'
+        ? t('settings.variantTonalSpot')
+        : v.id === 'vibrant'
+          ? t('settings.variantVibrant')
+          : t('settings.variantExpressive'),
+    description:
+      v.id === 'tonal-spot'
+        ? t('settings.variantTonalSpotDesc')
+        : v.id === 'vibrant'
+          ? t('settings.variantVibrantDesc')
+          : t('settings.variantExpressiveDesc'),
+  })),
+)
+
+function getPresetName(id: string, fallback: string): string {
+  switch (id) {
+    case 'azure':
+      return t('settings.presetAzure')
+    case 'purple':
+      return t('settings.presetPurple')
+    case 'green':
+      return t('settings.presetGreen')
+    case 'amber':
+      return t('settings.presetAmber')
+    case 'coral':
+      return t('settings.presetCoral')
+    case 'berry':
+      return t('settings.presetBerry')
+    case 'teal':
+      return t('settings.presetTeal')
+    case 'slate':
+      return t('settings.presetSlate')
+    default:
+      return fallback
+  }
+}
+
+const quietHourOptions = Array.from({ length: 24 }, (_, h) => ({
+  value: h,
+  label: `${String(h).padStart(2, '0')}:00`,
+}))
+
 function selectLanguage(lang: string) {
   try {
     setLocale(lang)
@@ -713,16 +899,6 @@ function selectLanguage(lang: string) {
     console.error('Failed to change language:', err)
   }
   showLanguageDialog.value = false
-}
-
-const autoCheckUpdatesEnabled = computed(() => preferencesState.autoCheckUpdates)
-
-async function handleAutoCheckUpdates(enabled: boolean) {
-  try {
-    await setAutoCheckUpdates(enabled)
-  } catch {
-    toast.error(t('settings.saveFailed'))
-  }
 }
 
 watch(() => settings.value.scheduleEnabled, (newValue, oldValue) => {
@@ -770,11 +946,20 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
   <div class="flex flex-col gap-6 p-2 w-full select-none">
     <!-- Header with friendly, complete sentence -->
     <div class="flex items-center gap-4">
-      <div class="m3-shape-scallop flex size-12 shrink-0 items-center justify-center bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
-        <M3Icon name="tune" :size="24" :filled="true" />
-      </div>
+      <M3Shape
+        name="12-sided-cookie"
+        hover-name="sunny"
+        :size="48"
+        tone="primary"
+      >
+        <M3Icon
+          name="tune"
+          :size="24"
+          :filled="true"
+        />
+      </M3Shape>
       <div class="flex flex-col gap-0.5">
-        <h1 class="m3-headline-large text-[var(--md-sys-color-on-surface)]">
+        <h1 class="m3-headline-large-emphasized text-[var(--md-sys-color-on-surface)]">
           {{ t('settings.title') }}
         </h1>
         <p class="m3-body-medium">
@@ -784,11 +969,11 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
     </div>
 
     <!-- Main Container: Sticky Section List (Left) + Flat One-Column Container (Right, max-w-[840px]) -->
-    <div class="flex items-start gap-8 w-full">
-      <!-- Sticky section list (Mockup A) -->
+    <div class="m3-settings-shell flex items-start gap-8 w-full">
+      <!-- Sticky section list (two-pane list-detail when shell container >= 840px) -->
       <nav
         :aria-label="t('settings.sectionNavAria')"
-        class="hidden min-[1100px]:flex flex-col w-52 shrink-0 sticky top-2 gap-1 self-start"
+        class="m3-settings-nav flex-col w-52 shrink-0 sticky top-2 gap-1 self-start"
       >
         <span class="m3-label-small text-[var(--md-sys-color-on-surface-variant)] px-3 mb-1">
           {{ t('settings.sections') }}
@@ -809,20 +994,67 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
       </nav>
 
       <!-- Right Column: max-w-[840px], M3E grouped segmented list sections -->
-      <div class="flex flex-col gap-8 w-full max-w-[840px] mx-auto min-w-0">
+      <div class="m3-settings-column flex flex-col gap-8 w-full max-w-[840px] mx-auto min-w-0">
         <!-- 1. Section: Appearance -->
-        <div id="section-appearance" class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6">
-          <div class="flex items-center gap-2 px-1 text-[var(--md-sys-color-primary)]">
-            <M3Icon name="palette" :size="20" />
-            <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)]">
-              {{ t('settings.appearance') }}
-            </h2>
+        <div
+          id="section-appearance"
+          class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div class="flex items-center gap-2 text-[var(--md-sys-color-primary)]">
+              <M3Icon
+                name="palette"
+                :size="20"
+              />
+              <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)]">
+                {{ t('settings.appearance') }}
+              </h2>
+            </div>
+            <span
+              v-if="activeThemeBadgeLabel"
+              class="inline-flex items-center gap-1.5 rounded-full bg-[var(--md-sys-color-tertiary-container)] px-3 py-1 m3-label-medium text-[var(--md-sys-color-on-tertiary-container)]"
+            >
+              <M3Icon
+                :name="isMatugenActive ? 'auto_awesome' : 'contrast'"
+                :size="14"
+              />
+              <span>{{ activeThemeBadgeLabel }}</span>
+            </span>
           </div>
 
           <div class="flex flex-col gap-1">
+            <!-- Row: Color Mode (System / Light / Dark) -->
+            <div class="m3-setting-row m3-setting-row--wide p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="m3-setting-text flex flex-col min-w-0 flex-1 pr-2">
+                <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
+                  {{ t('settings.colorMode') }}
+                </span>
+                <span class="m3-body-medium mt-0.5">
+                  {{ t('settings.colorModeSubtitle') }}
+                </span>
+              </div>
+              <M3ButtonGroup
+                :connected="true"
+                class="m3-setting-btn-group shrink-0 self-start max-w-full flex-wrap"
+              >
+                <M3Button
+                  v-for="mode in colorModeOptions"
+                  :key="mode.id"
+                  size="xs"
+                  :toggle="true"
+                  :selected="currentColorScheme === mode.id"
+                  :variant="currentColorScheme === mode.id ? 'tonal' : 'text'"
+                  :icon="mode.icon"
+                  @click="setColorScheme(mode.id)"
+                >
+                  <span>{{ mode.label }}</span>
+                </M3Button>
+              </M3ButtonGroup>
+            </div>
+
             <!-- Row: Palette Style (Connected Button Group) -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-row m3-setting-row--wide p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="m3-setting-text flex flex-col min-w-0 flex-1 pr-2">
                 <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                   {{ t('settings.paletteStyle') }}
                 </span>
@@ -830,15 +1062,19 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                   {{ t('settings.paletteStyleSubtitle') }}
                 </span>
               </div>
-              <M3ButtonGroup :connected="true" class="shrink-0 self-start sm:self-auto">
+              <M3ButtonGroup
+                :connected="true"
+                class="m3-setting-btn-group shrink-0 self-start max-w-full flex-wrap"
+              >
                 <M3Button
-                  v-for="variant in PALETTE_VARIANTS"
+                  v-for="variant in localizedPaletteVariants"
                   :key="variant.id"
                   size="xs"
                   :toggle="true"
                   :selected="currentPaletteVariant === variant.id"
                   :variant="currentPaletteVariant === variant.id ? 'tonal' : 'text'"
                   :icon="variant.icon"
+                  :title="variant.description"
                   @click="setPaletteVariant(variant.id)"
                 >
                   <span>{{ variant.label }}</span>
@@ -847,8 +1083,8 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Row: Compact single row of 8 color swatches -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-row m3-setting-row--wide p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="m3-setting-text flex flex-col min-w-0 flex-1 pr-2">
                 <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                   {{ t('settings.themeColor') }}
                 </span>
@@ -856,8 +1092,12 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                   {{ t('settings.themeColorSubtitle') }}
                 </span>
               </div>
-              <div class="flex items-center gap-2 shrink-0 flex-wrap">
-                <!-- Matugen Dynamic Swatch (Linux exclusive) -->
+              <div
+                role="radiogroup"
+                :aria-label="t('settings.themeColor')"
+                class="flex items-center gap-2 shrink-0 flex-wrap max-w-full"
+              >
+                <!-- Matugen Dynamic Swatch (Linux exclusive, >= 48x48 hit target via ::after) -->
                 <button
                   v-if="isMatugenSupported"
                   type="button"
@@ -865,14 +1105,14 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                   :aria-checked="isMatugenActive"
                   :aria-label="t('settings.matugenThemeAria')"
                   :title="t('settings.matugenThemeTitle')"
-                  class="no-state-layer relative flex size-9 items-center justify-center rounded-full p-0.5 focus:outline-none cursor-pointer transition-transform duration-[var(--md-sys-motion-duration-spatial-fast)] ease-[var(--md-sys-motion-easing-fast-spatial)] hover:scale-105"
+                  class="no-state-layer relative flex size-9 !overflow-visible items-center justify-center rounded-full p-0.5 focus:outline-none cursor-pointer transition-transform duration-[var(--md-sys-motion-duration-spatial-fast)] ease-[var(--md-sys-motion-easing-fast-spatial)] hover:scale-105 after:content-[''] after:absolute after:top-1/2 after:left-1/2 after:-translate-x-1/2 after:-translate-y-1/2 after:size-12 after:bg-transparent"
                   @click="setMatugenEnabled(true)"
                 >
                   <div
                     class="relative flex size-8 items-center justify-center rounded-full overflow-hidden transition-[box-shadow,opacity,border-color] duration-[var(--md-sys-motion-duration-effects)] ease-[var(--md-sys-motion-easing-effects)]"
                     :class="isMatugenActive
-                      ? 'ring-2 ring-offset-2 ring-offset-[var(--md-sys-color-surface-container)] ring-[var(--md-sys-color-primary)] shadow-sm'
-                      : 'border border-[var(--md-sys-color-outline-variant)]/40 opacity-85 hover:opacity-100'"
+                      ? 'outline-2 outline-offset-2 outline-[var(--md-sys-color-primary)] shadow-[var(--md-sys-elevation-level1)]'
+                      : 'border border-[var(--md-sys-color-outline-variant)] opacity-100'"
                   >
                     <div class="absolute inset-0 grid grid-cols-2 grid-rows-2 -rotate-45 scale-125 pointer-events-none">
                       <div :style="{ backgroundColor: matugenColors?.primary || 'var(--md-sys-color-primary)' }" />
@@ -882,9 +1122,12 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                     </div>
                     <div
                       v-if="isMatugenActive"
-                      class="relative z-10 flex size-4 items-center justify-center rounded-full bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-primary)] shadow-xs"
+                      class="relative z-10 flex size-4 items-center justify-center rounded-full bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-primary)] shadow-[var(--md-sys-elevation-level1)]"
                     >
-                      <M3Icon name="auto_awesome" :size="12" />
+                      <M3Icon
+                        name="auto_awesome"
+                        :size="12"
+                      />
                     </div>
                   </div>
                 </button>
@@ -895,28 +1138,31 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                   type="button"
                   role="radio"
                   :aria-checked="!isMatugenActive && currentThemeSeed.toLowerCase() === preset.seed.toLowerCase()"
-                  :aria-label="t('settings.presetThemeColor', { name: preset.name })"
-                  :title="preset.name"
-                  class="no-state-layer relative flex size-9 items-center justify-center rounded-full p-0.5 focus:outline-none cursor-pointer transition-transform duration-[var(--md-sys-motion-duration-spatial-fast)] ease-[var(--md-sys-motion-easing-fast-spatial)] hover:scale-105"
+                  :aria-label="t('settings.presetThemeColor', { name: getPresetName(preset.id, preset.name) })"
+                  :title="getPresetName(preset.id, preset.name)"
+                  class="no-state-layer relative flex size-9 !overflow-visible items-center justify-center rounded-full p-0.5 focus:outline-none cursor-pointer transition-transform duration-[var(--md-sys-motion-duration-spatial-fast)] ease-[var(--md-sys-motion-easing-fast-spatial)] hover:scale-105 after:content-[''] after:absolute after:top-1/2 after:left-1/2 after:-translate-x-1/2 after:-translate-y-1/2 after:size-12 after:bg-transparent"
                   @click="setThemeSeed(preset.seed)"
                 >
                   <div
                     class="relative flex size-8 items-center justify-center rounded-full overflow-hidden transition-[box-shadow,opacity,border-color] duration-[var(--md-sys-motion-duration-effects)] ease-[var(--md-sys-motion-easing-effects)]"
                     :class="!isMatugenActive && currentThemeSeed.toLowerCase() === preset.seed.toLowerCase()
-                      ? 'ring-2 ring-offset-2 ring-offset-[var(--md-sys-color-surface-container)] ring-[var(--md-sys-color-primary)] shadow-sm'
-                      : 'border border-[var(--md-sys-color-outline-variant)]/40 opacity-85 hover:opacity-100'"
+                      ? 'outline-2 outline-offset-2 outline-[var(--md-sys-color-primary)] shadow-[var(--md-sys-elevation-level1)]'
+                      : 'border border-[var(--md-sys-color-outline-variant)] opacity-100'"
                   >
                     <div class="absolute inset-0 grid grid-cols-2 grid-rows-2 -rotate-45 scale-125 pointer-events-none">
-                      <div :style="{ backgroundColor: getPresetPreviewColors(preset, currentPaletteVariant).primary }" />
-                      <div :style="{ backgroundColor: getPresetPreviewColors(preset, currentPaletteVariant).container }" />
-                      <div :style="{ backgroundColor: getPresetPreviewColors(preset, currentPaletteVariant).tertiary }" />
-                      <div :style="{ backgroundColor: getPresetPreviewColors(preset, currentPaletteVariant).primary }" />
+                      <div :style="{ backgroundColor: getPresetPreviewColors(preset, currentPaletteVariant, resolvedIsDark).primary }" />
+                      <div :style="{ backgroundColor: getPresetPreviewColors(preset, currentPaletteVariant, resolvedIsDark).container }" />
+                      <div :style="{ backgroundColor: getPresetPreviewColors(preset, currentPaletteVariant, resolvedIsDark).tertiary }" />
+                      <div :style="{ backgroundColor: getPresetPreviewColors(preset, currentPaletteVariant, resolvedIsDark).primary }" />
                     </div>
                     <div
                       v-if="!isMatugenActive && currentThemeSeed.toLowerCase() === preset.seed.toLowerCase()"
-                      class="relative z-10 flex size-4 items-center justify-center rounded-full bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-primary)] shadow-xs"
+                      class="relative z-10 flex size-4 items-center justify-center rounded-full bg-[var(--md-sys-color-surface)] text-[var(--md-sys-color-primary)] shadow-[var(--md-sys-elevation-level1)]"
                     >
-                      <M3Icon name="check" :size="12" />
+                      <M3Icon
+                        name="check"
+                        :size="12"
+                      />
                     </div>
                   </div>
                 </button>
@@ -925,7 +1171,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
 
             <!-- Row: Language Selector (M3 Selection Dialog Trigger) -->
             <div
-              class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] hover:bg-[var(--md-sys-color-surface-container-high)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] cursor-pointer group"
+              class="m3-setting-row p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] hover:bg-[var(--md-sys-color-surface-container-high)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] cursor-pointer group"
               role="button"
               tabindex="0"
               :aria-label="t('settings.selectLanguage')"
@@ -933,7 +1179,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               @keydown.enter="showLanguageDialog = true"
               @keydown.space.prevent="showLanguageDialog = true"
             >
-              <div class="flex flex-col pr-2">
+              <div class="m3-setting-text flex flex-col min-w-0 flex-1 pr-2">
                 <span class="m3-title-medium text-[var(--md-sys-color-on-surface)] group-hover:text-[var(--md-sys-color-primary)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]">
                   {{ t('settings.language') }}
                 </span>
@@ -941,13 +1187,21 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                   {{ t('settings.languageSubtitle') }}
                 </span>
               </div>
-              <div class="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+              <div class="flex items-center gap-2 shrink-0 self-start m3-setting-control-align">
                 <div class="inline-flex items-center gap-2.5 rounded-full bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-1.5 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] group-hover:bg-[var(--md-sys-color-surface-container-highest)]">
-                  <M3Icon name="language" :size="18" class="text-[var(--md-sys-color-primary)]" />
-                  <span class="m3-label-large text-[var(--md-sys-color-on-surface)] font-medium">
+                  <M3Icon
+                    name="language"
+                    :size="18"
+                    class="text-[var(--md-sys-color-primary)]"
+                  />
+                  <span class="m3-label-large text-[var(--md-sys-color-on-surface)]">
                     {{ currentLanguageLabel }}
                   </span>
-                  <M3Icon name="chevron_right" :size="18" class="text-[var(--md-sys-color-on-surface-variant)] opacity-70 group-hover:opacity-100 group-hover:translate-x-0.5 transition-[transform,opacity] duration-[var(--md-sys-motion-duration-spatial-fast)] ease-[var(--md-sys-motion-easing-fast-spatial)]" />
+                  <M3Icon
+                    name="chevron_right"
+                    :size="18"
+                    class="m3-lang-chevron text-[var(--md-sys-color-on-surface-variant)] group-hover:translate-x-0.5"
+                  />
                 </div>
               </div>
             </div>
@@ -955,18 +1209,24 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
         </div>
 
         <!-- 2. Section: Backup -->
-        <div id="section-uploads" class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6">
+        <div
+          id="section-uploads"
+          class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6"
+        >
           <div class="flex items-center gap-2 px-1 text-[var(--md-sys-color-primary)]">
-            <M3Icon name="cloud_upload" :size="20" />
-            <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)]">
+            <M3Icon
+              name="cloud_upload"
+              :size="20"
+            />
+            <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)]">
               {{ t('settings.backup') }}
             </h2>
           </div>
 
           <div class="flex flex-col gap-1">
             <!-- Use Quota -->
-            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="flex flex-col min-w-0 flex-1 pr-2">
                 <label
                   for="use-quota-switch"
                   class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -980,13 +1240,14 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <M3Switch
                 id="use-quota-switch"
                 v-model="settings.useQuota"
+                class="shrink-0"
                 :aria-label="t('settings.useQuota')"
               />
             </div>
 
             <!-- Storage Saver Quality -->
-            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="flex flex-col min-w-0 flex-1 pr-2">
                 <label
                   for="saver-mode-switch"
                   class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1000,14 +1261,15 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <M3Switch
                 id="saver-mode-switch"
                 v-model="settings.saver"
+                class="shrink-0"
                 :aria-label="t('settings.saver')"
               />
             </div>
 
             <!-- Local Deduplication Cache -->
-            <div class="flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+            <div class="m3-setting-card flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex items-center justify-between gap-4">
-                <div class="flex flex-col pr-2">
+                <div class="flex flex-col min-w-0 flex-1 pr-2">
                   <label
                     for="local-hash-cache-switch"
                     class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1021,33 +1283,45 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                 <M3Switch
                   id="local-hash-cache-switch"
                   v-model="settings.useLocalHashCache"
+                  class="shrink-0"
                   :aria-label="t('settings.localHashCache')"
                 />
               </div>
 
-              <!-- Cache count & Clear button -->
+              <!-- Cache count & Inspect/Clear buttons (outer 20px, p-5 20px -> 8px small) -->
               <div
-                v-if="settings.useLocalHashCache"
-                class="flex items-center justify-between rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-2 mt-1"
+                v-if="settings.useLocalHashCache || hashCacheCount > 0"
+                class="flex flex-wrap items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-2.5 mt-1"
               >
-                <span class="m3-label-large text-[var(--md-sys-color-on-surface)]">
+                <span class="inline-flex items-center rounded-full bg-[var(--md-sys-color-tertiary-container)] px-3 py-1 m3-label-medium text-[var(--md-sys-color-on-tertiary-container)]">
                   {{ t('settings.filesCached', { count: hashCacheCount.toLocaleString() }) }}
                 </span>
-                <M3Button
-                  variant="outlined"
-                  destructive
-                  size="xs"
-                  :disabled="isClearingCache || hashCacheCount === 0"
-                  @click="clearHashCache"
-                >
-                  <span>{{ isClearingCache ? t('settings.clearing') : t('settings.clearCache') }}</span>
-                </M3Button>
+                <M3ButtonGroup class="flex-wrap">
+                  <M3Button
+                    variant="tonal"
+                    size="s"
+                    icon="inventory_2"
+                    data-testid="settings-inspect-cache-btn"
+                    @click="showCacheInspector = true"
+                  >
+                    <span>{{ t('settings.inspectCache') }}</span>
+                  </M3Button>
+                  <M3Button
+                    variant="outlined"
+                    destructive
+                    size="xs"
+                    :disabled="isClearingCache || hashCacheCount === 0"
+                    @click="clearHashCache"
+                  >
+                    <span>{{ isClearingCache ? t('settings.clearing') : t('settings.clearCache') }}</span>
+                  </M3Button>
+                </M3ButtonGroup>
               </div>
             </div>
 
             <!-- Review before upload (formerly Dry Run Mode) -->
-            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="flex flex-col min-w-0 flex-1 pr-2">
                 <label
                   for="dry-run-switch"
                   class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1061,13 +1335,14 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <M3Switch
                 id="dry-run-switch"
                 v-model="settings.dryRun"
+                class="shrink-0"
                 :aria-label="t('settings.reviewBeforeUpload')"
               />
             </div>
 
             <!-- Force Upload -->
-            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="flex flex-col min-w-0 flex-1 pr-2">
                 <label
                   for="force-upload-switch"
                   class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1081,13 +1356,14 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <M3Switch
                 id="force-upload-switch"
                 v-model="settings.forceUpload"
+                class="shrink-0"
                 :aria-label="t('settings.forceBackup')"
               />
             </div>
 
             <!-- Try Unsupported Formats -->
-            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="flex flex-col min-w-0 flex-1 pr-2">
                 <label
                   for="filter-unsupported-switch"
                   class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1101,14 +1377,15 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <M3Switch
                 id="filter-unsupported-switch"
                 v-model="settings.disableUnsupportedFilesFilter"
+                class="shrink-0"
                 :aria-label="t('settings.tryUnsupported')"
               />
             </div>
 
             <!-- Pair Apple Live Photos -->
-            <div class="flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+            <div class="m3-setting-card flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex items-center justify-between gap-4">
-                <div class="flex flex-col pr-2">
+                <div class="flex flex-col min-w-0 flex-1 pr-2">
                   <label
                     for="pair-live-photos-switch"
                     class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1122,30 +1399,33 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                 <M3Switch
                   id="pair-live-photos-switch"
                   v-model="settings.pairLivePhotos"
+                  class="shrink-0"
                   :aria-label="t('settings.pairLivePhotos')"
                 />
               </div>
 
-              <!-- Sub-options when enabled -->
+              <!-- Sub-options when enabled (outer 20px, p-5 20px -> 8px small) -->
               <div
                 v-if="settings.pairLivePhotos"
-                class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] p-3 mt-1"
+                class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-high)] p-3 mt-1"
               >
                 <div class="flex items-center justify-between gap-3">
-                  <span class="m3-body-large text-[var(--md-sys-color-on-surface)]">
+                  <span class="m3-body-large text-[var(--md-sys-color-on-surface)] min-w-0 flex-1">
                     {{ t('settings.skipIncomplete') }}
                   </span>
                   <M3Switch
                     v-model="settings.skipIncompleteLivePhotos"
+                    class="shrink-0"
                     :aria-label="t('settings.skipIncomplete')"
                   />
                 </div>
                 <div class="flex items-center justify-between gap-3">
-                  <span class="m3-body-large text-[var(--md-sys-color-on-surface)]">
+                  <span class="m3-body-large text-[var(--md-sys-color-on-surface)] min-w-0 flex-1">
                     {{ t('settings.updateExistingPhotos') }}
                   </span>
                   <M3Switch
                     v-model="settings.updateExistingPhotosToLive"
+                    class="shrink-0"
                     :aria-label="t('settings.updateExistingPhotos')"
                   />
                 </div>
@@ -1153,8 +1433,8 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Date from Filename -->
-            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="flex flex-col min-w-0 flex-1 pr-2">
                 <label
                   for="set-date-switch"
                   class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1168,24 +1448,55 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <M3Switch
                 id="set-date-switch"
                 v-model="settings.setDateFromFilename"
+                class="shrink-0"
                 :aria-label="t('settings.dateFromFilename')"
               />
             </div>
 
+            <!-- Capture Date Source -->
+            <div class="m3-setting-row p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="m3-setting-text flex flex-col min-w-0 flex-1 pr-2">
+                <label
+                  for="timestamp-source-select"
+                  class="m3-title-medium text-[var(--md-sys-color-on-surface)]"
+                >
+                  {{ t('settings.timestampSource') }}
+                </label>
+                <span class="m3-body-medium mt-0.5">
+                  {{ t('settings.timestampSourceSubtitle') }}
+                </span>
+              </div>
+              <div class="shrink-0 self-start m3-setting-control-align">
+                <M3Select
+                  id="timestamp-source-select"
+                  :model-value="settings.timestampSource"
+                  :options="timestampSourceOptions"
+                  surface-tone="highest"
+                  :aria-label="t('settings.timestampSource')"
+                  @update:model-value="onChangeTimestampSource"
+                />
+              </div>
+            </div>
+
             <!-- Exclude Pattern -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
-                <label for="exclude-pattern-input" class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
+            <div class="m3-setting-row p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="m3-setting-text flex flex-col min-w-0 flex-1 pr-2">
+                <label
+                  for="exclude-pattern-input"
+                  class="m3-title-medium text-[var(--md-sys-color-on-surface)]"
+                >
                   {{ t('settings.excludePattern') }}
                 </label>
                 <span class="m3-body-medium mt-0.5">
                   {{ t('settings.excludePatternSubtitle') }}
                 </span>
               </div>
-              <div class="w-64 shrink-0 self-start sm:self-auto">
+              <div class="m3-setting-control-input">
                 <M3TextField
                   id="exclude-pattern-input"
                   v-model="settings.excludePattern"
+                  :label="t('settings.excludePattern')"
+                  label-bg="var(--md-sys-color-surface-container)"
                   placeholder="\.tmp$|@eaDir"
                   variant="outlined"
                   leading-icon="filter_alt_off"
@@ -1198,18 +1509,24 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
         </div>
 
         <!-- 3. Section: Performance -->
-        <div id="section-performance" class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6">
+        <div
+          id="section-performance"
+          class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6"
+        >
           <div class="flex items-center gap-2 px-1 text-[var(--md-sys-color-primary)]">
-            <M3Icon name="speed" :size="20" />
-            <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)]">
+            <M3Icon
+              name="speed"
+              :size="20"
+            />
+            <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)]">
               {{ t('settings.performance') }}
             </h2>
           </div>
 
           <div class="flex flex-col gap-1">
             <!-- Upload Threads (Compact slider, value label on right, no dot rows) -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-row p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="m3-setting-text flex flex-col min-w-0 flex-1 pr-2">
                 <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                   {{ t('settings.backupThreads') }}
                 </span>
@@ -1217,15 +1534,15 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                   {{ t('settings.backupThreadsSubtitle') }}
                 </span>
               </div>
-              <div class="flex items-center gap-3 w-64 shrink-0 self-start sm:self-auto">
+              <div class="m3-setting-control-slider flex items-center gap-3">
                 <M3Slider
                   v-model="settings.uploadThreads"
                   :min="1"
                   :max="20"
                   :stops="false"
-                  :labeled="false"
+                  :labeled="true"
                   :aria-label="t('settings.backupThreads')"
-                  class="flex-1"
+                  class="flex-1 min-w-0"
                 />
                 <span class="shrink-0 m3-label-large text-[var(--md-sys-color-primary)] w-24 text-right">
                   {{ settings.uploadThreads }} {{ settings.uploadThreads === 1 ? t('settings.worker') : t('settings.workers') }}
@@ -1233,9 +1550,9 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               </div>
             </div>
 
-            <!-- Bandwidth Limit (Compact slider, value label on right, no dot rows) -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <!-- Bandwidth Limit (Expressive slider with drag value bubble, value label on right) -->
+            <div class="m3-setting-row p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="m3-setting-text flex flex-col min-w-0 flex-1 pr-2">
                 <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
                   {{ t('settings.speedLimit') }}
                 </span>
@@ -1243,16 +1560,17 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                   {{ t('settings.speedLimitSubtitle') }}
                 </span>
               </div>
-              <div class="flex items-center gap-3 w-64 shrink-0 self-start sm:self-auto">
+              <div class="m3-setting-control-slider flex items-center gap-3">
                 <M3Slider
                   v-model="speedStepIndex"
                   :min="0"
                   :max="SPEED_STEPS.length - 1"
                   :step="1"
                   :stops="false"
-                  :labeled="false"
+                  :labeled="true"
+                  :value-formatter="formatSpeedStep"
                   :aria-label="t('settings.speedLimit')"
-                  class="flex-1"
+                  class="flex-1 min-w-0"
                 />
                 <span class="shrink-0 m3-label-large text-[var(--md-sys-color-primary)] w-24 text-right">
                   {{ speedLimitDisplay }}
@@ -1261,19 +1579,24 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Proxy URL -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
-                <label for="proxy-input" class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
+            <div class="m3-setting-row p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="m3-setting-text flex flex-col min-w-0 flex-1 pr-2">
+                <label
+                  for="proxy-input"
+                  class="m3-title-medium text-[var(--md-sys-color-on-surface)]"
+                >
                   {{ t('settings.proxyUrl') }}
                 </label>
                 <span class="m3-body-medium mt-0.5">
                   {{ t('settings.proxyUrlSubtitle') }}
                 </span>
               </div>
-              <div class="w-64 shrink-0 self-start sm:self-auto">
+              <div class="m3-setting-control-input">
                 <M3TextField
                   id="proxy-input"
                   v-model="settings.proxy"
+                  :label="t('settings.proxyUrl')"
+                  label-bg="var(--md-sys-color-surface-container)"
                   placeholder="http://127.0.0.1:7890"
                   variant="outlined"
                   leading-icon="vpn_lock"
@@ -1286,22 +1609,28 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
         </div>
 
         <!-- 4. Section: Background -->
-        <div id="section-background" class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6">
+        <div
+          id="section-background"
+          class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6"
+        >
           <div class="flex items-center gap-2 px-1 text-[var(--md-sys-color-primary)]">
-            <M3Icon name="notifications" :size="20" />
-            <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)]">
+            <M3Icon
+              name="notifications"
+              :size="20"
+            />
+            <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)]">
               {{ t('settings.background') }}
             </h2>
           </div>
 
           <div class="flex flex-col gap-1">
             <!-- Minimize to Tray -->
-            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="flex flex-col min-w-0 flex-1 pr-2">
                 <label
                   for="tray-minimize-switch"
                   class="m3-title-medium text-[var(--md-sys-color-on-surface)]"
-                  :class="{ 'opacity-50 cursor-not-allowed': !isTrayAvailable, 'cursor-pointer': isTrayAvailable }"
+                  :class="{ 'opacity-38 cursor-not-allowed': !isTrayAvailable, 'cursor-pointer': isTrayAvailable }"
                 >
                   {{ t('settings.minimizeToTray') }}
                 </label>
@@ -1312,15 +1641,16 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <M3Switch
                 id="tray-minimize-switch"
                 v-model="settings.minimizeToTray"
+                class="shrink-0"
                 :disabled="!isTrayAvailable"
                 :aria-label="t('settings.minimizeToTray')"
               />
             </div>
 
             <!-- Launch on Startup -->
-            <div class="flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+            <div class="m3-setting-card flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex items-center justify-between gap-4">
-                <div class="flex flex-col pr-2">
+                <div class="flex flex-col min-w-0 flex-1 pr-2">
                   <label
                     for="startup-switch"
                     class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1334,6 +1664,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                 <M3Switch
                   id="startup-switch"
                   v-model="settings.launchOnStartup"
+                  class="shrink-0"
                   :aria-label="t('settings.launchOnStartup')"
                 />
               </div>
@@ -1341,12 +1672,15 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <!-- Startup behavior (Open window vs Minimized) when enabled -->
               <div
                 v-if="settings.launchOnStartup"
-                class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] p-3 mt-1"
+                class="m3-setting-subrow rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-high)] p-3 mt-1"
               >
-                <span class="m3-label-large text-[var(--md-sys-color-on-surface-variant)]">
+                <span class="m3-label-large text-[var(--md-sys-color-on-surface-variant)] min-w-0 flex-1">
                   {{ t('settings.launchOnStartupModeLabel') }}
                 </span>
-                <M3ButtonGroup :connected="true" class="shrink-0 self-start sm:self-auto">
+                <M3ButtonGroup
+                  :connected="true"
+                  class="m3-setting-btn-group shrink-0 self-start max-w-full flex-wrap"
+                >
                   <M3Button
                     size="xs"
                     :toggle="true"
@@ -1372,8 +1706,8 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Desktop Notifications -->
-            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="flex flex-col min-w-0 flex-1 pr-2">
                 <label
                   for="desktop-notifications-switch"
                   class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1387,35 +1721,15 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <M3Switch
                 id="desktop-notifications-switch"
                 v-model="settings.notifyOnComplete"
+                class="shrink-0"
                 :aria-label="t('settings.desktopNotifications')"
               />
             </div>
 
-            <!-- Automatic Update Checks -->
-            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
-                <label
-                  for="settings-auto-updates-switch"
-                  class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
-                >
-                  {{ t('settings.autoCheckUpdates') }}
-                </label>
-                <span class="m3-body-medium mt-0.5">
-                  {{ t('settings.autoCheckUpdatesSubtitle') }}
-                </span>
-              </div>
-              <M3Switch
-                id="settings-auto-updates-switch"
-                :model-value="autoCheckUpdatesEnabled"
-                :aria-label="t('settings.autoCheckUpdates')"
-                @update:model-value="handleAutoCheckUpdates"
-              />
-            </div>
-
             <!-- Upload schedule / Quiet hours -->
-            <div class="flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+            <div class="m3-setting-card flex flex-col gap-2.5 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
               <div class="flex items-center justify-between gap-4">
-                <div class="flex flex-col pr-2">
+                <div class="flex flex-col min-w-0 flex-1 pr-2">
                   <label
                     for="schedule-switch"
                     class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1429,6 +1743,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                 <M3Switch
                   id="schedule-switch"
                   v-model="settings.scheduleEnabled"
+                  class="shrink-0"
                   :aria-label="t('settings.quietHoursSchedule')"
                 />
               </div>
@@ -1436,55 +1751,33 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <!-- Time window range when enabled -->
               <div
                 v-if="settings.scheduleEnabled"
-                class="flex flex-col sm:flex-row items-center gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] p-3 mt-1"
+                class="m3-setting-subrow flex-wrap rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-high)] p-3 mt-1"
               >
-                <div class="flex items-center gap-2">
-                  <span class="m3-body-medium text-[var(--md-sys-color-on-surface)]">{{ t('settings.from') }}</span>
-                  <div class="relative inline-flex items-center shrink-0">
-                    <select
-                      v-model.number="settings.scheduleStartHour"
-                      class="appearance-none rounded-full bg-[var(--md-sys-color-surface-container-highest)] pl-3.5 pr-8 py-1.5 m3-label-large text-[var(--md-sys-color-on-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--md-sys-color-primary)] cursor-pointer transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
-                    >
-                      <option
-                        v-for="h in 24"
-                        :key="h - 1"
-                        :value="h - 1"
-                        class="bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface)]"
-                      >
-                        {{ String(h - 1).padStart(2, '0') }}:00
-                      </option>
-                    </select>
-                    <M3Icon
-                      name="arrow_drop_down"
-                      :size="18"
-                      class="pointer-events-none absolute right-2 text-[var(--md-sys-color-on-surface-variant)]"
+                <div class="flex flex-wrap items-center gap-3">
+                  <div class="flex items-center gap-2">
+                    <span class="m3-body-medium text-[var(--md-sys-color-on-surface)]">{{ t('settings.from') }}</span>
+                    <M3Select
+                      id="quiet-hours-start"
+                      :model-value="settings.scheduleStartHour"
+                      :options="quietHourOptions"
+                      surface-tone="highest"
+                      :aria-label="t('settings.scheduleStart')"
+                      @update:model-value="(val) => { settings.scheduleStartHour = Number(val) }"
+                    />
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="m3-body-medium text-[var(--md-sys-color-on-surface)]">{{ t('settings.to') }}</span>
+                    <M3Select
+                      id="quiet-hours-end"
+                      :model-value="settings.scheduleEndHour"
+                      :options="quietHourOptions"
+                      surface-tone="highest"
+                      :aria-label="t('settings.scheduleEnd')"
+                      @update:model-value="(val) => { settings.scheduleEndHour = Number(val) }"
                     />
                   </div>
                 </div>
-                <div class="flex items-center gap-2">
-                  <span class="m3-body-medium text-[var(--md-sys-color-on-surface)]">{{ t('settings.to') }}</span>
-                  <div class="relative inline-flex items-center shrink-0">
-                    <select
-                      v-model.number="settings.scheduleEndHour"
-                      class="appearance-none rounded-full bg-[var(--md-sys-color-surface-container-highest)] pl-3.5 pr-8 py-1.5 m3-label-large text-[var(--md-sys-color-on-surface)] focus:outline-none focus:ring-2 focus:ring-[var(--md-sys-color-primary)] cursor-pointer transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
-                    >
-                      <option
-                        v-for="h in 24"
-                        :key="h - 1"
-                        :value="h - 1"
-                        class="bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface)]"
-                      >
-                        {{ String(h - 1).padStart(2, '0') }}:00
-                      </option>
-                    </select>
-                    <M3Icon
-                      name="arrow_drop_down"
-                      :size="18"
-                      class="pointer-events-none absolute right-2 text-[var(--md-sys-color-on-surface-variant)]"
-                    />
-                  </div>
-                </div>
-                <span class="m3-body-small text-[var(--md-sys-color-outline)] sm:ml-auto">
+                <span class="m3-quiet-hours-note m3-body-small text-[var(--md-sys-color-on-surface-variant)]">
                   {{ t('settings.pauseOutside') }}
                 </span>
               </div>
@@ -1493,9 +1786,9 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             <!-- Pause on Battery Power (shown only on laptops / battery-equipped devices) -->
             <div
               v-if="hasBattery"
-              class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]"
+              class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]"
             >
-              <div class="flex flex-col pr-2">
+              <div class="flex flex-col min-w-0 flex-1 pr-2">
                 <label
                   for="battery-pause-switch"
                   class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1509,24 +1802,120 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <M3Switch
                 id="battery-pause-switch"
                 v-model="settings.pauseOnBattery"
+                class="shrink-0"
                 :aria-label="t('settings.pauseOnBattery')"
+              />
+            </div>
+
+            <!-- OS File Manager Context Menu (Windows & Linux only) -->
+            <div
+              v-if="isContextMenuSupported"
+              class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]"
+            >
+              <div class="flex flex-col min-w-0 flex-1 pr-2">
+                <label
+                  for="context-menu-switch"
+                  class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
+                >
+                  {{ t('settings.contextMenu') }}
+                </label>
+                <span class="m3-body-medium mt-0.5">
+                  {{ t('settings.contextMenuSubtitle') }}
+                </span>
+              </div>
+              <M3Switch
+                id="context-menu-switch"
+                :model-value="contextMenuEnabled"
+                class="shrink-0"
+                :aria-label="t('settings.contextMenu')"
+                @update:model-value="onToggleContextMenu"
               />
             </div>
           </div>
         </div>
 
-        <!-- 5. Section: Danger zone -->
-        <div id="section-danger" class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6">
+        <!-- 5. Section: Diagnostics & Setup -->
+        <div
+          id="section-diagnostics"
+          class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6"
+        >
+          <div class="flex items-center gap-2 px-1 text-[var(--md-sys-color-primary)]">
+            <M3Icon
+              name="monitor_heart"
+              :size="20"
+            />
+            <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)]">
+              {{ t('settings.diagnosticsSection') }}
+            </h2>
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <!-- Self-Diagnostics -->
+            <div class="m3-setting-row p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="m3-setting-text flex flex-col min-w-0 flex-1 pr-2">
+                <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
+                  {{ t('settings.selfDiagnostics') }}
+                </span>
+                <span class="m3-body-medium mt-0.5">
+                  {{ t('settings.selfDiagnosticsSubtitle') }}
+                </span>
+              </div>
+              <div class="shrink-0 self-start m3-setting-control-align">
+                <M3Button
+                  variant="tonal"
+                  size="s"
+                  icon="monitor_heart"
+                  data-testid="settings-run-diagnostics-btn"
+                  @click="showDiagnosticsModal = true"
+                >
+                  <span>{{ t('settings.runSelfDiagnostics') }}</span>
+                </M3Button>
+              </div>
+            </div>
+
+            <!-- Replay Setup Wizard -->
+            <div class="m3-setting-row p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="m3-setting-text flex flex-col min-w-0 flex-1 pr-2">
+                <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
+                  {{ t('settings.setupWizard') }}
+                </span>
+                <span class="m3-body-medium mt-0.5">
+                  {{ t('settings.setupWizardSubtitle') }}
+                </span>
+              </div>
+              <div class="shrink-0 self-start m3-setting-control-align">
+                <M3Button
+                  variant="tonal"
+                  size="s"
+                  icon="auto_fix_high"
+                  data-testid="settings-replay-onboarding-btn"
+                  @click="emit('replayOnboarding')"
+                >
+                  <span>{{ t('settings.replayOnboarding') }}</span>
+                </M3Button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 6. Section: Danger zone -->
+        <div
+          id="section-danger"
+          class="m3-settings-section flex flex-col gap-2.5 scroll-mt-6"
+        >
           <div class="flex items-center gap-2 px-1 text-[var(--md-sys-color-error)]">
-            <M3Icon name="local_fire_department" :size="20" />
-            <h2 class="m3-headline-small text-[var(--md-sys-color-error)]">
+            <M3Icon
+              name="local_fire_department"
+              :size="20"
+            />
+            <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-error)]">
               {{ t('settings.dangerZone') }}
             </h2>
           </div>
 
           <div class="flex flex-col gap-1">
-            <div class="flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col pr-2">
+            <div class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="flex flex-col min-w-0 flex-1 pr-2">
                 <label
                   for="delete-host-switch"
                   class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -1539,7 +1928,8 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               </div>
               <M3Switch
                 id="delete-host-switch"
-                :model-value="settings.deleteFromHost"
+                v-model="settings.deleteFromHost"
+                class="shrink-0"
                 variant="danger"
                 :aria-label="t('settings.deleteFromHost')"
                 @update:model-value="onToggleDelete"
@@ -1555,28 +1945,32 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
       <Transition name="m3-dialog-modal">
         <div
           v-if="showDeleteConfirm"
-          class="m3-dialog-wrapper fixed inset-0 z-50 grid place-items-center p-4 select-none overflow-y-auto"
+          class="m3-dialog-wrapper fixed inset-0 z-50 grid place-items-center p-4 max-[599px]:p-0 select-none overflow-y-auto"
           style="--wails-draggable: none"
           @click.self="cancelDeleteFromHost"
         >
           <div
             ref="deleteDialogCardRef"
             tabindex="-1"
-            class="m3-dialog-card relative flex w-full max-w-[440px] flex-col gap-5 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
+            class="m3-dialog-card m3-dialog-capped m3-dialog-fullscreen-compact max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:max-w-none max-sm:rounded-none relative flex w-full max-w-[440px] flex-col rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] overflow-hidden outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="delete-confirm-title"
             aria-describedby="delete-confirm-desc"
           >
             <!-- M3E Centered Hero Icon + Headline -->
-            <div class="flex flex-col items-center text-center gap-3">
-              <div class="flex size-14 items-center justify-center rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]">
+            <div class="flex flex-col items-center text-center gap-3 px-6 pt-6 pb-4 shrink-0">
+              <M3Shape
+                name="soft-boom"
+                :size="56"
+                tone="error"
+              >
                 <M3Icon
                   name="delete_forever"
                   :size="28"
                   :filled="true"
                 />
-              </div>
+              </M3Shape>
               <div class="flex flex-col gap-1.5">
                 <h3
                   id="delete-confirm-title"
@@ -1594,20 +1988,22 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Tonal Error Warning Callout -->
-            <div class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-error-container)] px-4 py-3.5 text-[var(--md-sys-color-on-error-container)]">
-              <M3Icon
-                name="warning"
-                :filled="true"
-                :size="20"
-                class="shrink-0 mt-0.5"
-              />
-              <p class="m3-body-medium leading-snug !text-[var(--md-sys-color-on-error-container)]">
-                {{ t('settings.deleteConfirmP2') }}
-              </p>
+            <div class="m3-dialog-body flex-1 min-h-0 px-6 py-2 overflow-y-auto">
+              <div class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-error-container)] px-4 py-3.5 text-[var(--md-sys-color-on-error-container)]">
+                <M3Icon
+                  name="warning"
+                  :filled="true"
+                  :size="20"
+                  class="shrink-0 mt-0.5"
+                />
+                <p class="m3-body-medium leading-snug !text-[var(--md-sys-color-on-error-container)]">
+                  {{ t('settings.deleteConfirmP2') }}
+                </p>
+              </div>
             </div>
 
             <!-- M3E Action Row -->
-            <div class="flex items-center justify-end gap-2 pt-1">
+            <div class="px-6 pt-4 pb-6 flex items-center justify-end gap-2 shrink-0">
               <M3Button
                 variant="text"
                 size="s"
@@ -1618,7 +2014,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <M3Button
                 variant="filled"
                 destructive
-                size="m"
+                size="s"
                 icon="delete_forever"
                 @click="confirmDeleteFromHost"
               >
@@ -1635,28 +2031,32 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
       <Transition name="m3-dialog-modal">
         <div
           v-if="showLanguageDialog"
-          class="m3-dialog-wrapper fixed inset-0 z-50 grid place-items-center p-4 select-none overflow-y-auto"
+          class="m3-dialog-wrapper fixed inset-0 z-50 grid place-items-center p-4 max-[599px]:p-0 select-none overflow-y-auto"
           style="--wails-draggable: none"
           @click.self="showLanguageDialog = false"
         >
           <div
             ref="languageDialogCardRef"
             tabindex="-1"
-            class="m3-dialog-card relative flex w-full max-w-[400px] flex-col gap-5 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
+            class="m3-dialog-card m3-dialog-capped m3-dialog-fullscreen-compact max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:max-w-none max-sm:rounded-none relative flex w-full max-w-[400px] flex-col rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] overflow-hidden outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
             role="dialog"
             aria-modal="true"
             aria-labelledby="language-dialog-title"
             aria-describedby="language-dialog-desc"
           >
             <!-- M3E Centered Hero Icon + Headline -->
-            <div class="flex flex-col items-center text-center gap-3">
-              <div class="flex size-14 items-center justify-center rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+            <div class="flex flex-col items-center text-center gap-3 px-6 pt-6 pb-4 shrink-0">
+              <M3Shape
+                name="gem"
+                :size="56"
+                tone="tertiary"
+              >
                 <M3Icon
                   name="language"
                   :filled="true"
                   :size="28"
                 />
-              </div>
+              </M3Shape>
               <div class="flex flex-col gap-1">
                 <h3
                   id="language-dialog-title"
@@ -1677,7 +2077,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             <div
               role="radiogroup"
               :aria-label="t('settings.selectLanguage')"
-              class="flex flex-col gap-1 max-h-72 overflow-y-auto pr-0.5"
+              class="m3-dialog-body flex-1 min-h-0 flex flex-col gap-1 max-h-72 max-sm:max-h-none overflow-y-auto px-6 py-2"
             >
               <button
                 v-for="lang in availableLanguages"
@@ -1685,7 +2085,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                 type="button"
                 role="radio"
                 :aria-checked="currentLanguage === lang.code"
-                class="flex items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] px-4 py-3.5 text-left transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] cursor-pointer outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)] focus-visible:outline-offset-[-3px]"
+                class="flex items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-medium)] last:rounded-b-[var(--md-sys-shape-corner-medium)] px-4 py-3.5 text-left shrink-0 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] cursor-pointer outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)] focus-visible:outline-offset-[-3px]"
                 :class="currentLanguage === lang.code
                   ? 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]'
                   : 'bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-on-surface)] hover:bg-[var(--md-sys-color-surface-container-highest)]'"
@@ -1701,7 +2101,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
                   <span
                     v-if="lang.englishName !== lang.nativeName"
                     class="m3-body-small mt-0.5"
-                    :class="currentLanguage === lang.code ? '!text-[var(--md-sys-color-on-primary-container)]/80' : 'text-[var(--md-sys-color-on-surface-variant)]'"
+                    :class="currentLanguage === lang.code ? '!text-[var(--md-sys-color-on-primary-container)]' : 'text-[var(--md-sys-color-on-surface-variant)]'"
                   >
                     {{ lang.englishName }}
                   </span>
@@ -1724,7 +2124,7 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
             </div>
 
             <!-- Dialog Actions -->
-            <div class="flex items-center justify-end gap-2 pt-1">
+            <div class="px-6 pt-4 pb-6 flex items-center justify-end gap-2 shrink-0">
               <M3Button
                 variant="text"
                 size="s"
@@ -1737,5 +2137,124 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
         </div>
       </Transition>
     </Teleport>
+
+    <!-- Local Hash Cache Inspector Modal -->
+    <CacheInspectorModal
+      v-model="showCacheInspector"
+      :account-email="activeAccountEmail"
+      @changed="refreshHashCacheCount"
+    />
+
+    <!-- Self-Diagnostics Modal -->
+    <DiagnosticsModal v-model="showDiagnosticsModal" />
   </div>
 </template>
+
+<style scoped>
+.m3-settings-shell {
+  container-type: inline-size;
+}
+
+.m3-settings-nav {
+  display: none;
+}
+
+@container (min-width: 840px) {
+  .m3-settings-nav {
+    display: flex;
+  }
+}
+
+.m3-settings-column {
+  container-type: inline-size;
+}
+
+.m3-setting-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+}
+
+.m3-setting-subrow {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.m3-setting-control-input,
+.m3-setting-control-slider {
+  width: 100%;
+  max-width: 320px;
+  align-self: flex-start;
+}
+
+@container (max-width: 440px) {
+  .m3-setting-row,
+  .m3-setting-card {
+    padding: 1rem;
+  }
+}
+
+@container (min-width: 660px) {
+  .m3-setting-row:not(.m3-setting-row--wide) {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 24px;
+  }
+
+  .m3-setting-row:not(.m3-setting-row--wide) .m3-setting-text {
+    min-width: 220px;
+    flex: 1 1 0%;
+  }
+
+  .m3-setting-row:not(.m3-setting-row--wide) .m3-setting-control-align {
+    align-self: auto;
+  }
+
+  .m3-setting-subrow {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .m3-setting-control-input,
+  .m3-setting-control-slider {
+    width: 16rem;
+    max-width: none;
+    flex-shrink: 0;
+    align-self: auto;
+  }
+
+  .m3-quiet-hours-note {
+    margin-left: auto;
+  }
+}
+
+@container (min-width: 620px) {
+  .m3-setting-row--wide {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+  }
+
+  .m3-setting-row--wide .m3-setting-text {
+    min-width: 190px;
+    flex: 1 1 0%;
+  }
+
+  .m3-setting-row--wide .m3-setting-btn-group {
+    align-self: auto;
+  }
+}
+
+.m3-lang-chevron {
+  transition:
+    transform var(--md-sys-motion-spatial-fast),
+    opacity var(--md-sys-motion-effects-fast);
+}
+</style>

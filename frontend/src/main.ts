@@ -1,10 +1,13 @@
 import { createApp } from 'vue'
-import App from './App.vue'
-import { vRipple } from './directives/ripple'
-import { initInputModality } from './utils/modality'
-import { initTheme } from './utils/theme'
 import '@materialwebunofficial/md3e-web'
 import 'vue-sonner/style.css'
+import App from './App.vue'
+import { initInputModality } from './utils/modality'
+import { initTheme } from './utils/theme'
+
+if (typeof document !== 'undefined') {
+  document.documentElement.setAttribute('data-motion-scheme', 'expressive')
+}
 
 initInputModality()
 
@@ -21,6 +24,5 @@ import { i18n } from './i18n'
 
 const app = createApp(App)
 app.use(i18n)
-app.directive('ripple', vRipple)
 app.mount('#app')
 

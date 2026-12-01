@@ -36,6 +36,8 @@ pub struct Preferences {
     #[serde(default = "default_auto_update_interval_hours")]
     pub auto_update_interval_hours: u32,
     pub last_update_check: i64,
+    #[serde(default, rename = "last_seen_version")]
+    pub last_seen_version: String,
     #[serde(default)]
     pub schedule_enabled: bool,
     #[serde(default = "default_sched_start")]
@@ -48,6 +50,10 @@ pub struct Preferences {
     pub dry_run: bool,
     #[serde(default = "default_locale")]
     pub locale: String,
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    #[serde(default = "default_timestamp_source")]
+    pub timestamp_source: String,
     pub album_name: String,
     pub album_auto_mode: bool,
 }
@@ -56,6 +62,8 @@ fn default_locale() -> String { "en".to_string() }
 fn default_sched_start() -> u8 { 1 }
 fn default_sched_end() -> u8 { 7 }
 fn default_auto_update_interval_hours() -> u32 { 6 }
+fn default_timestamp_source() -> String { "auto_metadata".to_string() }
+fn default_media_filter() -> String { "all".to_string() }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -71,7 +79,7 @@ pub struct AccountsState {
     pub selected: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchedFolderConfig {
     pub path: String,
@@ -80,6 +88,34 @@ pub struct WatchedFolderConfig {
     pub include_subfolders: bool,
     pub album_mode: String,
     pub album_name_or_key: String,
+    #[serde(default = "default_media_filter")]
+    pub media_filter: String,
+    #[serde(default)]
+    pub exclude_patterns: Vec<String>,
+    #[serde(default)]
+    pub min_file_size_bytes: Option<u64>,
+    #[serde(default)]
+    pub max_file_size_bytes: Option<u64>,
+    #[serde(default)]
+    pub delete_after_backup: bool,
+}
+
+impl Default for WatchedFolderConfig {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            account_email: String::new(),
+            enabled: false,
+            include_subfolders: false,
+            album_mode: String::new(),
+            album_name_or_key: String::new(),
+            media_filter: default_media_filter(),
+            exclude_patterns: Vec::new(),
+            min_file_size_bytes: None,
+            max_file_size_bytes: None,
+            delete_after_backup: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -235,4 +271,92 @@ pub struct ScanProgressEvent {
 pub struct FilesDroppedEvent {
     pub files: Vec<String>,
     pub drop_zone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRunSummary {
+    pub id: String,
+    pub account_email: String,
+    pub album_name: String,
+    pub source: String,
+    pub status: String,
+    pub total_count: usize,
+    pub uploaded_count: usize,
+    pub skipped_count: usize,
+    pub failed_count: usize,
+    pub total_bytes: u64,
+    pub duration_ms: u64,
+    pub started_at: String,
+    pub started_at_ms: i64,
+    pub finished_at: String,
+    pub finished_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupHistoryResponse {
+    pub runs: Vec<BackupRunSummary>,
+    pub total_runs: usize,
+    pub total_uploaded: u64,
+    pub total_skipped: u64,
+    pub total_failed: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupHistoryItem {
+    pub id: i64,
+    pub run_id: String,
+    pub account_email: String,
+    pub file_path: String,
+    pub file_name: String,
+    pub status: String,
+    pub media_key: String,
+    pub error_message: String,
+    pub skip_reason: String,
+    pub album_name: String,
+    pub size_bytes: u64,
+    pub duration_ms: u64,
+    pub timestamp: String,
+    pub timestamp_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRunItemsResponse {
+    pub items: Vec<BackupHistoryItem>,
+    pub total_items: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateReleaseInfo {
+    pub tag: String,
+    pub release_notes: String,
+    pub published_at: String,
+    pub release_url: String,
+    pub asset_name: Option<String>,
+    pub asset_size: u64,
+    pub checksum_available: bool,
+    pub sha256_preview: Option<String>,
+    pub unsupported_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedUpdateInfo {
+    pub tag: String,
+    pub asset_name: String,
+    pub sha256: String,
+    pub bytes_downloaded: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInstallResult {
+    pub action: String,
+    pub should_exit: bool,
+    pub message: String,
+    pub target_path: String,
 }

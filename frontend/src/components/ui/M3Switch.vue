@@ -77,7 +77,7 @@ const isChecked = computed(() => props.modelValue)
     :aria-checked="isChecked"
     :aria-label="ariaLabel"
     :disabled="disabled"
-    class="m3e-switch select-none cursor-pointer"
+    class="m3e-switch no-state-layer select-none cursor-pointer"
     :class="[
       isChecked ? 'is-checked' : 'is-unchecked',
       variant === 'danger' && 'is-danger',
@@ -96,7 +96,10 @@ const isChecked = computed(() => props.modelValue)
       <!-- Handle Container -->
       <span class="m3e-switch__handle-container">
         <!-- State layer -->
-        <span class="m3e-switch__state-layer" aria-hidden="true" />
+        <span
+          class="m3e-switch__state-layer"
+          aria-hidden="true"
+        />
 
         <!-- Thumb handle (24px at rest, 28px when pressed) -->
         <span class="m3e-switch__thumb">
@@ -112,10 +115,23 @@ const isChecked = computed(() => props.modelValue)
             stroke-linecap="round"
             stroke-linejoin="round"
           >
-            <polyline v-if="isChecked" points="20 6 9 17 4 12" />
+            <polyline
+              v-if="isChecked"
+              points="20 6 9 17 4 12"
+            />
             <g v-else>
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
+              <line
+                x1="18"
+                y1="6"
+                x2="6"
+                y2="18"
+              />
+              <line
+                x1="6"
+                y1="6"
+                x2="18"
+                y2="18"
+              />
             </g>
           </svg>
         </span>
@@ -136,9 +152,10 @@ const isChecked = computed(() => props.modelValue)
   border: none;
   background: transparent;
   outline: none;
-  border-radius: 9999px;
+  border-radius: var(--md-sys-shape-corner-full);
   vertical-align: middle;
   flex-shrink: 0;
+  overflow: visible;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -168,7 +185,7 @@ const isChecked = computed(() => props.modelValue)
   align-items: center;
   width: 52px;
   height: 32px;
-  border-radius: 9999px;
+  border-radius: var(--md-sys-shape-corner-full);
   box-sizing: border-box;
   transition:
     background-color var(--md-sys-motion-effects-fast),
@@ -191,36 +208,35 @@ const isChecked = computed(() => props.modelValue)
   background-color: var(--md-sys-color-error);
 }
 
-/* Handle container handles position with M3 Expressive spring */
+/* Handle container handles position with GPU-composited transform on M3 Expressive spring */
 .m3e-switch__handle-container {
   position: absolute;
   top: 50%;
-  transform: translateY(-50%);
+  left: 0;
+  transform: translate3d(4px, -50%, 0);
   display: flex;
   align-items: center;
   justify-content: center;
-  transition:
-    left var(--md-sys-motion-spatial-fast),
-    transform var(--md-sys-motion-spatial-fast);
+  transition: transform var(--md-sys-motion-spatial-fast);
 }
 
-/* OFF: thumb size = 24px (with icon), positioned at 4px from edge */
+/* OFF: thumb size = 24px (with icon), positioned at 4px inside border (6px from outer edge) */
 .m3e-switch.is-unchecked .m3e-switch__handle-container {
-  left: 4px;
+  transform: translate3d(4px, -50%, 0);
 }
 
-/* ON: thumb size = 24px, positioned so right edge has 4px margin: 52 - 24 - 4 = 24px */
+/* ON: thumb size = 24px, positioned symmetrically inside 48px inner track: 48 - 24 - 4 = 20px */
 .m3e-switch.is-checked .m3e-switch__handle-container {
-  left: 24px;
+  transform: translate3d(20px, -50%, 0);
 }
 
-/* Pressed state adjustments: 28px thumb */
+/* Pressed state adjustments: 28px thumb (2px inside border, 4px from outer edge) */
 .m3e-switch.is-unchecked.is-pressed .m3e-switch__handle-container {
-  left: 2px;
+  transform: translate3d(2px, -50%, 0);
 }
 
 .m3e-switch.is-checked.is-pressed .m3e-switch__handle-container {
-  left: 20px;
+  transform: translate3d(18px, -50%, 0);
 }
 
 /* State layer circle */
@@ -228,7 +244,7 @@ const isChecked = computed(() => props.modelValue)
   position: absolute;
   width: 40px;
   height: 40px;
-  border-radius: 9999px;
+  border-radius: var(--md-sys-shape-corner-full);
   background-color: currentColor;
   opacity: 0;
   pointer-events: none;
@@ -255,7 +271,7 @@ const isChecked = computed(() => props.modelValue)
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 9999px;
+  border-radius: var(--md-sys-shape-corner-full);
   box-sizing: border-box;
   transition:
     width var(--md-sys-motion-spatial-fast),

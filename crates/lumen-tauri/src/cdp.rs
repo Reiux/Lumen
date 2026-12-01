@@ -51,7 +51,11 @@ fn kill_pid_quiet(pid: u32) -> bool {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        Command::new("taskkill")
+        let taskkill = std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join("System32").join("taskkill.exe"))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("taskkill.exe"));
+        Command::new(taskkill)
             .args(["/F", "/T", "/PID", &pid.to_string()])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
@@ -81,22 +85,30 @@ pub fn was_browser_close_failed() -> bool {
 }
 
 pub fn find_chromium_browser() -> Option<PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let user_flatpak_brave = format!("{}/.local/share/flatpak/exports/bin/com.brave.Browser", home);
-    let user_flatpak_chromium = format!("{}/.local/share/flatpak/exports/bin/org.chromium.Chromium", home);
-    let user_flatpak_chrome = format!("{}/.local/share/flatpak/exports/bin/com.google.Chrome", home);
-    let user_flatpak_edge = format!("{}/.local/share/flatpak/exports/bin/com.microsoft.Edge", home);
+    let mut candidates: Vec<String> = Vec::new();
 
-    let win_local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    let win_user_chrome = format!("{}\\Google\\Chrome\\Application\\chrome.exe", win_local);
-    let win_user_brave = format!("{}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe", win_local);
-    let win_user_edge = format!("{}\\Microsoft\\Edge\\Application\\msedge.exe", win_local);
-
-    let candidates: &[&str] = if cfg!(windows) {
-        &[
-            win_user_chrome.as_str(),
-            win_user_brave.as_str(),
-            win_user_edge.as_str(),
+    if cfg!(windows) {
+        if let Some(local) = std::env::var("LOCALAPPDATA")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            candidates.push(format!("{}\\Google\\Chrome\\Application\\chrome.exe", local));
+            candidates.push(format!("{}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe", local));
+            candidates.push(format!("{}\\Microsoft\\Edge\\Application\\msedge.exe", local));
+        }
+        for pf_var in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(pf) = std::env::var(pf_var)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                candidates.push(format!("{}\\Google\\Chrome\\Application\\chrome.exe", pf));
+                candidates.push(format!("{}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe", pf));
+                candidates.push(format!("{}\\Microsoft\\Edge\\Application\\msedge.exe", pf));
+            }
+        }
+        for fallback in [
             "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
             "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
             "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
@@ -105,56 +117,88 @@ pub fn find_chromium_browser() -> Option<PathBuf> {
             "chrome.exe",
             "brave.exe",
             "msedge.exe",
-        ]
+        ] {
+            if !candidates.iter().any(|c| c.eq_ignore_ascii_case(fallback)) {
+                candidates.push(fallback.to_string());
+            }
+        }
     } else if cfg!(target_os = "macos") {
-        &[
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "google-chrome",
-            "chromium",
-            "brave",
-        ]
+        candidates.extend(
+            [
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Chromium.app/Contents/MacOS/Chromium",
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        if let Some(home) = std::env::var("HOME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            candidates.push(format!("{}/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", home));
+            candidates.push(format!("{}/Applications/Chromium.app/Contents/MacOS/Chromium", home));
+            candidates.push(format!("{}/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", home));
+            candidates.push(format!("{}/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", home));
+        }
+        candidates.extend(["google-chrome", "chromium", "brave"].into_iter().map(String::from));
     } else {
-        &[
-            "google-chrome-stable",
-            "google-chrome",
-            "chromium",
-            "chromium-browser",
-            "brave-origin",
-            "brave-browser",
-            "brave-bin",
-            "brave",
-            "brave-beta",
-            "brave-nightly",
-            "microsoft-edge-stable",
-            "com.brave.Browser",
-            "org.chromium.Chromium",
-            "com.google.Chrome",
-            "com.microsoft.Edge",
-            "/var/lib/flatpak/exports/bin/com.brave.Browser",
-            "/var/lib/flatpak/exports/bin/org.chromium.Chromium",
-            "/var/lib/flatpak/exports/bin/com.google.Chrome",
-            "/var/lib/flatpak/exports/bin/com.microsoft.Edge",
-            user_flatpak_brave.as_str(),
-            user_flatpak_chromium.as_str(),
-            user_flatpak_chrome.as_str(),
-            user_flatpak_edge.as_str(),
-            "/usr/bin/google-chrome-stable",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            "/usr/bin/brave-origin",
-            "/opt/brave-origin-bin/brave-origin",
-            "/usr/bin/brave-browser",
-            "/usr/bin/brave-bin",
-            "/usr/bin/brave",
-            "/usr/bin/brave-beta",
-            "/usr/bin/brave-nightly",
-        ]
-    };
+        candidates.extend(
+            [
+                "google-chrome-stable",
+                "google-chrome",
+                "chromium",
+                "chromium-browser",
+                "brave-origin",
+                "brave-browser",
+                "brave-bin",
+                "brave",
+                "brave-beta",
+                "brave-nightly",
+                "microsoft-edge-stable",
+                "com.brave.Browser",
+                "org.chromium.Chromium",
+                "com.google.Chrome",
+                "com.microsoft.Edge",
+                "/var/lib/flatpak/exports/bin/com.brave.Browser",
+                "/var/lib/flatpak/exports/bin/org.chromium.Chromium",
+                "/var/lib/flatpak/exports/bin/com.google.Chrome",
+                "/var/lib/flatpak/exports/bin/com.microsoft.Edge",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        if let Some(home) = std::env::var("HOME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            candidates.push(format!("{}/.local/share/flatpak/exports/bin/com.brave.Browser", home));
+            candidates.push(format!("{}/.local/share/flatpak/exports/bin/org.chromium.Chromium", home));
+            candidates.push(format!("{}/.local/share/flatpak/exports/bin/com.google.Chrome", home));
+            candidates.push(format!("{}/.local/share/flatpak/exports/bin/com.microsoft.Edge", home));
+        }
+        candidates.extend(
+            [
+                "/usr/bin/google-chrome-stable",
+                "/usr/bin/chromium",
+                "/usr/bin/chromium-browser",
+                "/usr/bin/brave-origin",
+                "/opt/brave-origin-bin/brave-origin",
+                "/usr/bin/brave-browser",
+                "/usr/bin/brave-bin",
+                "/usr/bin/brave",
+                "/usr/bin/brave-beta",
+                "/usr/bin/brave-nightly",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+    }
 
-    for candidate in candidates {
+    for candidate in &candidates {
         let p = Path::new(candidate);
         if p.is_absolute() && is_executable_file(p) {
             return Some(p.to_path_buf());
