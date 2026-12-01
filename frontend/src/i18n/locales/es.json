@@ -543,10 +543,10 @@
     "readFromAdb": "Leer desde ADB",
     "addGoogleAccount": "Añadir cuenta de Google",
     "emptyAccountTitle": "Añadir cuenta de Google",
-    "emptyAccountSubtitle": "Haz copia de seguridad de fotos y vídeos en Google Fotos con álbumes y fotos con movimiento.",
+    "emptyAccountSubtitle": "Haz copia de seguridad de fotos y vídeos en Google Fotos con álbumes y Live Photos.",
     "featureFastBackup": "Copia rápida",
-    "featureAlbumOrg": "Organización en álbumes",
-    "featureQualityModes": "Calidad original y ahorro de espacio",
+    "featureAlbumOrg": "Guardar en álbumes",
+    "featureQualityModes": "Original o Ahorro de espacio",
     "featureCredentialsNotice": "Las credenciales permanecen en tu ordenador.",
     "albumButtonTitle": "Los álbumes creados por Lumen se reutilizan por nombre. Para usar un álbum de Google Fotos, pega su enlace.",
     "chooseFiles": "Elegir archivos",
@@ -873,7 +873,7 @@
     "viewAllReleases": "Ver todas las versiones",
     "gotIt": "Entendido",
     "close": "Cerrar diálogo",
-    "fallbackNotes": "### Novedades en v{version}\n- **Gestor de álbumes**: Consulta tus álbumes vinculados, importa desde Google Fotos y recupera enlaces de álbum perdidos (404).\n- **Sincronizar fotos existentes**: Añade fotos ya subidas de una carpeta a cualquier álbum usando la caché local sin volver a subirlas.\n- **Actualizador verificado**: Descarga actualizaciones en la app con verificación SHA-256 antes de instalar."
+    "fallbackNotes": "### Novedades en v{version}\n- **Rediseño Material 3 Expressive**: Formas y componentes reales de `md3e-web`, paleta de colores expresiva, sincronización en vivo con temas de fondo de pantalla Matugen en Linux y diseños adaptables.\n- **Asistente guiado de configuración inicial**: Configuración paso a paso para iniciar sesión con Google, elegir la calidad de subida, tu primera carpeta de copia y la vigilancia en segundo plano.\n- **Historial persistente de actividad**: Historial local en SQLite con inspección por archivo, filtros por estado, opción para mostrar en el gestor de archivos y reintento de lotes o archivos individuales.\n- **Álbumes vinculados y sincronización de fotos existentes**: Añade álbumes de Google Fotos pegando su enlace compartido o clave, vincúlalos a carpetas vigiladas y agrega fotos ya en caché sin volver a subirlas.\n- **Liberar espacio, inspector de caché y autodiagnóstico**: Recuperación de espacio enviando duplicados respaldados y verificados en la nube a la Papelera, gestión de la caché SHA-1 por cuenta y diagnóstico integrado.\n- **Filtros por carpeta, integración con el sistema y actualizaciones verificadas**: Filtros de medios, reglas de tamaño y exclusión, prioridad de fecha en metadatos, envío desde el gestor de archivos, actualizador verificado con SHA-256 y progreso en vivo en la bandeja."
   },
   "albums": {
     "title": "Álbumes",

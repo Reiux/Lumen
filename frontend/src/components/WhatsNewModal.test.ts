@@ -56,7 +56,7 @@ describe('WhatsNewModal', () => {
     const wrapper = mount(WhatsNewModal, {
       props: {
         modelValue: true,
-        version: '2.1.1',
+        version: '2.2.0',
       },
       global: {
         plugins: [i18n],
@@ -66,8 +66,14 @@ describe('WhatsNewModal', () => {
 
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Highlights in v2.1.1')
-    expect(wrapper.text()).toContain('Albums Manager')
+    const text = wrapper.text()
+    expect(text).toContain('Highlights in v2.2.0')
+    expect(text).toContain('Material 3 Expressive Redesign')
+    expect(text).toContain('Guided First-Run Onboarding')
+    expect(text).toContain('Persistent Backup Activity History')
+    expect(text).toContain('Tracked Albums & Existing-Photo Sync')
+    expect(text).toContain('Free Up Space')
+    expect(text).not.toContain('import from Google Photos')
     wrapper.unmount()
   })
 })

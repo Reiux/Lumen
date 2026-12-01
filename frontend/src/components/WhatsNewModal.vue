@@ -42,7 +42,7 @@ const displayNotes = computed(() => {
   if (fetchedNotes.value && fetchedNotes.value.trim()) {
     return fetchedNotes.value
   }
-  return t('whatsNew.fallbackNotes', { version: normalizedVersion.value || '2.1.1' })
+  return t('whatsNew.fallbackNotes', { version: normalizedVersion.value || '2.2.0' })
 })
 
 watch(

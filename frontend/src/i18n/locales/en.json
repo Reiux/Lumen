@@ -545,8 +545,8 @@
     "emptyAccountTitle": "Add Google account",
     "emptyAccountSubtitle": "Back up your photos and videos to Google Photos with albums and Live Photo support.",
     "featureFastBackup": "Fast backup",
-    "featureAlbumOrg": "Album organization",
-    "featureQualityModes": "Original and saver quality",
+    "featureAlbumOrg": "Save to albums",
+    "featureQualityModes": "Original or Storage Saver",
     "featureCredentialsNotice": "Credentials stay on your computer.",
     "albumButtonTitle": "Albums made by Lumen are reused by name. To use an album you made in Google Photos, paste its link.",
     "chooseFiles": "Choose Files",
@@ -873,7 +873,7 @@
     "viewAllReleases": "View all releases",
     "gotIt": "Got it",
     "close": "Close dialog",
-    "fallbackNotes": "### Highlights in v{version}\n- **Albums Manager**: View tracked albums, import from Google Photos, and recover missing (404) album links.\n- **Sync Existing Photos**: Add already-uploaded photos from a folder to any album using your local hash cache with zero re-upload.\n- **Verified Auto-Updater**: Download releases in-app with SHA-256 verification before installing."
+    "fallbackNotes": "### Highlights in v{version}\n- **Material 3 Expressive Redesign**: Genuine `md3e-web` shapes and components, an expressive color palette, live Matugen wallpaper theme sync on Linux, and refined responsive layouts.\n- **Guided First-Run Onboarding**: Step-by-step setup for Google sign-in, upload quality, your first backup folder, and background folder watching.\n- **Persistent Backup Activity History**: Local SQLite history with per-file inspection, status filtering, file-manager reveal, and full-run or single-file retries.\n- **Tracked Albums & Existing-Photo Sync**: Track Google Photos albums by pasted share link or album key, link them to watched folders, and attach already-cached local photos with zero re-upload.\n- **Free Up Space, Hash Cache Inspector & System Diagnostics**: Cloud-verified Trash reclamation for backed-up duplicates, per-account SHA-1 hash cache tools, and built-in health diagnostics.\n- **Per-Folder Filters, OS Integration & Verified Updates**: Media filters, size and glob rules, metadata timestamp priority, file-manager send-to action, SHA-256 verified in-app updater, and live tray progress."
   },
   "albums": {
     "title": "Albums",

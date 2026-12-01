@@ -9,7 +9,13 @@ const props = defineProps<{
   content: string
 }>()
 
-const blocks = computed(() => parseMarkdown(props.content))
+const blocks = computed(() => {
+  const parsed = parseMarkdown(props.content)
+  while (parsed.length > 0 && parsed[parsed.length - 1].type === 'hr') {
+    parsed.pop()
+  }
+  return parsed
+})
 
 function openExternalLink(href: string) {
   if (!isSafeHttpUrl(href)) return

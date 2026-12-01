@@ -82,10 +82,12 @@ function parseMockAlbumKey(input: string): string {
 }
 
 const MOCK_RELEASE_NOTES = `### What's New
-- **Albums Manager**: View tracked Google Photos albums, edit friendly nicknames, import albums, and detect & relink missing (404) albums.
-- **Sync Existing Photos**: Attach already-uploaded photos from a folder to any album using your local hash cache — zero bytes re-uploaded.
-- **Verified In-App Updater**: Download updates with live progress and automatic SHA-256 checksum verification before installing.
-- **What's New Dialog**: See release highlights automatically after upgrading.`;
+- **Material 3 Expressive Redesign**: Genuine \`md3e-web\` shapes and components, expressive color scheme, live Matugen wallpaper theme sync on Linux, and responsive layouts.
+- **Guided First-Run Onboarding**: Step-by-step setup for signing in with Google, upload quality, your first backup folder, and background folder watching.
+- **Persistent Backup Activity History**: Local SQLite history with per-file inspection, status filtering, file-manager reveal, and run or single-file retry.
+- **Tracked Albums & Existing-Photo Sync**: Track Google Photos albums by pasted share link or album key, link them to watched folders, and attach already-cached local photos with zero re-upload.
+- **Free Up Space, Hash Cache Inspector & System Diagnostics**: Cloud-verified Trash reclamation for backed-up duplicates, per-account SHA-1 hash cache tools, and built-in health diagnostics.
+- **Per-Folder Filters, OS Integration & Verified Updates**: Media filters, size and glob rules, metadata timestamp priority, file-manager send-to action, SHA-256 verified in-app updater, and live tray progress.`;
 
 export const ConfigManager = {
   async AddCredentials(newAuthString: string): Promise<void> {
@@ -158,10 +160,10 @@ export const ConfigManager = {
       const res = await tauriInvoke('check_for_updates', { manual });
       return $models.UpdateInfo.createFrom(res);
     }
-    const fallbackVer = import.meta.env.DEV ? '2.1.1-dev' : '2.1.1';
+    const fallbackVer = import.meta.env.DEV ? '2.2.0-dev' : '2.2.0';
     return new $models.UpdateInfo({
       currentVersion: fallbackVer,
-      latestVersion: '2.1.1',
+      latestVersion: '2.2.0',
       hasUpdate: false,
       releaseUrl: 'https://github.com/Reiux/Lumen/releases/latest',
       releaseNotes: '',
@@ -289,7 +291,7 @@ export const ConfigManager = {
   },
 
   async GetAppVersion(): Promise<string> {
-    const fallbackVer = import.meta.env.DEV ? '2.1.1-dev' : '2.1.1';
+    const fallbackVer = import.meta.env.DEV ? '2.2.0-dev' : '2.2.0';
     if (hasTauri()) {
       return (await tauriInvoke<string>('get_app_version')) || fallbackVer;
     }

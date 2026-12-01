@@ -1849,16 +1849,44 @@ pub fn set_last_update_check(timestamp: i64, state: tauri::State<AppState>) -> R
     })
 }
 
+const BUNDLED_RELEASE_NOTES_V2_2_0: &str =
+    include_str!("../../../.github/release-notes/v2.2.0.md");
+
+fn trim_trailing_markdown_divider(notes: &str) -> &str {
+    let mut s = notes.trim_end();
+    while let Some(stripped) = s.strip_suffix("---") {
+        if stripped.is_empty() || stripped.ends_with('\n') || stripped.ends_with('\r') {
+            s = stripped.trim_end();
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn bundled_release_notes_for_tag(tag: &str) -> Option<&'static str> {
+    let normalized = tag.trim().trim_start_matches(['v', 'V']);
+    if normalized.eq_ignore_ascii_case("2.2.0") || normalized.eq_ignore_ascii_case("2.2.0-dev") {
+        Some(trim_trailing_markdown_divider(BUNDLED_RELEASE_NOTES_V2_2_0))
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 pub async fn get_release_notes(
     tag: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
     let checker = get_live_update_checker(&state.config_manager, &state.update_checker);
-    Ok(checker
-        .fetch_release_notes(&tag)
-        .await
-        .unwrap_or_default())
+    if let Ok(notes) = checker.fetch_release_notes(&tag).await {
+        if !notes.trim().is_empty() {
+            return Ok(notes);
+        }
+    }
+    Ok(bundled_release_notes_for_tag(&tag)
+        .unwrap_or_default()
+        .to_string())
 }
 
 #[tauri::command]
@@ -4498,5 +4526,22 @@ mod tests {
         #[cfg(not(unix))]
         assert_eq!(skipped, 1);
         assert_eq!(errors.len(), skipped);
+    }
+
+    #[test]
+    fn test_bundled_release_notes_for_tag_matches_v2_2_0_variants() {
+        for tag in ["v2.2.0", "2.2.0", "v2.2.0-dev", "2.2.0-dev", " v2.2.0 ", "V2.2.0", "V2.2.0-DEV"] {
+            let notes = bundled_release_notes_for_tag(tag)
+                .unwrap_or_else(|| panic!("expected bundled notes for tag {tag:?}"));
+            assert!(!notes.trim().is_empty());
+            assert!(notes.contains("# Lumen 2.2.0"));
+            assert!(notes.contains("Guided First-Run Onboarding"));
+            assert!(!notes.contains("import from Google Photos"));
+            assert!(!notes.trim_end().ends_with("---"));
+        }
+
+        for other in ["v2.1.0", "v2.1.1", "v2.3.0", "", "   "] {
+            assert_eq!(bundled_release_notes_for_tag(other), None);
+        }
     }
 }

@@ -546,8 +546,8 @@
     "emptyAccountTitle": "Tambah akun Google",
     "emptyAccountSubtitle": "Cadangkan foto dan video Anda ke Google Foto dengan dukungan album dan Live Photo.",
     "featureFastBackup": "Pencadangan cepat",
-    "featureAlbumOrg": "Pengorganisasian album",
-    "featureQualityModes": "Kualitas asli dan penghemat ruang",
+    "featureAlbumOrg": "Simpan ke album",
+    "featureQualityModes": "Kualitas Asli atau Penghemat",
     "featureCredentialsNotice": "Kredensial tetap ada di komputer Anda.",
     "albumButtonTitle": "Album yang dibuat oleh Lumen digunakan kembali berdasarkan nama. Untuk menggunakan album yang Anda buat di Google Foto, tempel tautannya.",
     "chooseFiles": "Pilih File",
@@ -873,7 +873,7 @@
     "viewAllReleases": "Lihat semua rilis",
     "gotIt": "Mengerti",
     "close": "Tutup dialog",
-    "fallbackNotes": "### Sorotan di v{version}\n- **Manajer Album**: Lihat album terlacak, impor dari Google Foto, dan pulihkan tautan album yang hilang (404).\n- **Sinkronkan Foto yang Ada**: Tambahkan foto yang sudah diunggah dari folder ke album mana pun menggunakan cache hash lokal tanpa unggah ulang.\n- **Pembaru Terverifikasi**: Unduh pembaruan di dalam aplikasi dengan verifikasi SHA-256 sebelum memasang."
+    "fallbackNotes": "### Sorotan di v{version}\n- **Desain Ulang Material 3 Expressive**: Bentuk dan komponen `md3e-web` asli, palet warna ekspresif, sinkronisasi tema wallpaper Matugen secara langsung di Linux, serta tata letak responsif.\n- **Panduan Penyiapan Awal**: Penyiapan langkah demi langkah untuk masuk dengan Google, memilih kualitas unggahan, folder cadangan pertama, dan pemantauan folder latar belakang.\n- **Riwayat Aktivitas Pencadangan Persisten**: Riwayat SQLite lokal dengan inspeksi per file, penyaringan status, tampilan lokasi di pengelola file, serta coba ulang per sesi atau per file.\n- **Album Terlacak & Sinkronisasi Foto yang Ada**: Lacak album Google Foto lewat tautan berbagi atau kunci album, hubungkan ke folder terpantau, dan lampirkan foto lokal yang sudah ada di cache tanpa unggah ulang.\n- **Kosongkan Ruang, Pemeriksa Cache Hash & Diagnostik Sistem**: Pembersihan aman ke Sampah sistem untuk duplikat yang terverifikasi di cloud, alat cache hash SHA-1 per akun, dan diagnostik kesehatan bawaan.\n- **Filter Per Folder, Integrasi OS & Pembaruan Terverifikasi**: Filter media, aturan ukuran dan pola glob, prioritas stempel waktu metadata, aksi kirim dari pengelola file, pembaru dalam aplikasi terverifikasi SHA-256, dan progres baki sistem secara langsung."
   },
   "albums": {
     "title": "Album",
