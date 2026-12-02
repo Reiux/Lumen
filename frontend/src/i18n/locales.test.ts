@@ -4,8 +4,9 @@ import en from './locales/en.json'
 import es from './locales/es.json'
 import id from './locales/id.json'
 import ja from './locales/ja.json'
+import zh from './locales/zh.json'
 
-const locales = { en, es, id, ja } as const
+const locales = { en, es, id, ja, zh } as const
 
 function collectMessageKeys(obj: Record<string, unknown>, prefix = ''): Array<[string, string]> {
   const entries: Array<[string, string]> = []
