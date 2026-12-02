@@ -687,6 +687,7 @@ const availableLanguages = [
   { code: 'es', nativeName: 'Español', englishName: 'Spanish' },
   { code: 'id', nativeName: 'Bahasa Indonesia', englishName: 'Indonesian' },
   { code: 'ja', nativeName: '日本語', englishName: 'Japanese' },
+  { code: 'zh', nativeName: '繁體中文', englishName: 'Traditional Chinese' },
 ]
 
 const currentLanguageLabel = computed(() => {
