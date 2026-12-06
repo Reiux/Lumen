@@ -438,6 +438,7 @@ fn main() {
         is_album_syncing: Arc::new(AtomicBool::new(false)),
         update_download_cancel: Arc::new(AtomicBool::new(false)),
         is_update_downloading: Arc::new(AtomicBool::new(false)),
+        is_update_installing: Arc::new(AtomicBool::new(false)),
         verified_update: Arc::new(std::sync::Mutex::new(None)),
         run_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         log_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
@@ -686,9 +687,8 @@ fn main() {
 
             // Startup & periodic background update checker:
             // 1. Always checks once shortly after launch when auto_check_updates is enabled.
-            // 2. While running, re-checks every 6 hours.
+            // 2. While running, re-checks at the configured auto_update_interval_hours interval.
             // 3. Emits `app:update-available` to the UI and sends an OS desktop notification.
-            const AUTO_UPDATE_INTERVAL_SECS: i64 = 6 * 3600;
             let ah_update = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(3)).await;
@@ -734,8 +734,10 @@ fn main() {
                         .unwrap_or_default()
                         .as_secs() as i64;
 
+                    let auto_update_interval_secs =
+                        (prefs.auto_update_interval_hours.clamp(1, 168) as i64) * 3600;
                     if prefs.last_update_check > 0
-                        && (now_sec - prefs.last_update_check) < AUTO_UPDATE_INTERVAL_SECS
+                        && (now_sec - prefs.last_update_check) < auto_update_interval_secs
                     {
                         continue;
                     }
@@ -802,7 +804,10 @@ fn main() {
                         )
                     {
                         tracing::info!("Folder watcher: holding {} files outside scheduled quiet hours", string_paths.len());
-                        let mut pending = state.pending_watch_files.lock().unwrap();
+                        let mut pending = state
+                            .pending_watch_files
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         pending.push(commands::PendingUploadBatch {
                             files: string_paths,
                             is_watched: true,
@@ -817,7 +822,10 @@ fn main() {
 
                     if cfg.preferences.pause_on_battery && lumen_core::safety::is_running_on_battery() {
                         tracing::info!("Folder watcher: holding {} files while on battery", string_paths.len());
-                        let mut pending = state.pending_watch_files.lock().unwrap();
+                        let mut pending = state
+                            .pending_watch_files
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         pending.push(commands::PendingUploadBatch {
                             files: string_paths,
                             is_watched: true,
@@ -854,7 +862,11 @@ fn main() {
                     loop {
                         ticker.tick().await;
                         let st = ah_drain.state::<AppState>();
-                        let has_pending = !st.pending_watch_files.lock().unwrap().is_empty();
+                        let has_pending = !st
+                            .pending_watch_files
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .is_empty();
                         if has_pending {
                             commands::drain_ready_pending_batches(&ah_drain, &st);
                         }

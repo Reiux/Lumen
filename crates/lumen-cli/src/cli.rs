@@ -1312,7 +1312,7 @@ pub async fn handle_albums(
                     ..Default::default()
                 };
                 let folder_owned = folder.clone();
-                let scan_cancel = Arc::new(AtomicBool::new(cancel.load(Ordering::Relaxed)));
+                let scan_cancel = cancel.clone();
                 let files = tokio::task::spawn_blocking(move || {
                     scan_media_files(&folder_owned, &scan_opts, scan_cancel)
                 })
@@ -1619,7 +1619,7 @@ pub async fn handle_watch(
                         use_quota: cfg.preferences.use_quota,
                         recursive: args.recursive.unwrap_or(cfg.preferences.recursive),
                         force_upload: cfg.preferences.force_upload,
-                        delete_from_host: cfg.preferences.delete_from_host,
+                        delete_from_host: batch_trash_after_backup,
                         trash_on_delete: batch_trash_after_backup,
                         pair_live_photos: cfg.preferences.pair_live_photos,
                         skip_incomplete_live_photos: cfg.preferences.skip_incomplete_live_photos,
@@ -1667,7 +1667,9 @@ pub async fn handle_watch(
                         }
                     });
 
-                    let _ = engine.run_upload(work_items, upload_opts, event_tx).await;
+                    if let Err(e) = engine.run_upload(work_items, upload_opts, event_tx).await {
+                        eprintln!("[watch] Upload error: {}", e);
+                    }
                     let _ = ev_task.await;
                 }
             }

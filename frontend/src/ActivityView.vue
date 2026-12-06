@@ -372,8 +372,10 @@ function formatSourceLabel(source: string): string {
 }
 
 function formatRunTitle(run: BackupRunSummary): string {
-  if (run.albumName === 'Camera Roll 2026') return t('activity.mock.batchCameraRoll')
-  if (run.albumName === 'Family Vacation') return t('activity.mock.batchVacation')
+  if (mockState.enabled) {
+    if (run.albumName === 'Camera Roll 2026') return t('activity.mock.batchCameraRoll')
+    if (run.albumName === 'Family Vacation') return t('activity.mock.batchVacation')
+  }
   if (run.albumName && run.albumName.trim()) return run.albumName.trim()
   return formatSourceLabel(run.source)
 }
@@ -444,14 +446,16 @@ function formatReasonCode(code?: string): string {
 }
 
 function formatProblemMessage(prob: LogEntry): string {
-  if (prob.reasonCode === 'FILE_UNREADABLE' || prob.userMessage?.includes('codec header')) {
-    return t('activity.mock.problem1Message')
-  }
-  if (prob.reasonCode === 'RATE_LIMITED' || prob.userMessage?.includes('quota exceeded')) {
-    return t('activity.mock.problem2Message')
-  }
-  if (prob.reasonCode === 'NETWORK_TIMEOUT' || prob.userMessage?.includes('locked by') || prob.userMessage?.includes('os error 11')) {
-    return t('activity.mock.problem3Message')
+  if (mockState.enabled) {
+    if (prob.reasonCode === 'FILE_UNREADABLE' || prob.userMessage?.includes('codec header')) {
+      return t('activity.mock.problem1Message')
+    }
+    if (prob.reasonCode === 'RATE_LIMITED' || prob.userMessage?.includes('quota exceeded')) {
+      return t('activity.mock.problem2Message')
+    }
+    if (prob.reasonCode === 'NETWORK_TIMEOUT' || prob.userMessage?.includes('locked by') || prob.userMessage?.includes('os error 11')) {
+      return t('activity.mock.problem3Message')
+    }
   }
   if (prob.userMessage) {
     return formatErrorMessage(prob.userMessage, t)
@@ -460,14 +464,16 @@ function formatProblemMessage(prob: LogEntry): string {
 }
 
 function formatProblemAction(prob: LogEntry): string {
-  if (prob.reasonCode === 'FILE_UNREADABLE' || prob.suggestedAction?.includes('RAW file')) {
-    return t('activity.mock.problem1Action')
-  }
-  if (prob.reasonCode === 'RATE_LIMITED' || prob.suggestedAction?.includes('Storage Saver')) {
-    return t('activity.mock.problem2Action')
-  }
-  if (prob.reasonCode === 'NETWORK_TIMEOUT' || prob.suggestedAction?.includes('Close other applications')) {
-    return t('activity.mock.problem3Action')
+  if (mockState.enabled) {
+    if (prob.reasonCode === 'FILE_UNREADABLE' || prob.suggestedAction?.includes('RAW file')) {
+      return t('activity.mock.problem1Action')
+    }
+    if (prob.reasonCode === 'RATE_LIMITED' || prob.suggestedAction?.includes('Storage Saver')) {
+      return t('activity.mock.problem2Action')
+    }
+    if (prob.reasonCode === 'NETWORK_TIMEOUT' || prob.suggestedAction?.includes('Close other applications')) {
+      return t('activity.mock.problem3Action')
+    }
   }
   return prob.suggestedAction || ''
 }

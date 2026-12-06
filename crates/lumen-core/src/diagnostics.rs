@@ -94,6 +94,9 @@ static KV_SECRET_EQ_RE: LazyLock<Regex> = LazyLock::new(|| {
 static KV_SECRET_COLON_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(oauth_token|access_token|refresh_token|id_token|password|passwd|secret|api_key)\s*:\s*[^\s,;]+").unwrap()
 });
+static URL_USERINFO_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(https?|socks[45]h?)://[^/\s@]+@").unwrap()
+});
 static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b").unwrap()
 });
@@ -119,6 +122,7 @@ pub fn redact_sensitive_text(input: &str) -> String {
     let s = COOKIE_RE.replace_all(&s, "$1=[redacted]");
     let s = KV_SECRET_EQ_RE.replace_all(&s, "$1=[redacted]");
     let s = KV_SECRET_COLON_RE.replace_all(&s, "$1: [redacted]");
+    let s = URL_USERINFO_RE.replace_all(&s, "$1://[redacted]@");
     let s = EMAIL_RE.replace_all(&s, "[redacted-email]");
     let s = LINUX_HOME_RE.replace_all(&s, "/home/[redacted]");
     let s = MAC_USERS_RE.replace_all(&s, "/Users/[redacted]");
@@ -1211,5 +1215,16 @@ mod tests {
         assert!(!formatted.contains("/home/rei"));
         assert!(formatted.contains("Lumen Diagnostics Report"));
         assert!(formatted.contains("[PASS] Active Account (account) - 5 ms"));
+    }
+
+    #[test]
+    fn test_redact_url_userinfo() {
+        let raw = "Proxy error via http://alice:SuperSecret!@10.0.0.5:8080 and socks5h://bob@example.com:1080/path";
+        let redacted = redact_sensitive_text(raw);
+        assert!(!redacted.contains("alice"));
+        assert!(!redacted.contains("SuperSecret!"));
+        assert!(!redacted.contains("bob@"));
+        assert!(redacted.contains("http://[redacted]@10.0.0.5:8080"));
+        assert!(redacted.contains("socks5h://[redacted]@example.com:1080/path"));
     }
 }

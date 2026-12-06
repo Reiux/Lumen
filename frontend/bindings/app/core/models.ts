@@ -460,6 +460,8 @@ export class Preferences {
     "recentAlbums": string[];
     "autoCheckUpdates": boolean;
     "lastUpdateCheck": number;
+    "autoUpdateIntervalHours"?: number;
+    "lastSeenVersion"?: string;
     "scheduleEnabled"?: boolean;
     "scheduleStartHour"?: number;
     "scheduleEndHour"?: number;
@@ -540,8 +542,8 @@ export class Preferences {
         if (!("recentAlbums" in $$source)) {
             this["recentAlbums"] = [];
         }
-        if (!("auto_check_updates" in $$source)) {
-            this["auto_check_updates"] = false;
+        if (!("autoCheckUpdates" in $$source)) {
+            this["autoCheckUpdates"] = false;
         }
         if (!("lastUpdateCheck" in $$source)) {
             this["lastUpdateCheck"] = 0;

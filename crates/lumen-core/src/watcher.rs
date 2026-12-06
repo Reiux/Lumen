@@ -136,6 +136,9 @@ fn should_watch_path_with_configs(
         .collect();
 
     let matched = find_deepest_watched_root(&norm_path, &norm_configs);
+    if !folder_configs.is_empty() && matched.is_none() {
+        return false;
+    }
     if let Some((norm_root, include_subfolders, rules)) = matched {
         if !*include_subfolders {
             match norm_path.parent() {
@@ -261,7 +264,16 @@ impl FolderWatcher {
                             filters.exclude_regex.as_ref(),
                             None,
                         ) {
-                            let _ = tx.blocking_send(path);
+                            match tx.try_send(path) {
+                                Ok(()) => {}
+                                Err(tokio::sync::mpsc::error::TrySendError::Full(dropped)) => {
+                                    tracing::warn!(
+                                        "Watcher event channel full; dropping event for '{}'",
+                                        dropped.display()
+                                    );
+                                }
+                                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {}
+                            }
                         }
                     }
                 }
@@ -270,20 +282,32 @@ impl FolderWatcher {
 
         // Add monitored folders
         let mut watch_errors = Vec::new();
+        let mut watch_successes = 0usize;
+        let total_configured;
         {
             let configs = folder_configs.lock().unwrap();
+            total_configured = configs.len();
             for (path, (recursive, _rules)) in configs.iter() {
                 let mode = if *recursive {
                     RecursiveMode::Recursive
                 } else {
                     RecursiveMode::NonRecursive
                 };
-                if let Err(e) = watcher.watch(path, mode) {
-                    watch_errors.push(format!("Failed to watch '{}': {}", path.display(), e));
+                match watcher.watch(path, mode) {
+                    Ok(()) => watch_successes += 1,
+                    Err(e) => {
+                        watch_errors.push(format!("Failed to watch '{}': {}", path.display(), e));
+                    }
                 }
             }
         }
         *self.last_watch_errors.lock().unwrap() = watch_errors.clone();
+
+        if total_configured > 0 && watch_successes == 0 {
+            self.stop();
+            drop(watcher);
+            return Err(watch_errors.join("; "));
+        }
 
         self.watcher = Some(watcher);
         let (stop_tx, mut stop_rx) = tokio::sync::broadcast::channel::<()>(1);
@@ -770,5 +794,42 @@ mod tests {
             None,
             Some(100)
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_watcher_rejects_symlinked_subdir_pointing_outside_root() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("Watched");
+        let outside = tmp.path().join("Outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let outside_img = outside.join("secret.jpg");
+        fs::write(&outside_img, b"secret").unwrap();
+
+        let sym_sub = root.join("linked_out");
+        std::os::unix::fs::symlink(&outside, &sym_sub).unwrap();
+
+        let via_symlink = sym_sub.join("secret.jpg");
+        assert!(!should_watch_path(
+            &via_symlink,
+            std::slice::from_ref(&root),
+            true,
+            ""
+        ));
+    }
+
+    #[test]
+    fn test_watcher_start_tears_down_when_all_folders_fail() {
+        let tmp = TempDir::new().unwrap();
+        let missing = tmp.path().join("does_not_exist");
+        let mut fw = FolderWatcher::new(Duration::from_millis(50));
+        fw.add_folder(missing, true).unwrap();
+
+        let err = fw.start(|_| {}).unwrap_err();
+        assert!(err.contains("Failed to watch"));
+        assert!(fw.watcher.is_none());
+        assert!(fw.stop_tx.is_none());
     }
 }

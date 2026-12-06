@@ -805,6 +805,7 @@
     "verifiedSummary": "Package {name} verified ({digest})",
     "installRestart": "Install & Restart",
     "installing": "Installing...",
+    "done": "Done",
     "retryDownload": "Retry",
     "downloadManually": "Download manually on GitHub",
     "installReadyNotice": "Update ready at {path}"

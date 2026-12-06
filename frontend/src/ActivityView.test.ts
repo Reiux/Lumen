@@ -296,4 +296,67 @@ describe('ActivityView', () => {
 
     wrapper.unmount()
   })
+
+  it('preserves real userMessage and suggestedAction for FILE_UNREADABLE, RATE_LIMITED, and NETWORK_TIMEOUT when mockState.enabled is false', async () => {
+    mockGetProblemLogs.mockResolvedValueOnce([
+      {
+        id: 'real-1',
+        timestamp: new Date().toISOString(),
+        level: 'ERROR',
+        category: 'Upload',
+        runId: 'run-2',
+        fileName: 'corrupt.heic',
+        filePath: '/photos/corrupt.heic',
+        reasonCode: 'FILE_UNREADABLE',
+        userMessage: 'Real permission denied reading file',
+        suggestedAction: 'Check file permissions on disk',
+      },
+      {
+        id: 'real-2',
+        timestamp: new Date().toISOString(),
+        level: 'ERROR',
+        category: 'Upload',
+        runId: 'run-2',
+        fileName: 'clip.mp4',
+        filePath: '/photos/clip.mp4',
+        reasonCode: 'RATE_LIMITED',
+        userMessage: 'Real HTTP 429 throttle from API',
+        suggestedAction: 'Wait 60 seconds before retrying',
+      },
+      {
+        id: 'real-3',
+        timestamp: new Date().toISOString(),
+        level: 'WARN',
+        category: 'Upload',
+        runId: 'run-2',
+        fileName: 'photo.jpg',
+        filePath: '/photos/photo.jpg',
+        reasonCode: 'NETWORK_TIMEOUT',
+        userMessage: 'Real socket read timed out after 30s',
+        suggestedAction: 'Verify your internet connection and retry',
+      },
+    ])
+
+    const wrapper = mount(ActivityView, {
+      global: {
+        plugins: [i18n],
+      },
+    })
+
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('Real permission denied reading file')
+    expect(text).toContain('Check file permissions on disk')
+    expect(text).toContain('Wait 60 seconds before retrying')
+    expect(text).toContain('Real socket read timed out after 30s')
+    expect(text).toContain('Verify your internet connection and retry')
+
+    // Mock strings must NOT appear when mockState.enabled is false
+    expect(text).not.toContain('Unrecognized codec header or invalid EXIF stream.')
+    expect(text).not.toContain('Resource temporarily locked by another local process.')
+    expect(text).not.toContain('Close other applications accessing this file and retry.')
+
+    wrapper.unmount()
+  })
 })

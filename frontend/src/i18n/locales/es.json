@@ -805,6 +805,7 @@
     "verifiedSummary": "Paquete {name} verificado ({digest})",
     "installRestart": "Instalar y reiniciar",
     "installing": "Instalando...",
+    "done": "Listo",
     "retryDownload": "Reintentar",
     "downloadManually": "Descargar manualmente en GitHub",
     "installReadyNotice": "Actualización lista en {path}"

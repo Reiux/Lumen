@@ -38,6 +38,7 @@ import {
   setSaver,
   setNotifyOnComplete,
   setTimestampSource,
+  setMinimizeToTray,
   type TimestampSource,
 } from './utils/configStore'
 import { useDialogFocusTrap } from './utils/useDialogFocusTrap'
@@ -398,6 +399,7 @@ onMounted(async () => {
     lastCommittedSpeedLimit = settings.value.uploadSpeedLimitKBps
     preferencesState.useQuota = settings.value.useQuota
     preferencesState.saver = settings.value.saver
+    preferencesState.minimizeToTray = settings.value.minimizeToTray
   } catch (err) {
     console.error('Failed to load settings:', err)
   } finally {
@@ -742,7 +744,7 @@ watch(() => settings.value.minimizeToTray, (newValue, oldValue) => {
   if (isKeySuppressed('minimizeToTray')) return
   saveSetting(
     'minimizeToTray',
-    () => ConfigManager.SetMinimizeToTray(newValue),
+    () => setMinimizeToTray(newValue),
     () => { settings.value.minimizeToTray = oldValue },
   )
 })

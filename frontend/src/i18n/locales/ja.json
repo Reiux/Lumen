@@ -125,6 +125,7 @@
     "verifiedSummary": "パッケージ {name} を検証しました ({digest})",
     "installRestart": "インストールして再起動",
     "installing": "インストール中...",
+    "done": "完了",
     "retryDownload": "再試行",
     "downloadManually": "GitHub で手動ダウンロード",
     "installReadyNotice": "アップデートの準備完了: {path}"

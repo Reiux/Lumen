@@ -13,10 +13,11 @@ pub struct MatugenStatus {
 pub mod linux {
     use super::*;
     use std::fs;
+    use std::io::Read;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
     use tauri::{AppHandle, Emitter};
 
@@ -198,6 +199,14 @@ pub mod linux {
             return;
         }
         let clean_key = raw_key.trim_start_matches("--md-sys-color-").to_lowercase();
+        if clean_key.is_empty()
+            || clean_key.len() > 64
+            || !clean_key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        {
+            return;
+        }
         let underscored = clean_key.replace('-', "_");
         let hyphenated = clean_key.replace('_', "-");
         map.insert(underscored, hex.to_string());
@@ -224,25 +233,93 @@ pub mod linux {
         generate_colors_from_wallpaper_for_mode(wp, true)
     }
 
+    const MATUGEN_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+
     pub fn generate_colors_from_wallpaper_for_mode(
         wp: &Path,
         prefer_dark: bool,
     ) -> Option<HashMap<String, String>> {
         let dummy_cfg = tempfile::NamedTempFile::new().ok()?;
         fs::write(dummy_cfg.path(), "[config]\n\n[templates]\n").ok()?;
-        let output = Command::new("matugen")
+        let mut child = Command::new("matugen")
             .arg("-c")
             .arg(dummy_cfg.path())
             .args(["image", "-j", "hex", "--dry-run", "--"])
             .arg(wp)
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
             .ok()?;
 
-        if output.status.success() {
-            let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+        let stdout = child.stdout.take()?;
+        let reader_handle = std::thread::spawn(move || -> Option<Vec<u8>> {
+            let mut buf = Vec::new();
+            stdout
+                .take(MAX_COLOR_FILE_BYTES + 1)
+                .read_to_end(&mut buf)
+                .ok()?;
+            if buf.len() as u64 > MAX_COLOR_FILE_BYTES {
+                return None;
+            }
+            Some(buf)
+        });
+
+        let deadline = Instant::now() + MATUGEN_COMMAND_TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        tracing::warn!(
+                            "matugen timed out after {:?}; terminating subprocess",
+                            MATUGEN_COMMAND_TIMEOUT
+                        );
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+
+        let Some(status) = status else {
+            let _ = reader_handle.join();
+            return None;
+        };
+        let stdout_bytes = reader_handle.join().ok().flatten()?;
+        if status.success() {
+            let parsed: serde_json::Value = serde_json::from_slice(&stdout_bytes).ok()?;
             return parse_json_colors_for_mode(&parsed, prefer_dark);
         }
         None
+    }
+
+    fn collect_watch_dirs() -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut push_if_dir = |dir: PathBuf| {
+            if dir.is_dir() && !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        };
+
+        for p in get_candidate_paths() {
+            if let Some(parent) = p.parent() {
+                push_if_dir(parent.to_path_buf());
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let h = Path::new(&home);
+            push_if_dir(h.join(".local/state/quickshell/user/generated/wallpaper"));
+            push_if_dir(h.join(".local/state/quickshell/user/generated"));
+            push_if_dir(h.join(".config/matugen"));
+        }
+        dirs
     }
 
     pub fn init_watcher(app_handle: AppHandle) {
@@ -251,44 +328,15 @@ pub mod linux {
         }
 
         tauri::async_runtime::spawn(async move {
-            let color_file_paths = get_candidate_paths();
-            let active = tokio::task::spawn_blocking(|| {
-                find_active_color_source_for_mode(get_prefer_dark_mode())
-            })
-            .await
-            .ok()
-            .flatten();
-            let watch_dir = match active {
-                Some((ref p, _)) if color_file_paths.contains(p) => {
-                    p.parent().map(|d| d.to_path_buf())
-                }
-                _ => {
-                    if let Ok(home) = std::env::var("HOME") {
-                        let qs_wp_dir = Path::new(&home).join(".local/state/quickshell/user/generated/wallpaper");
-                        let qs = Path::new(&home).join(".local/state/quickshell/user/generated");
-                        let matugen_dir = Path::new(&home).join(".config/matugen");
-                        if qs_wp_dir.is_dir() {
-                            Some(qs_wp_dir)
-                        } else if qs.is_dir() {
-                            Some(qs)
-                        } else if matugen_dir.is_dir() {
-                            Some(matugen_dir)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                }
-            };
+            let watch_dirs = tokio::task::spawn_blocking(collect_watch_dirs)
+                .await
+                .unwrap_or_default();
 
-            let Some(dir) = watch_dir else {
+            if watch_dirs.is_empty() {
                 tracing::info!("No matugen directory found to watch for dynamic theming");
                 WATCHER_RUNNING.store(false, Ordering::SeqCst);
                 return;
-            };
-
-            tracing::info!("Starting Matugen dynamic theme watcher for: {:?}", dir);
+            }
 
             let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(10);
             let mut watcher = match RecommendedWatcher::new(
@@ -315,11 +363,25 @@ pub mod linux {
                 }
             };
 
-            if let Err(e) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
-                tracing::warn!("Failed to watch Matugen directory {:?}: {}", dir, e);
+            let mut watched_dirs = Vec::new();
+            for dir in &watch_dirs {
+                match watcher.watch(dir, RecursiveMode::NonRecursive) {
+                    Ok(()) => watched_dirs.push(dir.clone()),
+                    Err(e) => {
+                        tracing::warn!("Failed to watch Matugen directory {:?}: {}", dir, e);
+                    }
+                }
+            }
+
+            if watched_dirs.is_empty() {
                 WATCHER_RUNNING.store(false, Ordering::SeqCst);
                 return;
             }
+
+            tracing::info!(
+                "Starting Matugen dynamic theme watcher for: {:?}",
+                watched_dirs
+            );
 
             // Debounce loop
             while rx.recv().await.is_some() {
@@ -456,5 +518,28 @@ mod tests {
         linux::set_prefer_dark_mode(true);
         assert!(linux::get_prefer_dark_mode());
         linux::set_prefer_dark_mode(initial);
+    }
+
+    #[test]
+    fn test_rejects_invalid_color_keys() {
+        let long_key = "a".repeat(65);
+        let json_val = serde_json::json!({
+            "primary": "#112233",
+            "--md-sys-color-on_surface": "#445566",
+            "": "#112233",
+            "bad key!": "#112233",
+            "bad;css:injection": "#112233",
+            "bad.key": "#112233",
+            long_key: "#112233",
+        });
+        let parsed = linux::parse_json_colors(&json_val).unwrap();
+        assert_eq!(parsed.get("primary").unwrap(), "#112233");
+        assert_eq!(parsed.get("on_surface").unwrap(), "#445566");
+        assert_eq!(parsed.get("on-surface").unwrap(), "#445566");
+        assert!(!parsed.contains_key(""));
+        assert!(!parsed.contains_key("bad key!"));
+        assert!(!parsed.contains_key("bad;css:injection"));
+        assert!(!parsed.contains_key("bad.key"));
+        assert!(!parsed.contains_key(&"a".repeat(65)));
     }
 }

@@ -1202,7 +1202,7 @@ pub async fn sync_folder_to_album<F>(
     include_subfolders: bool,
     filter_unsupported: bool,
     exclude_pattern: &str,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     mut progress_cb: F,
 ) -> Result<AlbumSyncResult, AlbumError>
 where
@@ -1251,7 +1251,7 @@ where
         ..Default::default()
     };
     let folder_owned = folder_path.to_path_buf();
-    let scan_cancel = Arc::new(AtomicBool::new(cancel.load(Ordering::Relaxed)));
+    let scan_cancel = Arc::clone(cancel);
     let files = tokio::task::spawn_blocking(move || {
         crate::scanner::scan_media_files(&folder_owned, &scan_opts, scan_cancel)
     })
@@ -1524,7 +1524,7 @@ mod tests {
             deleted_keys: Mutex::new(Vec::new()),
         });
         let reg = AlbumRegistry::in_memory();
-        let cancel = AtomicBool::new(false);
+        let cancel = Arc::new(AtomicBool::new(false));
         let mut events = Vec::new();
 
         let res = sync_folder_to_album(
@@ -1580,7 +1580,7 @@ mod tests {
         let reg = AlbumRegistry::in_memory();
         reg.upsert_tracked("alice@example.com", "Old Trip", "AF1Qip_deleted_album").unwrap();
 
-        let cancel = AtomicBool::new(false);
+        let cancel = Arc::new(AtomicBool::new(false));
         let res = sync_folder_to_album(
             api.clone(),
             &reg,
@@ -1629,7 +1629,7 @@ mod tests {
             deleted_keys: Mutex::new(Vec::new()),
         });
         let reg = AlbumRegistry::in_memory();
-        let cancel = AtomicBool::new(true);
+        let cancel = Arc::new(AtomicBool::new(true));
 
         let res = sync_folder_to_album(
             api.clone(),

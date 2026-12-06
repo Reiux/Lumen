@@ -206,6 +206,12 @@ fn secure_copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
             "Source path is not a regular file",
         ));
     }
+    if meta.len() > 5 * 1024 * 1024 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Source file exceeds maximum allowed size (5 MB)",
+        ));
+    }
     let bytes = fs::read(src)?;
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -1421,5 +1427,18 @@ preferences:
         // Exactly 32 accepted
         cfg.exclude_patterns.pop();
         assert!(validate_folder_rules(&cfg).is_ok());
+    }
+
+    #[test]
+    fn test_secure_copy_file_rejects_oversized_file() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("huge.bin");
+        let dst = dir.path().join("huge.copy");
+        let f = fs::File::create(&src).unwrap();
+        f.set_len(5 * 1024 * 1024 + 1).unwrap();
+
+        let err = secure_copy_file(&src, &dst).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!dst.exists());
     }
 }

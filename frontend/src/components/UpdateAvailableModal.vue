@@ -38,6 +38,7 @@ const emit = defineEmits<{
 const dialogCardRef = ref<HTMLElement | null>(null)
 const updaterState = ref<UpdaterState>('idle')
 const isInstalling = ref(false)
+const installCompleted = ref(false)
 const isCancelling = ref(false)
 
 useDialogFocusTrap(() => Boolean(props.modelValue && props.updateInfo), dialogCardRef, {
@@ -121,6 +122,7 @@ const effectiveReleaseUrl = computed(() => {
 function resetTransientState() {
   updaterState.value = 'idle'
   isInstalling.value = false
+  installCompleted.value = false
   isCancelling.value = false
   downloadPercent.value = 0
   downloadedBytes.value = 0
@@ -136,6 +138,9 @@ watch(
   async ([open, info]) => {
     if (!open) {
       detachProgressListener()
+      if (installCompleted.value) {
+        resetTransientState()
+      }
       return
     }
     attachProgressListener()
@@ -210,6 +215,7 @@ async function startDownload() {
   if (!tag) return
 
   updaterState.value = 'downloading'
+  installCompleted.value = false
   isCancelling.value = false
   errorMessage.value = ''
   installNotice.value = ''
@@ -249,11 +255,14 @@ async function cancelDownload() {
 }
 
 async function installAndRestart() {
-  if (isInstalling.value) return
+  if (isInstalling.value || installCompleted.value) return
   isInstalling.value = true
   errorMessage.value = ''
   try {
     const res = await ConfigManager.InstallDownloadedUpdate()
+    if (!res.shouldExit) {
+      installCompleted.value = true
+    }
     if (res.action === 'opened_package' || res.action === 'revealed_in_folder') {
       installNotice.value = res.message || t('updater.installReadyNotice', { path: res.targetPath })
       toast.success(installNotice.value)
@@ -520,6 +529,7 @@ function openDownload() {
               <!-- Verified Actions -->
               <template v-else-if="updaterState === 'verified'">
                 <M3Button
+                  v-if="!installCompleted"
                   variant="text"
                   size="s"
                   :disabled="isInstalling"
@@ -528,6 +538,16 @@ function openDownload() {
                   {{ t('updater.later') }}
                 </M3Button>
                 <M3Button
+                  v-if="installCompleted"
+                  variant="filled"
+                  size="s"
+                  icon="check"
+                  @click="close"
+                >
+                  {{ t('updater.done') }}
+                </M3Button>
+                <M3Button
+                  v-else
                   variant="filled"
                   size="s"
                   icon="restart_alt"

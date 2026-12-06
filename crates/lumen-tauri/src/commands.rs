@@ -80,6 +80,7 @@ pub struct AppState {
     pub is_album_syncing: Arc<AtomicBool>,
     pub update_download_cancel: Arc<AtomicBool>,
     pub is_update_downloading: Arc<AtomicBool>,
+    pub is_update_installing: Arc<AtomicBool>,
     pub verified_update: Arc<std::sync::Mutex<Option<VerifiedUpdateArtifact>>>,
     pub run_seq: Arc<std::sync::atomic::AtomicU64>,
     pub log_seq: Arc<std::sync::atomic::AtomicU64>,
@@ -273,10 +274,13 @@ pub fn get_accounts(state: tauri::State<AppState>) -> AccountsState {
     for cred in &cfg.account.credentials {
         if let Some((_, email)) = url::form_urlencoded::parse(cred.as_bytes()).find(|(k, _)| k == "Email") {
             let email_str = email.into_owned();
-            if !accounts.iter().any(|a: &AccountSummary| a.email == email_str) {
+            if !accounts
+                .iter()
+                .any(|a: &AccountSummary| a.email.eq_ignore_ascii_case(&email_str))
+            {
                 accounts.push(AccountSummary {
                     email: email_str,
-                    needs_token_binding: false,
+                    needs_token_binding: credential_needs_token_binding(cred.clone()),
                 });
             }
         }
@@ -518,6 +522,32 @@ pub fn get_launch_on_startup(_state: tauri::State<AppState>) -> bool {
     is_launch_on_startup_active()
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn refuse_if_symlink(path: &Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(format!("Refusing to overwrite symlink at {}", path.display()));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_linux_launch_path() -> Result<PathBuf, String> {
+    if let Some(appimage) = std::env::var("APPIMAGE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        let p = PathBuf::from(&appimage);
+        if p.is_absolute() && p.is_file() {
+            return Ok(p);
+        }
+    }
+    std::env::current_exe().map_err(|e| e.to_string())
+}
+
 fn apply_launch_on_startup_os(v: bool, minimized: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -550,6 +580,7 @@ fn apply_launch_on_startup_os(v: bool, minimized: bool) -> Result<(), String> {
             })?;
         let launch_agents = std::path::PathBuf::from(&home).join("Library").join("LaunchAgents");
         let plist_path = launch_agents.join(format!("{}.plist", LAUNCH_AGENT_LABEL));
+        refuse_if_symlink(&plist_path)?;
         if v {
             std::fs::create_dir_all(&launch_agents).map_err(|e| e.to_string())?;
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -587,13 +618,10 @@ fn apply_launch_on_startup_os(v: bool, minimized: bool) -> Result<(), String> {
             std::path::PathBuf::from(".config").join("autostart")
         };
         let desktop_file = autostart_dir.join(AUTOSTART_DESKTOP_FILENAME);
+        refuse_if_symlink(&desktop_file)?;
         if v {
             std::fs::create_dir_all(&autostart_dir).map_err(|e| e.to_string())?;
-            let launch_path = std::env::var("APPIMAGE")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .map(std::path::PathBuf::from)
-                .unwrap_or(std::env::current_exe().map_err(|e| e.to_string())?);
+            let launch_path = resolve_linux_launch_path()?;
             let escaped_exe = launch_path
                 .to_string_lossy()
                 .chars()
@@ -1013,6 +1041,7 @@ pub async fn sync_folder_to_album(
     let recursive = include_subfolders.unwrap_or(cfg.preferences.recursive);
     let filter_unsupported = !cfg.preferences.disable_unsupported_files_filter;
 
+    let cancel_flag = state.album_sync_cancel.clone();
     core_sync_folder_to_album(
         Arc::new(api),
         &state.album_registry,
@@ -1023,7 +1052,7 @@ pub async fn sync_folder_to_album(
         recursive,
         filter_unsupported,
         &cfg.preferences.exclude_pattern,
-        &state.album_sync_cancel,
+        &cancel_flag,
         |progress| {
             let _ = app.emit("album-sync:progress", &progress);
         },
@@ -1567,12 +1596,12 @@ pub async fn start_external_browser_sign_in(
     let token = match session.wait_for_google_auth_cookies().await {
         Ok(t) => t,
         Err(e) => {
-            session.close();
+            session.close_async().await;
             return Err(e.to_string());
         }
     };
 
-    let close_ok = session.close();
+    let close_ok = session.close_async().await;
     if !close_ok {
         let _ = app.emit("browser-signin:close-failed", ());
     }
@@ -1653,7 +1682,7 @@ pub fn get_log_entries(
     level_filter: String,
     state: tauri::State<AppState>,
 ) -> Vec<LogEntry> {
-    let logs = state.logs.read().unwrap();
+    let logs = state.logs.read().unwrap_or_else(|e| e.into_inner());
     let filter = level_filter.to_uppercase();
     logs.iter()
         .rev()
@@ -1666,7 +1695,7 @@ pub fn get_log_entries(
 #[tauri::command]
 pub fn get_problem_logs(state: tauri::State<AppState>) -> Vec<LogEntry> {
     let mut out: Vec<LogEntry> = {
-        let logs = state.logs.read().unwrap();
+        let logs = state.logs.read().unwrap_or_else(|e| e.into_inner());
         logs.iter()
             .rev()
             .filter(|e| e.level == "WARN" || e.level == "ERROR")
@@ -1717,7 +1746,7 @@ pub fn get_problem_logs(state: tauri::State<AppState>) -> Vec<LogEntry> {
 
 #[tauri::command]
 pub fn clear_log_entries(state: tauri::State<AppState>) {
-    state.logs.write().unwrap().clear();
+    state.logs.write().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 #[tauri::command]
@@ -1725,7 +1754,7 @@ pub fn clear_problem_logs(app: AppHandle, state: tauri::State<AppState>) {
     state
         .logs
         .write()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .retain(|e| e.level != "WARN" && e.level != "ERROR");
     if let Some(ref hist) = state.backup_history {
         let _ = hist.clear_problems(None);
@@ -1735,7 +1764,7 @@ pub fn clear_problem_logs(app: AppHandle, state: tauri::State<AppState>) {
 
 #[tauri::command]
 pub fn export_logs(format: String, state: tauri::State<AppState>) -> String {
-    let logs = state.logs.read().unwrap();
+    let logs = state.logs.read().unwrap_or_else(|e| e.into_inner());
     if format.to_lowercase() == "json" {
         serde_json::to_string_pretty(&*logs).unwrap_or_default()
     } else {
@@ -1935,6 +1964,9 @@ pub async fn download_update(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<DownloadedUpdateInfo, String> {
+    if state.is_update_installing.load(Ordering::SeqCst) {
+        return Err("An update installation is currently in progress.".to_string());
+    }
     if state
         .is_update_downloading
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -1943,6 +1975,9 @@ pub async fn download_update(
         return Err("An update download is already in progress.".to_string());
     }
     let _guard = AtomicFlagResetGuard(state.is_update_downloading.clone());
+    if state.is_update_installing.load(Ordering::SeqCst) {
+        return Err("An update installation is currently in progress.".to_string());
+    }
     state.update_download_cancel.store(false, Ordering::SeqCst);
     {
         let mut slot = state.verified_update.lock().unwrap_or_else(|e| e.into_inner());
@@ -1995,6 +2030,21 @@ pub async fn install_downloaded_update(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<UpdateInstallResult, String> {
+    if state.is_update_downloading.load(Ordering::SeqCst) {
+        return Err("An update download is currently in progress.".to_string());
+    }
+    if state
+        .is_update_installing
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("An update installation is already in progress.".to_string());
+    }
+    let _guard = AtomicFlagResetGuard(state.is_update_installing.clone());
+    if state.is_update_downloading.load(Ordering::SeqCst) {
+        return Err("An update download is currently in progress.".to_string());
+    }
+
     let artifact = {
         let mut slot = state.verified_update.lock().unwrap_or_else(|e| e.into_inner());
         slot.take()
@@ -2218,19 +2268,24 @@ pub fn execute_upload_inner_with_source(
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        let mut pending = state
-            .pending_watch_files
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        pending.push(PendingUploadBatch {
-            files,
-            is_watched,
-            notify_watch_detected,
-            dry_run_override,
-            recursive_override,
-            source,
-            account_override,
-        });
+        {
+            let mut pending = state
+                .pending_watch_files
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.push(PendingUploadBatch {
+                files,
+                is_watched,
+                notify_watch_detected,
+                dry_run_override,
+                recursive_override,
+                source,
+                account_override,
+            });
+        }
+        if !state.is_uploading.load(Ordering::SeqCst) {
+            drain_ready_pending_batches(&app, &state);
+        }
         return Ok(());
     }
 
@@ -2402,6 +2457,7 @@ pub fn execute_upload_inner_with_source(
     let state_for_drain = state.clone();
 
     tokio::spawn(async move {
+        let _upload_guard = AtomicFlagResetGuard(is_uploading_flag.clone());
         // Classify work
         let path_bufs: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
         let scan_opts = ScanOptions {
@@ -2464,7 +2520,7 @@ pub fn execute_upload_inner_with_source(
                     let _ = app_clone.emit("scan:cancelled", ());
                 }
                 let _ = app_clone.emit("uploadStop", ());
-                is_uploading_flag.store(false, Ordering::SeqCst);
+                drop(_upload_guard);
                 crate::tray::reset_upload_progress(&app_clone);
                 spawn_drain_pending_watch_files(app_clone.clone(), state_for_drain.clone());
                 return;
@@ -2512,7 +2568,7 @@ pub fn execute_upload_inner_with_source(
             });
             if items.is_empty() {
                 let _ = app_clone.emit("uploadStop", ());
-                is_uploading_flag.store(false, Ordering::SeqCst);
+                drop(_upload_guard);
                 crate::tray::reset_upload_progress(&app_clone);
                 spawn_drain_pending_watch_files(app_clone.clone(), state_for_drain.clone());
                 return;
@@ -2541,7 +2597,9 @@ pub fn execute_upload_inner_with_source(
             upload_speed_limit_kbps: cfg.preferences.upload_speed_limit_kbps,
             album_name,
             album_auto_mode,
-            custom_endpoint_base: std::env::var("LUMEN_API_ENDPOINT").ok(),
+            custom_endpoint_base: std::env::var("LUMEN_API_ENDPOINT")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
             dry_run: effective_dry_run,
             schedule_enabled: cfg.preferences.schedule_enabled,
             schedule_start_hour: cfg.preferences.schedule_start_hour,
@@ -2752,7 +2810,7 @@ pub fn execute_upload_inner_with_source(
                                 ..Default::default()
                             };
                             {
-                                let mut log_guard = logs.write().unwrap();
+                                let mut log_guard = logs.write().unwrap_or_else(|e| e.into_inner());
                                 log_guard.push(log_entry.clone());
                                 const MAX_LOGS: usize = 5000;
                                 if log_guard.len() > MAX_LOGS {
@@ -2911,7 +2969,7 @@ pub fn execute_upload_inner_with_source(
         }
 
         let _ = app_clone.emit("uploadStop", ());
-        is_uploading_flag.store(false, Ordering::SeqCst);
+        drop(_upload_guard);
         crate::tray::reset_upload_progress(&app_clone);
 
         spawn_drain_pending_watch_files(app_clone.clone(), state_for_drain.clone());
@@ -3637,13 +3695,10 @@ pub fn set_context_menu_enabled(enabled: bool) -> Result<(), String> {
                 .to_string()
         })?;
         let desktop_file = dir.join(CONTEXT_MENU_DESKTOP_FILENAME);
+        refuse_if_symlink(&desktop_file)?;
         if enabled {
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let launch_path = std::env::var("APPIMAGE")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .map(PathBuf::from)
-                .unwrap_or(std::env::current_exe().map_err(|e| e.to_string())?);
+            let launch_path = resolve_linux_launch_path()?;
             let escaped_exe = launch_path
                 .to_string_lossy()
                 .chars()
@@ -3822,7 +3877,7 @@ pub async fn clear_backup_history(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<usize, String> {
-    state.logs.write().unwrap().clear();
+    state.logs.write().unwrap_or_else(|e| e.into_inner()).clear();
     let count = if let Some(hist) = state.backup_history.clone() {
         tokio::task::spawn_blocking(move || hist.clear_history(None))
             .await
@@ -3841,16 +3896,46 @@ pub fn reveal_in_folder(file_path: String, app: AppHandle) -> Result<(), String>
     if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
         return Err("Invalid file path".to_string());
     }
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return Err("UNC paths are not allowed".to_string());
+    }
     let p = Path::new(trimmed);
+    if !p.is_absolute() {
+        return Err("File path must be absolute".to_string());
+    }
+    #[cfg(windows)]
+    if p.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::Prefix(prefix)
+                if matches!(
+                    prefix.kind(),
+                    std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)
+                )
+        )
+    }) {
+        return Err("UNC paths are not allowed".to_string());
+    }
     if std::fs::symlink_metadata(p).is_ok() {
         return app.opener().reveal_item_in_dir(p).map_err(|e| e.to_string());
     }
     if let Some(parent) = p.parent() {
-        if parent.is_dir() {
-            return app
-                .opener()
-                .open_path(parent.to_string_lossy().as_ref(), None::<&str>)
-                .map_err(|e| e.to_string());
+        if let Ok(parent_meta) = std::fs::symlink_metadata(parent) {
+            if parent_meta.is_dir() && !parent_meta.file_type().is_symlink() {
+                #[cfg(target_os = "macos")]
+                if parent
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.to_ascii_lowercase().ends_with(".app"))
+                    .unwrap_or(false)
+                {
+                    return Err("Refusing to open macOS application bundle".to_string());
+                }
+                return app
+                    .opener()
+                    .open_path(parent.to_string_lossy().as_ref(), None::<&str>)
+                    .map_err(|e| e.to_string());
+            }
         }
     }
     Err("File or parent folder no longer exists on disk".to_string())
@@ -4073,6 +4158,115 @@ pub async fn scan_reclaimable_space(
     .map_err(|e| format!("Reclaimable space scan task failed: {}", e))?
 }
 
+fn decode_standard_base64(input: &str) -> Result<Vec<u8>, String> {
+    let bytes = input.trim().as_bytes();
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !bytes.len().is_multiple_of(4) {
+        return Err("Invalid base64 length".to_string());
+    }
+    let val = |b: u8| -> Result<u8, String> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(format!("Invalid base64 character '{}'", b as char)),
+        }
+    };
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let is_last = (idx + 1) * 4 == bytes.len();
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        if chunk[2] == b'=' {
+            if !is_last || chunk[3] != b'=' {
+                return Err("Invalid base64 padding".to_string());
+            }
+            out.push((a << 2) | (b >> 4));
+        } else if chunk[3] == b'=' {
+            if !is_last {
+                return Err("Invalid base64 padding".to_string());
+            }
+            let c = val(chunk[2])?;
+            out.push((a << 2) | (b >> 4));
+            out.push((b << 4) | (c >> 2));
+        } else {
+            let c = val(chunk[2])?;
+            let d = val(chunk[3])?;
+            out.push((a << 2) | (b >> 4));
+            out.push((b << 4) | (c >> 2));
+            out.push((c << 6) | d);
+        }
+    }
+    Ok(out)
+}
+
+fn is_unc_path_str(raw: &str) -> bool {
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        return Path::new(raw).components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::Prefix(prefix)
+                    if matches!(
+                        prefix.kind(),
+                        std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..)
+                    )
+            )
+        });
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+fn is_root_or_top_level_dir(path: &Path) -> bool {
+    let stripped = strip_windows_verbatim_prefix(&path.to_string_lossy());
+    Path::new(&stripped).components().count() <= 2
+}
+
+fn validate_reclaim_allowed_root(raw: &str) -> Result<PathBuf, String> {
+    let clean = validate_non_empty_clean_path(raw, "folder path")?;
+    if is_unc_path_str(&clean) {
+        return Err("UNC paths are not allowed for folder path".to_string());
+    }
+    let p = PathBuf::from(&clean);
+    if !p.is_absolute() {
+        return Err("Folder path must be an absolute path".to_string());
+    }
+    if is_root_or_top_level_dir(&p) {
+        return Err(format!(
+            "Refusing to operate on filesystem root or top-level system directory '{}'",
+            p.display()
+        ));
+    }
+    let meta = std::fs::symlink_metadata(&p)
+        .map_err(|e| format!("Failed to inspect allowed root '{}': {}", p.display(), e))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "Allowed root '{}' cannot be a symbolic link",
+            p.display()
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(format!("Allowed root '{}' is not a directory", p.display()));
+    }
+    let canon = std::fs::canonicalize(&p)
+        .map_err(|e| format!("Failed to canonicalize allowed root '{}': {}", p.display(), e))?;
+    if is_unc_path_str(&canon.to_string_lossy()) || is_root_or_top_level_dir(&canon) {
+        return Err(format!(
+            "Refusing to operate on filesystem root or top-level system directory '{}'",
+            p.display()
+        ));
+    }
+    Ok(p)
+}
+
 #[tauri::command]
 pub async fn free_up_space(
     paths: Vec<String>,
@@ -4091,10 +4285,7 @@ pub async fn free_up_space(
         .collect::<Result<Vec<_>, _>>()?;
 
     let allowed_root = match folder_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(PathBuf::from(validate_non_empty_clean_path(
-            raw,
-            "folder path",
-        )?)),
+        Some(raw) => Some(validate_reclaim_allowed_root(raw)?),
         None => None,
     };
 
@@ -4117,9 +4308,46 @@ pub async fn free_up_space(
         Vec::new()
     };
 
+    let cfg = state.config_manager.get_config();
+    let cred = state
+        .config_manager
+        .get_credential_for_account(Some(&resolved_email))
+        .map_err(|e| format!("Could not retrieve credentials for {}: {}", resolved_email, e))?;
+
+    let api_opts = ApiOptions {
+        account: resolved_email.clone(),
+        proxy: cfg.preferences.proxy,
+        saver: cfg.preferences.saver,
+        use_quota: cfg.preferences.use_quota,
+        speed_limit_kbps: cfg.preferences.upload_speed_limit_kbps,
+        custom_endpoint_base: std::env::var("LUMEN_API_ENDPOINT")
+            .ok()
+            .filter(|s| !s.trim().is_empty()),
+    };
+    let mut api = Api::new(api_opts, &cred)
+        .map_err(|e| format!("Failed to initialize Google Photos API for {}: {}", resolved_email, e))?;
+    api.set_token_manager(TokenManager::new(&resolved_email));
+
+    let handle = tokio::runtime::Handle::current();
+
     tokio::task::spawn_blocking(move || {
+        let verify_remote = |sha1_b64: &str, _media_key: &str| -> Result<bool, String> {
+            let sha1_bytes = decode_standard_base64(sha1_b64)
+                .map_err(|e| format!("Invalid cached SHA-1 hash '{}': {}", sha1_b64, e))?;
+            let media_key = handle
+                .block_on(api.find_remote_media_by_hash(&sha1_bytes))
+                .map_err(|e| format!("Remote backup verification failed: {}", e))?;
+            Ok(media_key.is_some())
+        };
+
         if let Some(root) = allowed_root {
-            lumen_core::reclaim::free_up_space(&clean_paths, &resolved_email, &cache, Some(&root))
+            lumen_core::reclaim::free_up_space_with_remote_verifier(
+                &clean_paths,
+                &resolved_email,
+                &cache,
+                Some(&root),
+                verify_remote,
+            )
         } else {
             let (allowed_paths, pre_skipped, mut pre_errors) =
                 filter_paths_within_watched_roots(&clean_paths, &watched_roots)?;
@@ -4131,8 +4359,13 @@ pub async fn free_up_space(
                     errors: pre_errors,
                 });
             }
-            let mut res =
-                lumen_core::reclaim::free_up_space(&allowed_paths, &resolved_email, &cache, None)?;
+            let mut res = lumen_core::reclaim::free_up_space_with_remote_verifier(
+                &allowed_paths,
+                &resolved_email,
+                &cache,
+                None,
+                verify_remote,
+            )?;
             res.skipped_count = res.skipped_count.saturating_add(pre_skipped);
             pre_errors.extend(res.errors);
             res.errors = pre_errors;
@@ -4542,6 +4775,38 @@ mod tests {
 
         for other in ["v2.1.0", "v2.1.1", "v2.3.0", "", "   "] {
             assert_eq!(bundled_release_notes_for_tag(other), None);
+        }
+    }
+
+    #[test]
+    fn test_decode_standard_base64() {
+        assert_eq!(decode_standard_base64("").unwrap(), b"");
+        assert_eq!(decode_standard_base64("Zg==").unwrap(), b"f");
+        assert_eq!(decode_standard_base64("Zm8=").unwrap(), b"fo");
+        assert_eq!(decode_standard_base64("Zm9v").unwrap(), b"foo");
+        assert_eq!(
+            decode_standard_base64("qrvM3e7/").unwrap(),
+            vec![0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]
+        );
+        assert!(decode_standard_base64("abc").is_err());
+        assert!(decode_standard_base64("Zg==Zg==").is_err());
+        assert!(decode_standard_base64("!!!!").is_err());
+    }
+
+    #[test]
+    fn test_validate_reclaim_allowed_root_rejects_roots_and_unc() {
+        assert!(validate_reclaim_allowed_root("\\\\server\\share\\photos").is_err());
+        assert!(validate_reclaim_allowed_root("//server/share/photos").is_err());
+        assert!(validate_reclaim_allowed_root("relative/path").is_err());
+        #[cfg(unix)]
+        {
+            assert!(validate_reclaim_allowed_root("/").is_err());
+            assert!(validate_reclaim_allowed_root("/home").is_err());
+            assert!(validate_reclaim_allowed_root("/tmp").is_err());
+            let dir = tempfile::tempdir().unwrap();
+            let sub = dir.path().join("Photos");
+            std::fs::create_dir_all(&sub).unwrap();
+            assert!(validate_reclaim_allowed_root(sub.to_str().unwrap()).is_ok());
         }
     }
 }

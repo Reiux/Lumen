@@ -1,4 +1,5 @@
 // Compatibility layer replacing @wailsio/runtime with Tauri 2 underneath
+import { isSafeHttpUrl } from '../utils/markdown';
 
 interface TauriCoreApi {
   invoke?: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -217,6 +218,10 @@ export const Events = {
 
 export const Browser = {
   async OpenURL(url: string): Promise<void> {
+    if (!isSafeHttpUrl(url)) {
+      console.warn('Blocked unsafe URL in Browser.OpenURL:', url);
+      return;
+    }
     if (hasTauri()) {
       await tauriInvoke('open_url', { url });
       return;

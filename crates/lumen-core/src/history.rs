@@ -297,6 +297,15 @@ impl BackupHistory {
             )?;
         }
 
+        conn.execute_batch(
+            "UPDATE backup_runs
+             SET account_email = LOWER(account_email)
+             WHERE account_email != LOWER(account_email);
+             UPDATE backup_items
+             SET account_email = LOWER(account_email)
+             WHERE account_email != LOWER(account_email);",
+        )?;
+
         Ok(())
     }
 
@@ -433,7 +442,7 @@ impl BackupHistory {
         if let Some(ref acct) = query.account_email {
             let norm = normalize_account_email(acct);
             if !norm.is_empty() {
-                clauses.push(format!("LOWER(r.account_email) = ?{}", bind_values.len() + 1));
+                clauses.push(format!("r.account_email = ?{}", bind_values.len() + 1));
                 bind_values.push(Value::Text(norm));
             }
         }
@@ -517,7 +526,7 @@ impl BackupHistory {
         let limit_idx = page_binds.len() + 1;
         page_binds.push(Value::Integer(limit as i64));
         let offset_idx = page_binds.len() + 1;
-        page_binds.push(Value::Integer(query.offset as i64));
+        page_binds.push(Value::Integer(i64::try_from(query.offset).unwrap_or(i64::MAX)));
 
         let select_sql = format!(
             "SELECT r.id, r.account_email, r.album_name, r.source, r.status,
@@ -589,7 +598,7 @@ impl BackupHistory {
         let limit_idx = page_binds.len() + 1;
         page_binds.push(Value::Integer(effective_limit as i64));
         let offset_idx = page_binds.len() + 1;
-        page_binds.push(Value::Integer(offset as i64));
+        page_binds.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
 
         let select_sql = format!(
             "SELECT id, run_id, account_email, file_path, file_name, status,
@@ -647,7 +656,7 @@ impl BackupHistory {
                         media_key, error_message, skip_reason, album_name,
                         size_bytes, duration_ms, timestamp
                  FROM backup_items
-                 WHERE status = 'FAILED' AND problem_dismissed = 0 AND LOWER(account_email) = ?1
+                 WHERE status = 'FAILED' AND problem_dismissed = 0 AND account_email = ?1
                  ORDER BY timestamp DESC, id DESC
                  LIMIT ?2",
                 vec![Value::Text(norm), Value::Integer(effective_limit as i64)],
@@ -685,7 +694,7 @@ impl BackupHistory {
         let norm = account_email.map(normalize_account_email).unwrap_or_default();
         let updated = if !norm.is_empty() {
             conn.execute(
-                "UPDATE backup_items SET problem_dismissed = 1 WHERE status = 'FAILED' AND problem_dismissed = 0 AND LOWER(account_email) = ?1",
+                "UPDATE backup_items SET problem_dismissed = 1 WHERE status = 'FAILED' AND problem_dismissed = 0 AND account_email = ?1",
                 params![norm],
             )?
         } else {
@@ -702,11 +711,11 @@ impl BackupHistory {
         let norm = account_email.map(normalize_account_email).unwrap_or_default();
         let deleted = if !norm.is_empty() {
             let _ = conn.execute(
-                "DELETE FROM backup_items WHERE LOWER(account_email) = ?1",
+                "DELETE FROM backup_items WHERE account_email = ?1",
                 params![norm],
             )?;
             conn.execute(
-                "DELETE FROM backup_runs WHERE LOWER(account_email) = ?1",
+                "DELETE FROM backup_runs WHERE account_email = ?1",
                 params![norm],
             )?
         } else {
@@ -736,7 +745,7 @@ impl BackupHistory {
                         COALESCE(SUM(skipped_count), 0),
                         COALESCE(SUM(failed_count), 0)
                  FROM backup_runs
-                 WHERE LOWER(account_email) = ?1",
+                 WHERE account_email = ?1",
                 params![norm],
                 |r| {
                     Ok(BackupHistoryStats {
@@ -1131,5 +1140,82 @@ mod tests {
         assert!(hist.query_recent_problems(None, 50).unwrap().is_empty());
         // Failed item still accessible for run inspection & retry!
         assert_eq!(hist.get_failed_items_for_run("run-p").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_legacy_mixed_case_emails_normalized_and_offset_clamped() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("legacy_hist.db");
+        let now = now_epoch_ms();
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE backup_runs (
+                    id TEXT PRIMARY KEY,
+                    account_email TEXT NOT NULL DEFAULT '',
+                    album_name TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    status TEXT NOT NULL DEFAULT 'COMPLETED',
+                    total_count INTEGER NOT NULL DEFAULT 1,
+                    uploaded_count INTEGER NOT NULL DEFAULT 0,
+                    skipped_count INTEGER NOT NULL DEFAULT 0,
+                    failed_count INTEGER NOT NULL DEFAULT 1,
+                    total_bytes INTEGER NOT NULL DEFAULT 100,
+                    duration_ms INTEGER NOT NULL DEFAULT 10,
+                    started_at INTEGER NOT NULL,
+                    finished_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE backup_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL REFERENCES backup_runs(id) ON DELETE CASCADE,
+                    account_email TEXT NOT NULL DEFAULT '',
+                    file_path TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    media_key TEXT NOT NULL DEFAULT '',
+                    error_message TEXT NOT NULL DEFAULT '',
+                    skip_reason TEXT NOT NULL DEFAULT '',
+                    album_name TEXT NOT NULL DEFAULT '',
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    timestamp INTEGER NOT NULL,
+                    problem_dismissed INTEGER NOT NULL DEFAULT 0
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO backup_runs (id, account_email, started_at, finished_at) VALUES ('run-mixed', 'Alice@Example.COM', ?1, ?1)",
+                params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO backup_items (run_id, account_email, file_path, file_name, status, error_message, timestamp) VALUES ('run-mixed', 'Alice@Example.COM', '/a.jpg', 'a.jpg', 'FAILED', 'oops', ?1)",
+                params![now],
+            )
+            .unwrap();
+        }
+
+        let hist = BackupHistory::open(&db_path).unwrap();
+        let page = hist
+            .query_runs(&HistoryQuery {
+                account_email: Some("alice@example.com".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.total_runs, 1);
+        assert_eq!(page.runs[0].account_email, "alice@example.com");
+        assert_eq!(hist.query_recent_problems(Some("ALICE@example.com"), 10).unwrap().len(), 1);
+        assert_eq!(hist.stats(Some("alice@example.com")).unwrap().total_runs, 1);
+
+        // Extreme offset must clamp cleanly to i64::MAX without wrapping negative
+        let empty_page = hist
+            .query_runs(&HistoryQuery {
+                offset: usize::MAX,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(empty_page.runs.is_empty());
+        assert_eq!(empty_page.total_runs, 1);
     }
 }

@@ -36,7 +36,7 @@ pub struct Preferences {
     #[serde(default = "default_auto_update_interval_hours")]
     pub auto_update_interval_hours: u32,
     pub last_update_check: i64,
-    #[serde(default, rename = "last_seen_version")]
+    #[serde(default)]
     pub last_seen_version: String,
     #[serde(default)]
     pub schedule_enabled: bool,

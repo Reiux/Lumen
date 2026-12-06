@@ -125,6 +125,10 @@ onUnmounted(() => {
   if (countAnimationId) {
     cancelAnimationFrame(countAnimationId)
   }
+  if (cancelResetTimer) {
+    clearTimeout(cancelResetTimer)
+    cancelResetTimer = null
+  }
 })
 
 const threadsList = computed(() => {
@@ -191,6 +195,7 @@ function warningFiles(paths: string[]): string {
 }
 
 const isCancelling = ref(false)
+let cancelResetTimer: ReturnType<typeof setTimeout> | null = null
 
 async function handleCancel() {
   if (isCancelling.value) return
@@ -198,7 +203,11 @@ async function handleCancel() {
   try {
     await uploadManager.cancelUpload()
   } finally {
-    setTimeout(() => {
+    if (cancelResetTimer) {
+      clearTimeout(cancelResetTimer)
+    }
+    cancelResetTimer = setTimeout(() => {
+      cancelResetTimer = null
       isCancelling.value = false
     }, 600)
   }

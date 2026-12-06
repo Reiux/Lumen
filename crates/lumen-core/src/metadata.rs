@@ -997,6 +997,7 @@ fn parse_heic_meta_box<R: Read + Seek>(
     box_count: &mut usize,
     depth: usize,
 ) -> Option<i64> {
+    const MAX_EXIF_ITEMS_PER_META: usize = 32;
     if depth > MAX_ISOBMFF_DEPTH {
         return None;
     }
@@ -1007,6 +1008,7 @@ fn parse_heic_meta_box<R: Read + Seek>(
     }
 
     let mut exif_item_ids: Vec<u32> = Vec::new();
+    let mut seen_exif_ids: HashSet<u32> = HashSet::new();
     let mut iloc_map: HashMap<u32, IlocItem> = HashMap::new();
     let mut idat_range: Option<(u64, u64)> = None;
 
@@ -1021,7 +1023,14 @@ fn parse_heic_meta_box<R: Read + Seek>(
         };
         if child.box_type == *b"iinf" {
             if let Some(payload) = read_box_payload_bounded(reader, &child, MAX_EXIF_ITEM_BYTES) {
-                exif_item_ids.extend(parse_iinf_exif_item_ids(&payload));
+                for id in parse_iinf_exif_item_ids(&payload) {
+                    if exif_item_ids.len() >= MAX_EXIF_ITEMS_PER_META {
+                        break;
+                    }
+                    if seen_exif_ids.insert(id) {
+                        exif_item_ids.push(id);
+                    }
+                }
             }
         } else if child.box_type == *b"iloc" {
             if let Some(payload) = read_box_payload_bounded(reader, &child, MAX_EXIF_ITEM_BYTES) {
@@ -1586,6 +1595,110 @@ mod tests {
         assert_eq!(
             resolve_capture_timestamp(&plain_path, mtime_ts, TimestampSource::AutoMetadata),
             mtime_ts
+        );
+    }
+
+    #[test]
+    fn test_heic_duplicate_and_excessive_iinf_exif_items_bounded() {
+        let tiff = build_tiff_be_create_date_with_offset("2024:11:20 12:34:56", "+00:00");
+        let mut valid_exif_item = Vec::new();
+        valid_exif_item.extend_from_slice(&6u32.to_be_bytes());
+        valid_exif_item.extend_from_slice(b"Exif\0\0");
+        valid_exif_item.extend_from_slice(&tiff);
+
+        let ftyp = iso_box(b"ftyp", b"heic\0\0\0\0heicmif1");
+
+        let make_infe = |id: u16| {
+            let mut p = Vec::new();
+            p.extend_from_slice(&[2, 0, 0, 0]);
+            p.extend_from_slice(&id.to_be_bytes());
+            p.extend_from_slice(&0u16.to_be_bytes());
+            p.extend_from_slice(b"Exif");
+            p.extend_from_slice(b"Exif\0");
+            iso_box(b"infe", &p)
+        };
+
+        // Case 1: 60 duplicate entries for invalid item 1, followed by valid item 2.
+        // Deduplication ensures item 1 only consumes 1 slot (not 60), so item 2 is reached!
+        let mut iinf_dup = vec![0u8, 0, 0, 0];
+        iinf_dup.extend_from_slice(&61u16.to_be_bytes());
+        for _ in 0..60 {
+            iinf_dup.extend_from_slice(&make_infe(1));
+        }
+        iinf_dup.extend_from_slice(&make_infe(2));
+        let iinf_dup_box = iso_box(b"iinf", &iinf_dup);
+
+        let build_iloc_for = |item_id: u16, off: u32, len: u32| {
+            let mut p = Vec::new();
+            p.extend_from_slice(&[0, 0, 0, 0]);
+            p.push(0x44);
+            p.push(0x00);
+            p.extend_from_slice(&1u16.to_be_bytes());
+            p.extend_from_slice(&item_id.to_be_bytes());
+            p.extend_from_slice(&0u16.to_be_bytes());
+            p.extend_from_slice(&1u16.to_be_bytes());
+            p.extend_from_slice(&off.to_be_bytes());
+            p.extend_from_slice(&len.to_be_bytes());
+            iso_box(b"iloc", &p)
+        };
+
+        let iloc_dummy = build_iloc_for(2, 0, valid_exif_item.len() as u32);
+        let mut meta_dummy_p = vec![0, 0, 0, 0];
+        meta_dummy_p.extend_from_slice(&iinf_dup_box);
+        meta_dummy_p.extend_from_slice(&iloc_dummy);
+        let meta_dummy = iso_box(b"meta", &meta_dummy_p);
+
+        let exif_off = (ftyp.len() + meta_dummy.len() + 8) as u32;
+        let iloc_real = build_iloc_for(2, exif_off, valid_exif_item.len() as u32);
+        let mut meta_p = vec![0, 0, 0, 0];
+        meta_p.extend_from_slice(&iinf_dup_box);
+        meta_p.extend_from_slice(&iloc_real);
+        let meta_box = iso_box(b"meta", &meta_p);
+        let mdat_box = iso_box(b"mdat", &valid_exif_item);
+
+        let mut heic_dup = Vec::new();
+        heic_dup.extend_from_slice(&ftyp);
+        heic_dup.extend_from_slice(&meta_box);
+        heic_dup.extend_from_slice(&mdat_box);
+        let len_dup = heic_dup.len() as u64;
+        let expected = chrono::DateTime::parse_from_rfc3339("2024-11-20T12:34:56Z")
+            .unwrap()
+            .timestamp();
+        assert_eq!(
+            extract_heic_exif_timestamp(&mut Cursor::new(heic_dup), len_dup),
+            Some(expected)
+        );
+
+        // Case 2: 33 distinct Exif item IDs (1..=33), valid EXIF only at ID 33 (past cap of 32)
+        // Put mdat far enough or verify with iloc pointing past MAX_META_FALLBACK_BYTES?
+        // Actually fallback only scans inside `meta`, whereas `mdat` is outside `meta`, so fallback won't see `mdat`.
+        let mut iinf_excess = vec![0u8, 0, 0, 0];
+        iinf_excess.extend_from_slice(&33u16.to_be_bytes());
+        for id in 1u16..=33u16 {
+            iinf_excess.extend_from_slice(&make_infe(id));
+        }
+        let iinf_ex_box = iso_box(b"iinf", &iinf_excess);
+        let iloc_ex_dummy = build_iloc_for(33, 0, valid_exif_item.len() as u32);
+        let mut meta_ex_dummy_p = vec![0, 0, 0, 0];
+        meta_ex_dummy_p.extend_from_slice(&iinf_ex_box);
+        meta_ex_dummy_p.extend_from_slice(&iloc_ex_dummy);
+        let meta_ex_dummy = iso_box(b"meta", &meta_ex_dummy_p);
+
+        let ex_off = (ftyp.len() + meta_ex_dummy.len() + 8) as u32;
+        let iloc_ex_real = build_iloc_for(33, ex_off, valid_exif_item.len() as u32);
+        let mut meta_ex_p = vec![0, 0, 0, 0];
+        meta_ex_p.extend_from_slice(&iinf_ex_box);
+        meta_ex_p.extend_from_slice(&iloc_ex_real);
+        let meta_ex_box = iso_box(b"meta", &meta_ex_p);
+
+        let mut heic_ex = Vec::new();
+        heic_ex.extend_from_slice(&ftyp);
+        heic_ex.extend_from_slice(&meta_ex_box);
+        heic_ex.extend_from_slice(&mdat_box);
+        let len_ex = heic_ex.len() as u64;
+        assert_eq!(
+            extract_heic_exif_timestamp(&mut Cursor::new(heic_ex), len_ex),
+            None
         );
     }
 }

@@ -106,7 +106,7 @@ export const mockProblems: LogEntry[] = [
     category: 'Upload',
     runId: 'Run 2',
     fileName: 'Corrupt_Archive.raw',
-    filePath: '/home/rei/Pictures/Camera Roll 2026/Corrupt_Archive.raw',
+    filePath: '/home/user/Pictures/Camera Roll 2026/Corrupt_Archive.raw',
     outcome: 'FAILED',
     reasonCode: 'FILE_UNREADABLE',
     userMessage: 'Unrecognized codec header or invalid EXIF stream.',
@@ -120,7 +120,7 @@ export const mockProblems: LogEntry[] = [
     category: 'Upload',
     runId: 'Run 2',
     fileName: 'Video_Exceeds_Quota.mp4',
-    filePath: '/home/rei/Pictures/Camera Roll 2026/Video_Exceeds_Quota.mp4',
+    filePath: '/home/user/Pictures/Camera Roll 2026/Video_Exceeds_Quota.mp4',
     outcome: 'FAILED',
     reasonCode: 'RATE_LIMITED',
     userMessage: 'Google Photos storage quota exceeded for non-saver mode.',
@@ -134,7 +134,7 @@ export const mockProblems: LogEntry[] = [
     category: 'Upload',
     runId: 'Run 2',
     fileName: 'Locked_File.png',
-    filePath: '/home/rei/Pictures/Camera Roll 2026/Locked_File.png',
+    filePath: '/home/user/Pictures/Camera Roll 2026/Locked_File.png',
     outcome: 'FAILED',
     reasonCode: 'NETWORK_TIMEOUT',
     userMessage: 'Resource temporarily locked by another local process.',
@@ -208,7 +208,7 @@ export const mockHistoryItemsByRun: Record<string, BackupHistoryItem[]> = {
       id: 101,
       runId: 'Run 2',
       accountEmail: 'clara.oswald@gmail.com',
-      filePath: '/home/rei/Pictures/Camera Roll 2026/Corrupt_Archive.raw',
+      filePath: '/home/user/Pictures/Camera Roll 2026/Corrupt_Archive.raw',
       fileName: 'Corrupt_Archive.raw',
       status: 'FAILED',
       mediaKey: '',
@@ -224,7 +224,7 @@ export const mockHistoryItemsByRun: Record<string, BackupHistoryItem[]> = {
       id: 102,
       runId: 'Run 2',
       accountEmail: 'clara.oswald@gmail.com',
-      filePath: '/home/rei/Pictures/Camera Roll 2026/Video_Exceeds_Quota.mp4',
+      filePath: '/home/user/Pictures/Camera Roll 2026/Video_Exceeds_Quota.mp4',
       fileName: 'Video_Exceeds_Quota.mp4',
       status: 'FAILED',
       mediaKey: '',
@@ -240,7 +240,7 @@ export const mockHistoryItemsByRun: Record<string, BackupHistoryItem[]> = {
       id: 103,
       runId: 'Run 2',
       accountEmail: 'clara.oswald@gmail.com',
-      filePath: '/home/rei/Pictures/Camera Roll 2026/Locked_File.png',
+      filePath: '/home/user/Pictures/Camera Roll 2026/Locked_File.png',
       fileName: 'Locked_File.png',
       status: 'FAILED',
       mediaKey: '',
@@ -256,7 +256,7 @@ export const mockHistoryItemsByRun: Record<string, BackupHistoryItem[]> = {
       id: 104,
       runId: 'Run 2',
       accountEmail: 'clara.oswald@gmail.com',
-      filePath: '/home/rei/Pictures/Camera Roll 2026/DSC_1042.JPG',
+      filePath: '/home/user/Pictures/Camera Roll 2026/DSC_1042.JPG',
       fileName: 'DSC_1042.JPG',
       status: 'UPLOADED',
       mediaKey: 'AF1QipMockMediaKey1042',
@@ -272,7 +272,7 @@ export const mockHistoryItemsByRun: Record<string, BackupHistoryItem[]> = {
       id: 105,
       runId: 'Run 2',
       accountEmail: 'clara.oswald@gmail.com',
-      filePath: '/home/rei/Pictures/Camera Roll 2026/DSC_1041.JPG',
+      filePath: '/home/user/Pictures/Camera Roll 2026/DSC_1041.JPG',
       fileName: 'DSC_1041.JPG',
       status: 'UPLOADED',
       mediaKey: 'AF1QipMockMediaKey1041',
@@ -288,7 +288,7 @@ export const mockHistoryItemsByRun: Record<string, BackupHistoryItem[]> = {
       id: 106,
       runId: 'Run 2',
       accountEmail: 'clara.oswald@gmail.com',
-      filePath: '/home/rei/Pictures/Camera Roll 2026/IMG_9910.JPG',
+      filePath: '/home/user/Pictures/Camera Roll 2026/IMG_9910.JPG',
       fileName: 'IMG_9910.JPG',
       status: 'SKIPPED',
       mediaKey: '',
@@ -306,7 +306,7 @@ export const mockHistoryItemsByRun: Record<string, BackupHistoryItem[]> = {
       id: 201,
       runId: 'Run 1',
       accountEmail: 'clara.oswald@gmail.com',
-      filePath: '/home/rei/Pictures/Family Vacation/IMG_5012.HEIC',
+      filePath: '/home/user/Pictures/Family Vacation/IMG_5012.HEIC',
       fileName: 'IMG_5012.HEIC',
       status: 'UPLOADED',
       mediaKey: 'AF1QipMockMediaKey5012',
@@ -322,7 +322,7 @@ export const mockHistoryItemsByRun: Record<string, BackupHistoryItem[]> = {
       id: 202,
       runId: 'Run 1',
       accountEmail: 'clara.oswald@gmail.com',
-      filePath: '/home/rei/Pictures/Family Vacation/VID_5013.MOV',
+      filePath: '/home/user/Pictures/Family Vacation/VID_5013.MOV',
       fileName: 'VID_5013.MOV',
       status: 'SKIPPED',
       mediaKey: '',
@@ -340,7 +340,7 @@ export const mockHistoryItemsByRun: Record<string, BackupHistoryItem[]> = {
       id: 301,
       runId: 'Run 0',
       accountEmail: 'lumen.preview@example.com',
-      filePath: '/home/rei/Pictures/CLI/Screenshot_01.png',
+      filePath: '/home/user/Pictures/CLI/Screenshot_01.png',
       fileName: 'Screenshot_01.png',
       status: 'UPLOADED',
       mediaKey: 'AF1QipMockMediaKey301',
@@ -550,7 +550,7 @@ export const mockTrackedAlbums: TrackedAlbum[] = [
 
 export const mockWatchedFolderConfigs: WatchedFolderConfig[] = [
   new WatchedFolderConfig({
-    path: '/home/rei/Pictures/Family Vacation',
+    path: '/home/user/Pictures/Family Vacation',
     accountEmail: 'clara.oswald@gmail.com',
     enabled: true,
     includeSubfolders: true,
@@ -563,7 +563,7 @@ export const mockWatchedFolderConfigs: WatchedFolderConfig[] = [
     deleteAfterBackup: false,
   }),
   new WatchedFolderConfig({
-    path: '/home/rei/Pictures/Old Screenshots',
+    path: '/home/user/Pictures/Old Screenshots',
     accountEmail: 'clara.oswald@gmail.com',
     enabled: true,
     includeSubfolders: false,
@@ -576,7 +576,7 @@ export const mockWatchedFolderConfigs: WatchedFolderConfig[] = [
     deleteAfterBackup: false,
   }),
   new WatchedFolderConfig({
-    path: '/home/rei/Pictures/Camera Roll',
+    path: '/home/user/Pictures/Camera Roll',
     accountEmail: 'clara.oswald@gmail.com',
     enabled: true,
     includeSubfolders: false,
@@ -598,7 +598,7 @@ export const mockHashEntries: HashCacheEntry[] = [
     fileSize: 4_250_000,
     mtime: nowSec - 3600 * 5,
     createdAt: nowSec - 3600 * 5,
-    filePath: '/home/rei/Pictures/Family Vacation/DSC_1042.JPG',
+    filePath: '/home/user/Pictures/Family Vacation/DSC_1042.JPG',
   },
   {
     accountEmail: 'clara.oswald@gmail.com',
@@ -607,7 +607,7 @@ export const mockHashEntries: HashCacheEntry[] = [
     fileSize: 3_810_000,
     mtime: nowSec - 3600 * 6,
     createdAt: nowSec - 3600 * 6,
-    filePath: '/home/rei/Pictures/Family Vacation/DSC_1041.JPG',
+    filePath: '/home/user/Pictures/Family Vacation/DSC_1041.JPG',
   },
   {
     accountEmail: 'clara.oswald@gmail.com',
@@ -616,7 +616,7 @@ export const mockHashEntries: HashCacheEntry[] = [
     fileSize: 5_120_000,
     mtime: nowSec - 86400 * 2,
     createdAt: nowSec - 86400 * 2,
-    filePath: '/home/rei/Pictures/Family Vacation/IMG_5012.HEIC',
+    filePath: '/home/user/Pictures/Family Vacation/IMG_5012.HEIC',
   },
   {
     accountEmail: 'clara.oswald@gmail.com',
@@ -625,7 +625,7 @@ export const mockHashEntries: HashCacheEntry[] = [
     fileSize: 28_400_000,
     mtime: nowSec - 86400 * 3,
     createdAt: nowSec - 86400 * 3,
-    filePath: '/home/rei/Pictures/Family Vacation/sub/VID_5013.MOV',
+    filePath: '/home/user/Pictures/Family Vacation/sub/VID_5013.MOV',
   },
   {
     accountEmail: 'clara.oswald@gmail.com',
@@ -634,7 +634,7 @@ export const mockHashEntries: HashCacheEntry[] = [
     fileSize: 2_540_000,
     mtime: nowSec - 86400 * 7,
     createdAt: nowSec - 86400 * 7,
-    filePath: '/home/rei/Pictures/Camera Roll/IMG_9910.JPG',
+    filePath: '/home/user/Pictures/Camera Roll/IMG_9910.JPG',
   },
   {
     accountEmail: 'lumen.preview@example.com',
@@ -643,7 +643,7 @@ export const mockHashEntries: HashCacheEntry[] = [
     fileSize: 1_850_000,
     mtime: nowSec - 86400,
     createdAt: nowSec - 86400,
-    filePath: '/home/rei/Pictures/CLI/Screenshot_01.png',
+    filePath: '/home/user/Pictures/CLI/Screenshot_01.png',
   },
 ]
 
@@ -698,7 +698,7 @@ export function scanMockReclaimableSpace(
   accountEmail: string,
   includeSubfolders: boolean,
 ): ReclaimableSpaceScan {
-  const cleanFolder = (folderPath || '/home/rei/Pictures/Family Vacation').replace(/[/\\]+$/, '')
+  const cleanFolder = (folderPath || '/home/user/Pictures/Family Vacation').replace(/[/\\]+$/, '')
   const acct = (accountEmail || mockState.account || 'clara.oswald@gmail.com').trim()
   const baseFiles: ReclaimableFile[] = [
     {
@@ -747,7 +747,7 @@ export function freeUpMockSpace(
   accountEmail: string,
   folderPath?: string,
 ): FreeUpSpaceResult {
-  const scan = scanMockReclaimableSpace(folderPath || '/home/rei/Pictures/Family Vacation', accountEmail, true)
+  const scan = scanMockReclaimableSpace(folderPath || '/home/user/Pictures/Family Vacation', accountEmail, true)
   const sizeByPath = new Map(scan.files.map((f) => [f.path, f.sizeBytes]))
   let freedBytes = 0
   for (const p of paths) {

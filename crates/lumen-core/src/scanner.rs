@@ -233,7 +233,10 @@ impl FolderFilterRules {
                 }
             }
             if let Some(ref candidate) = rel_or_full {
-                if matches_glob_pattern(&norm_pat, candidate) {
+                if matches_glob_pattern(&norm_pat, candidate)
+                    || (!candidate.starts_with('/')
+                        && matches_glob_pattern(&norm_pat, &format!("/{candidate}")))
+                {
                     return false;
                 }
             }
@@ -779,5 +782,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(files_videos, vec![video_mp4]);
+    }
+
+    #[test]
+    fn test_folder_filter_rules_excludes_top_level_screenshots_dir() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let top_screenshots = root.join("screenshots");
+        let camera = root.join("camera");
+        fs::create_dir_all(&top_screenshots).unwrap();
+        fs::create_dir_all(&camera).unwrap();
+
+        let top_ss_img = top_screenshots.join("capture.png");
+        let cam_img = camera.join("photo.jpg");
+        fs::write(&top_ss_img, vec![b'a'; 200]).unwrap();
+        fs::write(&cam_img, vec![b'b'; 200]).unwrap();
+
+        let rules = FolderFilterRules {
+            exclude_patterns: vec!["*/screenshots/*".to_string()],
+            ..Default::default()
+        };
+
+        assert!(!rules.matches_path_without_size(&top_ss_img, Some(root)));
+        assert!(rules.matches_path_without_size(&cam_img, Some(root)));
     }
 }

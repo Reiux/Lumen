@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   clearMockCircuitBreaker,
@@ -108,6 +108,8 @@ const isFetchingLogs = ref(false)
 const copied = ref(false)
 const maskFilenames = ref(false)
 const mockLogsCleared = ref(false)
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+let testNotificationTimer: ReturnType<typeof setTimeout> | null = null
 
 watch(() => mockState.enabled, () => {
   mockLogsCleared.value = false
@@ -135,6 +137,9 @@ function anonymizeFileName(fileName?: string): string {
 function sanitizeUserMessage(msg?: string, fileName?: string): string {
   if (!msg) return ''
   let sanitized = msg
+  // Redact Bearer tokens and credential query/cookie parameters first
+  sanitized = sanitized.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, 'Bearer [redacted]')
+  sanitized = sanitized.replace(/\b(oauth_token|Token|MasterToken|auth|androidId)=[^\s&;,"']+/g, '$1=[redacted]')
   // Replace full filesystem paths first (including paths with spaces and single-slash Unix root files)
   sanitized = sanitized.replace(
     /(?:[a-zA-Z]:[/\\]|\/)(?:[^\r\n/\\:"*?<>|]+[/\\])*([^\r\n/:\\"*?<>|\s]+(?:\.[^\r\n/:\\"*?<>|\s]+)?)/g,
@@ -228,7 +233,11 @@ async function copyLogs() {
       .join('\n')
     await Clipboard.SetText(text)
     copied.value = true
-    setTimeout(() => {
+    if (copyResetTimer) {
+      clearTimeout(copyResetTimer)
+    }
+    copyResetTimer = setTimeout(() => {
+      copyResetTimer = null
       copied.value = false
     }, 1500)
   } catch {
@@ -255,7 +264,11 @@ async function testNotification() {
   } catch {
     toast.error(t('developer.toastFailed'))
   } finally {
-    setTimeout(() => {
+    if (testNotificationTimer) {
+      clearTimeout(testNotificationTimer)
+    }
+    testNotificationTimer = setTimeout(() => {
+      testNotificationTimer = null
       isTestingNotification.value = false
     }, 500)
   }
@@ -270,6 +283,17 @@ onMounted(async () => {
   }
   loadBackendLogs()
   refreshPreferences()
+})
+
+onUnmounted(() => {
+  if (copyResetTimer) {
+    clearTimeout(copyResetTimer)
+    copyResetTimer = null
+  }
+  if (testNotificationTimer) {
+    clearTimeout(testNotificationTimer)
+    testNotificationTimer = null
+  }
 })
 </script>
 

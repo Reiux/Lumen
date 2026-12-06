@@ -17,6 +17,31 @@ use crate::livephoto::{LivePhotoPair, UploadWorkItem};
 use crate::metadata::resolve_capture_timestamp;
 use crate::safety::{classify_error, is_retryable, CircuitBreaker, ErrorKind};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileSnapshot {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FileSnapshot {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            dev: meta.dev(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+        }
+    }
+}
+
 const MAX_TRANSIENT_RETRIES: usize = 3;
 
 fn resolve_timestamp_source(opts: &UploadOptions) -> TimestampSource {
@@ -304,7 +329,7 @@ impl UploadEngine {
         ));
 
         let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(work_items)));
-        let results = Arc::new(tokio::sync::Mutex::new(Vec::<FileUploadResult>::new()));
+        let results = Arc::new(tokio::sync::Mutex::new(Vec::<(FileUploadResult, HashMap<PathBuf, FileSnapshot>)>::new()));
 
         let mut tasks = Vec::new();
 
@@ -451,7 +476,7 @@ impl UploadEngine {
                             duration_ms: 0,
                             account_email,
                         };
-                        results.lock().await.push(res.clone());
+                        results.lock().await.push((res.clone(), HashMap::new()));
                         let _ = event_tx.send(UploadEvent::FileCompleted(res)).await;
                         continue;
                     }
@@ -504,7 +529,7 @@ impl UploadEngine {
                             duration_ms: 0,
                             account_email,
                         };
-                        results.lock().await.push(res.clone());
+                        results.lock().await.push((res.clone(), HashMap::new()));
                         let _ = event_tx.send(UploadEvent::FileCompleted(res)).await;
                         continue;
                     }
@@ -527,7 +552,7 @@ impl UploadEngine {
                                 duration_ms: 0,
                                 account_email,
                             };
-                            results.lock().await.push(res.clone());
+                            results.lock().await.push((res.clone(), HashMap::new()));
                             let _ = event_tx.send(UploadEvent::FileCompleted(res)).await;
                             continue;
                         }
@@ -570,7 +595,7 @@ impl UploadEngine {
                                 duration_ms: 0,
                                 account_email,
                             };
-                            results.lock().await.push(res.clone());
+                            results.lock().await.push((res.clone(), HashMap::new()));
                             let _ = event_tx.send(UploadEvent::FileCompleted(res)).await;
                             continue;
                         }
@@ -584,7 +609,7 @@ impl UploadEngine {
                     api.set_rate_limiter(worker_limiter.clone());
 
                     let start_t = Instant::now();
-                    let res = Self::process_work_item(
+                    let (mut res, snaps) = Self::process_work_item(
                         worker_id,
                         &item,
                         &api,
@@ -596,11 +621,10 @@ impl UploadEngine {
                         paused.clone(),
                     ).await;
 
-                    let mut res = res;
                     res.duration_ms = start_t.elapsed().as_millis() as i64;
                     res.account_email = account_email;
 
-                    results.lock().await.push(res.clone());
+                    results.lock().await.push((res.clone(), snaps));
                     let _ = event_tx.send(UploadEvent::FileCompleted(res)).await;
                 }
 
@@ -621,7 +645,16 @@ impl UploadEngine {
             let _ = task.await;
         }
 
-        let mut finished_results = results.lock().await.clone();
+        let (mut finished_results, result_snapshots): (Vec<FileUploadResult>, Vec<HashMap<PathBuf, FileSnapshot>>) = {
+            let mut raw = results.lock().await;
+            let mut res_vec = Vec::with_capacity(raw.len());
+            let mut snap_vec = Vec::with_capacity(raw.len());
+            for (r, s) in raw.drain(..) {
+                res_vec.push(r);
+                snap_vec.push(s);
+            }
+            (res_vec, snap_vec)
+        };
 
         // Count outcomes
         let mut count_uploaded: usize = 0;
@@ -773,7 +806,7 @@ impl UploadEngine {
 
         let album_requested = opts.album_auto_mode || !opts.album_name.trim().is_empty();
         if (opts.delete_from_host || opts.trash_on_delete) && !opts.dry_run {
-            for res in &finished_results {
+            for (res, snaps) in finished_results.iter().zip(result_snapshots.iter()) {
                 if !res.is_error
                     && res.skip_code != "dry-run"
                     && res.skip_code != "hash-cache"
@@ -781,7 +814,7 @@ impl UploadEngine {
                     && !(album_requested && res.skipped)
                 {
                     for p in &res.paths {
-                        remove_regular_file_if_not_symlink(p, opts.trash_on_delete);
+                        remove_regular_file_if_not_symlink(p, snaps.get(p), opts.trash_on_delete);
                     }
                 }
             }
@@ -801,7 +834,7 @@ impl UploadEngine {
         breaker: &CircuitBreaker,
         cancelled: Arc<AtomicBool>,
         paused: Arc<AtomicBool>,
-    ) -> FileUploadResult {
+    ) -> (FileUploadResult, HashMap<PathBuf, FileSnapshot>) {
         match item {
             UploadWorkItem::Single { path, account_email } => {
                 Self::process_single_file(worker_id, path, account_email, api, opts, hash_cache, event_tx, breaker, cancelled, paused).await
@@ -824,45 +857,85 @@ impl UploadEngine {
         breaker: &CircuitBreaker,
         cancelled: Arc<AtomicBool>,
         paused: Arc<AtomicBool>,
-    ) -> FileUploadResult {
-        let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+    ) -> (FileUploadResult, HashMap<PathBuf, FileSnapshot>) {
         let metadata = match fs::symlink_metadata(path) {
             Ok(m) => m,
             Err(e) => {
-                return FileUploadResult {
+                return (
+                    FileUploadResult {
+                        media_key: String::new(),
+                        is_error: true,
+                        is_live_photo: false,
+                        skipped: false,
+                        skip_code: "stat-failed".to_string(),
+                        skip_reason: String::new(),
+                        error_message: e.to_string(),
+                        path: path.to_path_buf(),
+                        paths: vec![path.to_path_buf()],
+                        size_bytes: 0,
+                        duration_ms: 0,
+                        account_email: account_email.to_string(),
+                    },
+                    HashMap::new(),
+                );
+            }
+        };
+
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return (
+                FileUploadResult {
                     media_key: String::new(),
                     is_error: true,
                     is_live_photo: false,
                     skipped: false,
-                    skip_code: "stat-failed".to_string(),
+                    skip_code: "not-a-regular-file".to_string(),
                     skip_reason: String::new(),
-                    error_message: e.to_string(),
+                    error_message: "Path is not a regular file".to_string(),
                     path: path.to_path_buf(),
                     paths: vec![path.to_path_buf()],
                     size_bytes: 0,
                     duration_ms: 0,
                     account_email: account_email.to_string(),
-                };
-            }
-        };
-
-        let file_size = metadata.len() as i64;
-        if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return FileUploadResult {
-                media_key: String::new(),
-                is_error: true,
-                is_live_photo: false,
-                skipped: false,
-                skip_code: "not-a-regular-file".to_string(),
-                skip_reason: String::new(),
-                error_message: "Path is not a regular file".to_string(),
-                path: path.to_path_buf(),
-                paths: vec![path.to_path_buf()],
-                size_bytes: 0,
-                duration_ms: 0,
-                account_email: account_email.to_string(),
-            };
+                },
+                HashMap::new(),
+            );
         }
+
+        let mut snaps = HashMap::new();
+        snaps.insert(path.to_path_buf(), FileSnapshot::from_metadata(&metadata));
+        let res = Self::process_single_file_with_metadata(
+            worker_id,
+            path,
+            &metadata,
+            account_email,
+            api,
+            opts,
+            hash_cache,
+            event_tx,
+            breaker,
+            cancelled,
+            paused,
+        )
+        .await;
+        (res, snaps)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn process_single_file_with_metadata(
+        worker_id: usize,
+        path: &Path,
+        metadata: &fs::Metadata,
+        account_email: &str,
+        api: &Api,
+        opts: &UploadOptions,
+        hash_cache: Option<&HashCache>,
+        event_tx: &mpsc::Sender<UploadEvent>,
+        breaker: &CircuitBreaker,
+        cancelled: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+    ) -> FileUploadResult {
+        let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let file_size = metadata.len() as i64;
 
         // Stage 1: Hashing
         let _ = event_tx.send(UploadEvent::ThreadProgress(ThreadStatus {
@@ -1051,7 +1124,7 @@ impl UploadEngine {
             };
         }
 
-        let timestamp = resolve_upload_timestamp_async(path, &metadata, opts).await;
+        let timestamp = resolve_upload_timestamp_async(path, metadata, opts).await;
         let mut final_media_key: Option<String> = None;
         let mut cached_finalize_token: Option<ScottyFinalizeToken> = None;
 
@@ -1250,68 +1323,113 @@ impl UploadEngine {
         breaker: &CircuitBreaker,
         cancelled: Arc<AtomicBool>,
         paused: Arc<AtomicBool>,
-    ) -> FileUploadResult {
-        let p_name = pair.photo_path.file_name().unwrap_or_default().to_string_lossy().to_string();
-        let v_name = pair.video_path.file_name().unwrap_or_default().to_string_lossy().to_string();
-        let display_name = format!("{} + {}", p_name, v_name);
-
+    ) -> (FileUploadResult, HashMap<PathBuf, FileSnapshot>) {
         let p_meta = match fs::symlink_metadata(&pair.photo_path) {
             Ok(m) => m,
             Err(e) => {
-                return FileUploadResult {
-                    media_key: String::new(),
-                    is_error: true,
-                    is_live_photo: true,
-                    skipped: false,
-                    skip_code: "stat-failed".to_string(),
-                    skip_reason: String::new(),
-                    error_message: e.to_string(),
-                    path: pair.photo_path.clone(),
-                    paths: vec![pair.photo_path.clone(), pair.video_path.clone()],
-                    size_bytes: 0,
-                    duration_ms: 0,
-                    account_email: account_email.to_string(),
-                };
+                return (
+                    FileUploadResult {
+                        media_key: String::new(),
+                        is_error: true,
+                        is_live_photo: true,
+                        skipped: false,
+                        skip_code: "stat-failed".to_string(),
+                        skip_reason: String::new(),
+                        error_message: e.to_string(),
+                        path: pair.photo_path.clone(),
+                        paths: vec![pair.photo_path.clone(), pair.video_path.clone()],
+                        size_bytes: 0,
+                        duration_ms: 0,
+                        account_email: account_email.to_string(),
+                    },
+                    HashMap::new(),
+                );
             }
         };
 
         let v_meta = match fs::symlink_metadata(&pair.video_path) {
             Ok(m) => m,
             Err(e) => {
-                return FileUploadResult {
+                return (
+                    FileUploadResult {
+                        media_key: String::new(),
+                        is_error: true,
+                        is_live_photo: true,
+                        skipped: false,
+                        skip_code: "stat-failed".to_string(),
+                        skip_reason: String::new(),
+                        error_message: e.to_string(),
+                        path: pair.photo_path.clone(),
+                        paths: vec![pair.photo_path.clone(), pair.video_path.clone()],
+                        size_bytes: 0,
+                        duration_ms: 0,
+                        account_email: account_email.to_string(),
+                    },
+                    HashMap::new(),
+                );
+            }
+        };
+
+        if !p_meta.is_file() || p_meta.file_type().is_symlink() || !v_meta.is_file() || v_meta.file_type().is_symlink() {
+            return (
+                FileUploadResult {
                     media_key: String::new(),
                     is_error: true,
                     is_live_photo: true,
                     skipped: false,
-                    skip_code: "stat-failed".to_string(),
+                    skip_code: "not-a-regular-file".to_string(),
                     skip_reason: String::new(),
-                    error_message: e.to_string(),
+                    error_message: "One or more components of the Live Photo pair is not a regular file".to_string(),
                     path: pair.photo_path.clone(),
                     paths: vec![pair.photo_path.clone(), pair.video_path.clone()],
                     size_bytes: 0,
                     duration_ms: 0,
                     account_email: account_email.to_string(),
-                };
-            }
-        };
-
-        let total_size = (p_meta.len() + v_meta.len()) as i64;
-        if !p_meta.is_file() || p_meta.file_type().is_symlink() || !v_meta.is_file() || v_meta.file_type().is_symlink() {
-            return FileUploadResult {
-                media_key: String::new(),
-                is_error: true,
-                is_live_photo: true,
-                skipped: false,
-                skip_code: "not-a-regular-file".to_string(),
-                skip_reason: String::new(),
-                error_message: "One or more components of the Live Photo pair is not a regular file".to_string(),
-                path: pair.photo_path.clone(),
-                paths: vec![pair.photo_path.clone(), pair.video_path.clone()],
-                size_bytes: 0,
-                duration_ms: 0,
-                account_email: account_email.to_string(),
-            };
+                },
+                HashMap::new(),
+            );
         }
+
+        let mut snaps = HashMap::new();
+        snaps.insert(pair.photo_path.clone(), FileSnapshot::from_metadata(&p_meta));
+        snaps.insert(pair.video_path.clone(), FileSnapshot::from_metadata(&v_meta));
+        let res = Self::process_live_photo_with_metadata(
+            worker_id,
+            pair,
+            &p_meta,
+            &v_meta,
+            account_email,
+            api,
+            opts,
+            hash_cache,
+            event_tx,
+            breaker,
+            cancelled,
+            paused,
+        )
+        .await;
+        (res, snaps)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn process_live_photo_with_metadata(
+        worker_id: usize,
+        pair: &LivePhotoPair,
+        p_meta: &fs::Metadata,
+        v_meta: &fs::Metadata,
+        account_email: &str,
+        api: &Api,
+        opts: &UploadOptions,
+        hash_cache: Option<&HashCache>,
+        event_tx: &mpsc::Sender<UploadEvent>,
+        breaker: &CircuitBreaker,
+        cancelled: Arc<AtomicBool>,
+        paused: Arc<AtomicBool>,
+    ) -> FileUploadResult {
+        let p_name = pair.photo_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let v_name = pair.video_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let display_name = format!("{} + {}", p_name, v_name);
+        let total_size = (p_meta.len() + v_meta.len()) as i64;
 
         let _ = event_tx.send(UploadEvent::ThreadProgress(ThreadStatus {
             worker_id,
@@ -1558,7 +1676,7 @@ impl UploadEngine {
             };
         }
 
-        let timestamp = resolve_upload_timestamp_async(&pair.photo_path, &p_meta, opts).await;
+        let timestamp = resolve_upload_timestamp_async(&pair.photo_path, p_meta, opts).await;
         let p_size = p_meta.len() as i64;
         let v_size = v_meta.len() as i64;
         let mut final_media_key: Option<String> = None;
@@ -1799,15 +1917,34 @@ impl UploadEngine {
     }
 }
 
-fn remove_regular_file_if_not_symlink(path: &Path, trash_on_delete: bool) {
+fn remove_regular_file_if_not_symlink(
+    path: &Path,
+    expected: Option<&FileSnapshot>,
+    trash_on_delete: bool,
+) {
+    let Some(expected_snap) = expected else {
+        warn!(
+            "Skipping deletion of '{}' because no pre-upload metadata snapshot was recorded",
+            path.display()
+        );
+        return;
+    };
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.is_file() && !meta.file_type().is_symlink() {
+            let current_snap = FileSnapshot::from_metadata(&meta);
+            if &current_snap != expected_snap {
+                warn!(
+                    "Skipping deletion of '{}' because file metadata changed during upload batch",
+                    path.display()
+                );
+                return;
+            }
             if trash_on_delete {
                 if let Err(e) = trash::delete(path) {
                     warn!("Failed to move '{}' to Trash: {}", path.display(), e);
                 }
-            } else {
-                let _ = fs::remove_file(path);
+            } else if let Err(e) = fs::remove_file(path) {
+                warn!("Failed to delete '{}': {}", path.display(), e);
             }
         }
     }
@@ -1932,5 +2069,26 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(resolve_upload_timestamp(&path, &meta, &opts_fn), fn_ts);
+    }
+
+    #[test]
+    fn test_remove_regular_file_skips_when_modified_in_place() {
+        let dir = tempdir().unwrap();
+        let unchanged = dir.path().join("unchanged.jpg");
+        let modified = dir.path().join("modified.jpg");
+        fs::write(&unchanged, b"hello").unwrap();
+        fs::write(&modified, b"hello").unwrap();
+
+        let snap_unchanged = FileSnapshot::from_metadata(&fs::symlink_metadata(&unchanged).unwrap());
+        let snap_modified = FileSnapshot::from_metadata(&fs::symlink_metadata(&modified).unwrap());
+
+        // Modify the second file in-place (different length)
+        fs::write(&modified, b"hello_updated").unwrap();
+
+        remove_regular_file_if_not_symlink(&unchanged, Some(&snap_unchanged), false);
+        remove_regular_file_if_not_symlink(&modified, Some(&snap_modified), false);
+
+        assert!(!unchanged.exists(), "unchanged file should be removed");
+        assert!(modified.exists(), "modified-in-place file must NOT be deleted");
     }
 }

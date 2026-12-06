@@ -47,6 +47,14 @@ pub fn validate_path_str<'a>(label: &str, path: &'a Path) -> Result<&'a str> {
     Ok(s)
 }
 
+const EMAIL_DISALLOWED_SHELL_CHARS: &[char] = &[
+    '$', '`', '"', '\'', '%', '&', '|', ';', '(', ')', '<', '>',
+];
+
+const WINDOWS_CMD_PS_DISALLOWED_CHARS: &[char] = &[
+    '"', '$', '`', '%', '&', '|', ';', '<', '>', '^', '!', '\'',
+];
+
 pub fn validate_account_email(email: &str) -> Result<String> {
     validate_no_control_chars("Account email", email)?;
     let trimmed = email.trim();
@@ -56,7 +64,31 @@ pub fn validate_account_email(email: &str) -> Result<String> {
     if trimmed.chars().any(|c| c.is_whitespace()) {
         bail!("Account email must not contain whitespace.");
     }
+    if let Some(ch) = trimmed
+        .chars()
+        .find(|c| EMAIL_DISALLOWED_SHELL_CHARS.contains(c))
+    {
+        bail!("Account email contains disallowed shell metacharacter '{}'.", ch);
+    }
     Ok(trimmed.to_string())
+}
+
+fn validate_windows_instruction_arg(label: &str, value: &str) -> Result<()> {
+    validate_no_control_chars(label, value)?;
+    if value.ends_with('\\') {
+        bail!("{} must not end with a trailing backslash.", label);
+    }
+    if let Some(ch) = value
+        .chars()
+        .find(|c| WINDOWS_CMD_PS_DISALLOWED_CHARS.contains(c))
+    {
+        bail!(
+            "{} contains disallowed Windows shell metacharacter '{}'.",
+            label,
+            ch
+        );
+    }
+    Ok(())
 }
 
 fn build_watch_args(
@@ -236,7 +268,13 @@ pub fn render_launchd_plist(
 }
 
 fn escape_windows_schtasks_inner(raw: &str) -> String {
-    raw.replace('"', "\\\"")
+    let escaped = raw.replace('"', "\\\"");
+    let trailing_backslashes = escaped.chars().rev().take_while(|&c| c == '\\').count();
+    if trailing_backslashes > 0 {
+        format!("{}{}", escaped, "\\".repeat(trailing_backslashes))
+    } else {
+        escaped
+    }
 }
 
 pub fn render_windows_install_instructions(
@@ -245,7 +283,14 @@ pub fn render_windows_install_instructions(
     account: Option<&str>,
 ) -> Result<String> {
     let exe_str = validate_path_str("Executable path", exe_path)?;
+    validate_windows_instruction_arg("Executable path", exe_str)?;
     let (cfg_opt, acct_opt) = build_watch_args(config_path, account)?;
+    if let Some(ref cfg) = cfg_opt {
+        validate_windows_instruction_arg("Config path", cfg)?;
+    }
+    if let Some(ref acct) = acct_opt {
+        validate_windows_instruction_arg("Account email", acct)?;
+    }
 
     let mut cmd_args = Vec::new();
     if let Some(ref cfg) = cfg_opt {
@@ -650,8 +695,8 @@ mod tests {
     fn test_launchd_plist_rendering_and_xml_escaping() {
         let plist = render_launchd_plist(
             Path::new("/Applications/Lumen & Watch/lumen-cli"),
-            Some(Path::new("/Users/alice/Library/Application Support/lumen<1>.config")),
-            Some("alice+tag'1@example.com"),
+            Some(Path::new("/Users/alice/Library/Application Support/lumen<'1>.config")),
+            Some("alice+tag1@example.com"),
             Path::new("/Users/alice/Library/Logs/Lumen"),
         )
         .unwrap();
@@ -660,8 +705,8 @@ mod tests {
         assert!(plist.contains("<string>com.reiux.lumen.watch</string>"));
         assert!(plist.contains("<key>ProgramArguments</key>"));
         assert!(plist.contains("<string>/Applications/Lumen &amp; Watch/lumen-cli</string>"));
-        assert!(plist.contains("<string>/Users/alice/Library/Application Support/lumen&lt;1&gt;.config</string>"));
-        assert!(plist.contains("<string>alice+tag&apos;1@example.com</string>"));
+        assert!(plist.contains("<string>/Users/alice/Library/Application Support/lumen&lt;&apos;1&gt;.config</string>"));
+        assert!(plist.contains("<string>alice+tag1@example.com</string>"));
         assert!(plist.contains("<key>RunAtLoad</key>"));
         assert!(plist.contains("<key>KeepAlive</key>"));
         assert!(plist.contains("<key>StandardOutPath</key>"));
@@ -782,5 +827,55 @@ mod tests {
         assert!(uninstall_txt.contains("schtasks /End /TN \"LumenWatch\""));
         assert!(uninstall_txt.contains("schtasks /Delete /TN \"LumenWatch\" /F"));
         assert!(uninstall_txt.contains("no system changes were made"));
+
+        // Program Files (x86) paths must remain valid
+        assert!(render_windows_install_instructions(
+            Path::new("C:\\Program Files (x86)\\Lumen\\lumen-cli.exe"),
+            None,
+            Some("alice@example.com"),
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn test_email_and_windows_shell_metacharacters_rejected() {
+        for bad_email in [
+            "alice$x@example.com",
+            "alice`id`@example.com",
+            "alice\"@example.com",
+            "alice'1@example.com",
+            "alice%PATH%@example.com",
+            "alice&calc@example.com",
+            "alice|calc@example.com",
+            "alice;calc@example.com",
+            "alice(1)@example.com",
+            "alice<1>@example.com",
+        ] {
+            assert!(
+                validate_account_email(bad_email).is_err(),
+                "expected validate_account_email to reject {:?}",
+                bad_email
+            );
+        }
+
+        for bad_win_path in [
+            "C:\\Program Files\\Lumen\\",
+            "C:\\Users\\Alice\\lumen\".exe",
+            "C:\\Users\\Alice\\$env.exe",
+            "C:\\Users\\Alice\\`calc.exe",
+            "C:\\Users\\Alice\\%TEMP%\\lumen.exe",
+            "C:\\Users\\Alice\\a&calc.exe",
+            "C:\\Users\\Alice\\a|calc.exe",
+            "C:\\Users\\Alice\\a;calc.exe",
+            "C:\\Users\\Alice\\a>out.exe",
+            "C:\\Users\\Alice\\a^b.exe",
+            "C:\\Users\\Alice\\a!VAR!.exe",
+        ] {
+            assert!(
+                render_windows_install_instructions(Path::new(bad_win_path), None, None).is_err(),
+                "expected render_windows_install_instructions to reject {:?}",
+                bad_win_path
+            );
+        }
     }
 }

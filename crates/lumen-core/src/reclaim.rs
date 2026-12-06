@@ -1,6 +1,9 @@
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{path_starts_with, strip_windows_verbatim_prefix};
@@ -193,17 +196,68 @@ pub fn scan_reclaimable_space(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileSnapshot {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+impl FileSnapshot {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            dev: meta.dev(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+        }
+    }
+}
+
 pub fn free_up_space(
     paths: &[PathBuf],
     account_email: &str,
     hash_cache: &HashCache,
     allowed_root: Option<&Path>,
 ) -> Result<FreeUpSpaceResult, String> {
-    free_up_space_with_trasher(paths, account_email, hash_cache, allowed_root, |verified| {
-        trash::delete_all(verified).map_err(|e| format!("Failed to move files to Trash: {}", e))
-    })
+    free_up_space_with_remote_verifier(
+        paths,
+        account_email,
+        hash_cache,
+        allowed_root,
+        |_, _| Ok(true),
+    )
 }
 
+pub fn free_up_space_with_remote_verifier<V>(
+    paths: &[PathBuf],
+    account_email: &str,
+    hash_cache: &HashCache,
+    allowed_root: Option<&Path>,
+    verify_remote: V,
+) -> Result<FreeUpSpaceResult, String>
+where
+    V: FnMut(&str, &str) -> Result<bool, String>,
+{
+    free_up_space_with_verifier_and_trasher(
+        paths,
+        account_email,
+        hash_cache,
+        allowed_root,
+        verify_remote,
+        |verified| {
+            trash::delete(verified)
+                .map_err(|e| format!("Failed to move '{}' to Trash: {}", verified.display(), e))
+        },
+    )
+}
+
+#[cfg(test)]
 fn free_up_space_with_trasher<F>(
     paths: &[PathBuf],
     account_email: &str,
@@ -212,7 +266,29 @@ fn free_up_space_with_trasher<F>(
     trasher: F,
 ) -> Result<FreeUpSpaceResult, String>
 where
-    F: FnOnce(&[PathBuf]) -> Result<(), String>,
+    F: FnMut(&Path) -> Result<(), String>,
+{
+    free_up_space_with_verifier_and_trasher(
+        paths,
+        account_email,
+        hash_cache,
+        allowed_root,
+        |_, _| Ok(true),
+        trasher,
+    )
+}
+
+fn free_up_space_with_verifier_and_trasher<V, F>(
+    paths: &[PathBuf],
+    account_email: &str,
+    hash_cache: &HashCache,
+    allowed_root: Option<&Path>,
+    mut verify_remote: V,
+    mut trasher: F,
+) -> Result<FreeUpSpaceResult, String>
+where
+    V: FnMut(&str, &str) -> Result<bool, String>,
+    F: FnMut(&Path) -> Result<(), String>,
 {
     let email = account_email.trim().to_ascii_lowercase();
     if email.is_empty() {
@@ -252,7 +328,8 @@ where
     };
 
     let mut seen_canon = HashSet::new();
-    let mut verified: Vec<(PathBuf, u64)> = Vec::new();
+    let mut trashed_count = 0usize;
+    let mut freed_bytes = 0u64;
     let mut skipped_count = 0usize;
     let mut errors = Vec::new();
 
@@ -300,7 +377,24 @@ where
             }
         }
 
-        let size_u64 = meta.len();
+        let pre_meta = match fs::symlink_metadata(&canon_p) {
+            Ok(m) if m.is_file() && !m.file_type().is_symlink() => m,
+            Ok(_) => {
+                skipped_count += 1;
+                errors.push(format!(
+                    "Skipped '{}': not a regular non-symlink file",
+                    path.display()
+                ));
+                continue;
+            }
+            Err(e) => {
+                skipped_count += 1;
+                errors.push(format!("Skipped '{}': {}", path.display(), e));
+                continue;
+            }
+        };
+        let pre_snap = FileSnapshot::from_metadata(&pre_meta);
+        let size_u64 = pre_snap.len;
         let Ok(size_i64) = i64::try_from(size_u64) else {
             skipped_count += 1;
             errors.push(format!("Skipped '{}': file size exceeds i64 range", path.display()));
@@ -316,9 +410,53 @@ where
             }
         };
 
-        // Re-check metadata after hashing to minimize TOCTOU window
+        let cached_media_key = match hash_cache.get(&email, &sha1_b64, size_i64) {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                skipped_count += 1;
+                errors.push(format!(
+                    "Skipped '{}': not verified in backup cache for '{}'",
+                    path.display(),
+                    email
+                ));
+                continue;
+            }
+            Err(e) => {
+                skipped_count += 1;
+                errors.push(format!(
+                    "Skipped '{}': cache lookup error ({})",
+                    path.display(),
+                    e
+                ));
+                continue;
+            }
+        };
+
+        match verify_remote(&sha1_b64, &cached_media_key) {
+            Ok(true) => {}
+            Ok(false) => {
+                skipped_count += 1;
+                errors.push(format!(
+                    "Skipped '{}': media item '{}' not found on Google Photos",
+                    path.display(),
+                    cached_media_key
+                ));
+                continue;
+            }
+            Err(e) => {
+                skipped_count += 1;
+                errors.push(format!(
+                    "Skipped '{}': remote verification failed ({})",
+                    path.display(),
+                    e
+                ));
+                continue;
+            }
+        }
+
+        // Re-verify immediately before trashing to eliminate batch-wide TOCTOU window
         let post_meta = match fs::symlink_metadata(&canon_p) {
-            Ok(m) if m.is_file() && !m.file_type().is_symlink() && m.len() == size_u64 => m,
+            Ok(m) if m.is_file() && !m.file_type().is_symlink() => m,
             _ => {
                 skipped_count += 1;
                 errors.push(format!(
@@ -328,63 +466,34 @@ where
                 continue;
             }
         };
-        let _ = post_meta;
+        if FileSnapshot::from_metadata(&post_meta) != pre_snap {
+            skipped_count += 1;
+            errors.push(format!(
+                "Skipped '{}': file changed or became inaccessible during verification",
+                path.display()
+            ));
+            continue;
+        }
 
-        match hash_cache.get(&email, &sha1_b64, size_i64) {
-            Ok(Some(_)) => {
-                verified.push((clean_trash_path(&canon_p), size_u64));
+        let target = clean_trash_path(&canon_p);
+        match trasher(&target) {
+            Ok(()) => {
+                trashed_count += 1;
+                freed_bytes = freed_bytes.saturating_add(size_u64);
             }
-            Ok(None) => {
+            Err(err) => {
                 skipped_count += 1;
-                errors.push(format!(
-                    "Skipped '{}': not verified in backup cache for '{}'",
-                    path.display(),
-                    email
-                ));
-            }
-            Err(e) => {
-                skipped_count += 1;
-                errors.push(format!(
-                    "Skipped '{}': cache lookup error ({})",
-                    path.display(),
-                    e
-                ));
+                errors.push(err);
             }
         }
     }
 
-    if verified.is_empty() {
-        return Ok(FreeUpSpaceResult {
-            trashed_count: 0,
-            freed_bytes: 0,
-            skipped_count,
-            errors,
-        });
-    }
-
-    let trash_targets: Vec<PathBuf> = verified.iter().map(|(p, _)| p.clone()).collect();
-    match trasher(&trash_targets) {
-        Ok(()) => {
-            let trashed_count = verified.len();
-            let freed_bytes = verified.iter().map(|(_, s)| *s).sum();
-            Ok(FreeUpSpaceResult {
-                trashed_count,
-                freed_bytes,
-                skipped_count,
-                errors,
-            })
-        }
-        Err(err) => {
-            skipped_count += verified.len();
-            errors.push(err);
-            Ok(FreeUpSpaceResult {
-                trashed_count: 0,
-                freed_bytes: 0,
-                skipped_count,
-                errors,
-            })
-        }
-    }
+    Ok(FreeUpSpaceResult {
+        trashed_count,
+        freed_bytes,
+        skipped_count,
+        errors,
+    })
 }
 
 #[cfg(test)]
@@ -516,8 +625,8 @@ mod tests {
             "alice@example.com",
             &cache,
             Some(&allowed),
-            |targets| {
-                *trashed.borrow_mut() = targets.to_vec();
+            |target| {
+                trashed.borrow_mut().push(target.to_path_buf());
                 Ok(())
             },
         )
@@ -576,5 +685,88 @@ mod tests {
         assert_eq!(res.freed_bytes, 0);
         assert_eq!(res.skipped_count, 1);
         assert!(res.errors.iter().any(|e| e.contains("trash backend unavailable")));
+    }
+
+    #[test]
+    fn test_free_up_space_remote_verifier_rejections() {
+        let dir = tempdir().unwrap();
+        let f_missing_remote = dir.path().join("missing_remote.jpg");
+        let f_err_remote = dir.path().join("err_remote.jpg");
+        fs::write(&f_missing_remote, b"payload_missing").unwrap();
+        fs::write(&f_err_remote, b"payload_err_1234").unwrap();
+
+        let (_, h_missing) = calculate_file_sha1(&f_missing_remote).unwrap();
+        let (_, h_err) = calculate_file_sha1(&f_err_remote).unwrap();
+        let cache = HashCache::in_memory().unwrap();
+        cache.put("alice@example.com", &h_missing, "mk_missing", 15, 1).unwrap();
+        cache.put("alice@example.com", &h_err, "mk_err", 16, 1).unwrap();
+
+        let res_missing = free_up_space_with_remote_verifier(
+            std::slice::from_ref(&f_missing_remote),
+            "alice@example.com",
+            &cache,
+            None,
+            |sha1, mk| {
+                assert_eq!(sha1, h_missing);
+                assert_eq!(mk, "mk_missing");
+                Ok(false)
+            },
+        )
+        .unwrap();
+        assert_eq!(res_missing.trashed_count, 0);
+        assert_eq!(res_missing.freed_bytes, 0);
+        assert_eq!(res_missing.skipped_count, 1);
+        assert!(res_missing.errors.iter().any(|e| e.contains("not found on Google Photos")));
+        assert!(f_missing_remote.exists());
+
+        let res_err = free_up_space_with_remote_verifier(
+            std::slice::from_ref(&f_err_remote),
+            "alice@example.com",
+            &cache,
+            None,
+            |_, _| Err("network timeout".to_string()),
+        )
+        .unwrap();
+        assert_eq!(res_err.trashed_count, 0);
+        assert_eq!(res_err.freed_bytes, 0);
+        assert_eq!(res_err.skipped_count, 1);
+        assert!(res_err.errors.iter().any(|e| e.contains("network timeout")));
+        assert!(f_err_remote.exists());
+    }
+
+    #[test]
+    fn test_free_up_space_partial_trash_failure_tallies_accurately() {
+        let dir = tempdir().unwrap();
+        let f1 = dir.path().join("first.jpg");
+        let f2 = dir.path().join("second.jpg");
+        fs::write(&f1, b"1234567890").unwrap(); // 10 bytes
+        fs::write(&f2, b"12345").unwrap(); // 5 bytes
+
+        let (_, h1) = calculate_file_sha1(&f1).unwrap();
+        let (_, h2) = calculate_file_sha1(&f2).unwrap();
+        let cache = HashCache::in_memory().unwrap();
+        cache.put("alice@example.com", &h1, "mk1", 10, 1).unwrap();
+        cache.put("alice@example.com", &h2, "mk2", 5, 1).unwrap();
+
+        let res = free_up_space_with_trasher(
+            &[f1.clone(), f2.clone()],
+            "alice@example.com",
+            &cache,
+            None,
+            |target| {
+                if target.file_name().and_then(|n| n.to_str()) == Some("second.jpg") {
+                    Err("disk full in trash".to_string())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap();
+
+        assert_eq!(res.trashed_count, 1);
+        assert_eq!(res.freed_bytes, 10);
+        assert_eq!(res.skipped_count, 1);
+        assert_eq!(res.errors.len(), 1);
+        assert!(res.errors[0].contains("disk full in trash"));
     }
 }

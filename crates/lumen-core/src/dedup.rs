@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -39,7 +38,18 @@ pub fn calculate_file_sha1(path: &Path) -> io::Result<(Vec<u8>, String)> {
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "Path is not a regular file"));
     }
-    let mut file = File::open(path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(path)?;
+    let fd_meta = file.metadata()?;
+    if !fd_meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Path is not a regular file"));
+    }
     let mut hasher = Sha1::new();
     let mut buffer = [0u8; 64 * 1024];
 
@@ -202,6 +212,21 @@ impl HashCache {
             )?;
         }
 
+        // Normalize any legacy mixed-case account_email rows to lowercase so indexed
+        // equality queries (`account_email = ?`) find them without `LOWER(account_email)`.
+        conn.execute_batch(
+            "UPDATE OR IGNORE file_hashes
+             SET account_email = LOWER(account_email)
+             WHERE account_email != LOWER(account_email);
+             DELETE FROM file_hashes
+             WHERE account_email != LOWER(account_email);
+             UPDATE OR IGNORE upload_sessions
+             SET account_email = LOWER(account_email)
+             WHERE account_email != LOWER(account_email);
+             DELETE FROM upload_sessions
+             WHERE account_email != LOWER(account_email);",
+        )?;
+
         Ok(())
     }
 
@@ -212,7 +237,7 @@ impl HashCache {
         }
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT media_key FROM file_hashes WHERE LOWER(account_email) = ?1 AND sha1_b64 = ?2 AND file_size = ?3"
+            "SELECT media_key FROM file_hashes WHERE account_email = ?1 AND sha1_b64 = ?2 AND file_size = ?3"
         )?;
         let mut rows = stmt.query(params![email, sha1_b64, file_size])?;
         if let Some(row) = rows.next()? {
@@ -292,7 +317,7 @@ impl HashCache {
         let mut conditions: Vec<&'static str> = Vec::new();
         let mut bind_values: Vec<rusqlite::types::Value> = Vec::new();
         if let Some(ref acc) = account_filter {
-            conditions.push("LOWER(account_email) = ?");
+            conditions.push("account_email = ?");
             bind_values.push(rusqlite::types::Value::Text(acc.clone()));
         }
         if let Some(ref pat) = like_pattern {
@@ -367,11 +392,11 @@ impl HashCache {
         {
             let mut select_stmt = tx.prepare(
                 "SELECT account_email, sha1_b64, file_size FROM file_hashes
-                 WHERE LOWER(account_email) = ?1 AND (sha1_b64 = ?2 OR file_path = ?2)",
+                 WHERE account_email = ?1 AND (sha1_b64 = ?2 OR file_path = ?2)",
             )?;
             let mut del_hash_stmt = tx.prepare(
                 "DELETE FROM file_hashes
-                 WHERE LOWER(account_email) = ?1 AND (sha1_b64 = ?2 OR file_path = ?2)",
+                 WHERE account_email = ?1 AND (sha1_b64 = ?2 OR file_path = ?2)",
             )?;
 
             for raw_key in paths_or_hashes {
@@ -390,10 +415,10 @@ impl HashCache {
         if !deleted_tuples.is_empty() {
             let mut del_sess_stmt = tx.prepare(
                 "DELETE FROM upload_sessions
-                 WHERE LOWER(account_email) = LOWER(?1) AND sha1_b64 = ?2 AND file_size = ?3",
+                 WHERE account_email = ?1 AND sha1_b64 = ?2 AND file_size = ?3",
             )?;
             for (acc, sha1, size) in deleted_tuples {
-                let _ = del_sess_stmt.execute(params![acc, sha1, size])?;
+                let _ = del_sess_stmt.execute(params![normalize_account_email(&acc), sha1, size])?;
             }
         }
 
@@ -406,7 +431,7 @@ impl HashCache {
         let count: i64 = match account_email.map(normalize_account_email) {
             Some(ref email) if !email.is_empty() => {
                 conn.query_row(
-                    "SELECT COUNT(*) FROM file_hashes WHERE LOWER(account_email) = ?1",
+                    "SELECT COUNT(*) FROM file_hashes WHERE account_email = ?1",
                     params![email],
                     |r| r.get(0),
                 )?
@@ -423,11 +448,11 @@ impl HashCache {
         let rows = match account_email.map(normalize_account_email) {
             Some(ref email) if !email.is_empty() => {
                 let deleted = conn.execute(
-                    "DELETE FROM file_hashes WHERE LOWER(account_email) = ?1",
+                    "DELETE FROM file_hashes WHERE account_email = ?1",
                     params![email],
                 )?;
                 let _ = conn.execute(
-                    "DELETE FROM upload_sessions WHERE LOWER(account_email) = ?1",
+                    "DELETE FROM upload_sessions WHERE account_email = ?1",
                     params![email],
                 )?;
                 deleted
@@ -460,7 +485,7 @@ impl HashCache {
         let email = normalize_account_email(account_email);
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT upload_token FROM upload_sessions WHERE LOWER(account_email) = ?1 AND sha1_b64 = ?2 AND file_size = ?3"
+            "SELECT upload_token FROM upload_sessions WHERE account_email = ?1 AND sha1_b64 = ?2 AND file_size = ?3"
         )?;
         let mut rows = stmt.query(params![email, sha1_b64, file_size])?;
         if let Some(row) = rows.next()? {
@@ -475,7 +500,7 @@ impl HashCache {
         let email = normalize_account_email(account_email);
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "DELETE FROM upload_sessions WHERE LOWER(account_email) = ?1 AND sha1_b64 = ?2 AND file_size = ?3",
+            "DELETE FROM upload_sessions WHERE account_email = ?1 AND sha1_b64 = ?2 AND file_size = ?3",
             params![email, sha1_b64, file_size],
         )?;
         Ok(())
@@ -696,5 +721,46 @@ mod tests {
         // Empty account delete is a no-op
         assert_eq!(cache.delete_hash_entries("", &["h1%".to_string()]).unwrap(), 0);
         assert_eq!(cache.count(Some("bob@example.com")).unwrap(), 1);
+    }
+
+    #[test]
+    fn test_legacy_mixed_case_emails_normalized_with_pk_conflict_safety() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("mixed_case.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE file_hashes (
+                    account_email TEXT NOT NULL DEFAULT '',
+                    sha1_b64 TEXT NOT NULL,
+                    media_key TEXT NOT NULL,
+                    file_size INTEGER NOT NULL,
+                    mtime INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    file_path TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (account_email, sha1_b64, file_size)
+                );
+                CREATE TABLE upload_sessions (
+                    account_email TEXT NOT NULL,
+                    sha1_b64 TEXT NOT NULL,
+                    file_size INTEGER NOT NULL,
+                    upload_token TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (account_email, sha1_b64, file_size)
+                );
+                INSERT INTO file_hashes VALUES ('Alice@Example.com', 'h1', 'mk_mixed', 100, 1, 1, '/a.jpg');
+                INSERT INTO file_hashes VALUES ('alice@example.com', 'h1', 'mk_lower', 100, 2, 2, '/a.jpg');
+                INSERT INTO file_hashes VALUES ('Bob@Example.com', 'h2', 'mk_bob', 200, 1, 1, '/b.jpg');
+                INSERT INTO upload_sessions VALUES ('Bob@Example.com', 'h2', 200, 'tok_bob', 1);",
+            )
+            .unwrap();
+        }
+
+        let cache = HashCache::open(&db_path).unwrap();
+        assert_eq!(cache.get("alice@example.com", "h1", 100).unwrap(), Some("mk_lower".to_string()));
+        assert_eq!(cache.count(Some("alice@example.com")).unwrap(), 1);
+        assert_eq!(cache.get("BOB@example.com", "h2", 200).unwrap(), Some("mk_bob".to_string()));
+        assert_eq!(cache.get_upload_session("bob@example.com", "h2", 200).unwrap(), Some("tok_bob".to_string()));
     }
 }

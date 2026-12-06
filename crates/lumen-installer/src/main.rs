@@ -4,11 +4,46 @@ use std::env;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use flate2::read::GzDecoder;
 use serde::Serialize;
 use tar::Archive;
 use tauri::{AppHandle, Window};
 use tauri_plugin_dialog::DialogExt;
+
+static OPERATION_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static LAST_INSTALLED_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+struct OperationGuard;
+
+impl OperationGuard {
+    fn try_acquire() -> Result<Self, String> {
+        if OPERATION_IN_PROGRESS
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("Another setup operation is already in progress.".to_string());
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for OperationGuard {
+    fn drop(&mut self) {
+        OPERATION_IN_PROGRESS.store(false, Ordering::SeqCst);
+    }
+}
+
+fn set_last_installed_dir(dir: Option<PathBuf>) {
+    if let Ok(mut guard) = LAST_INSTALLED_DIR.lock() {
+        *guard = dir;
+    }
+}
+
+fn get_last_installed_dir() -> Option<PathBuf> {
+    LAST_INSTALLED_DIR.lock().ok().and_then(|g| g.clone())
+}
 
 const EMBEDDED_PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.tar.gz"));
 #[cfg(windows)]
@@ -646,8 +681,7 @@ async fn pick_directory(app: AppHandle) -> Result<Option<String>, String> {
 
 fn is_explicit_absolute_path_str(raw: &str) -> bool {
     let bytes = raw.as_bytes();
-    raw.starts_with('/')
-        || raw.starts_with("\\\\")
+    (raw.starts_with('/') && !raw.starts_with("//") && !raw.starts_with("/\\"))
         || (bytes.len() >= 3
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
@@ -740,11 +774,17 @@ fn normalize_path(path: &Path) -> PathBuf {
 fn is_safe_dedicated_install_dir(dir: &Path) -> bool {
     let orig = dir.to_string_lossy();
     let orig_slashes_upper = orig.replace('\\', "/").to_ascii_uppercase();
-    if orig_slashes_upper.starts_with("//./") || orig_slashes_upper.starts_with("//?/GLOBALROOT") {
+    if orig_slashes_upper.starts_with("//./")
+        || orig_slashes_upper.starts_with("//?/GLOBALROOT")
+        || orig_slashes_upper.starts_with("//?/UNC/")
+    {
         return false;
     }
 
     let raw = strip_windows_verbatim_prefix(&orig);
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return false;
+    }
     if !is_explicit_absolute_path_str(&raw) {
         return false;
     }
@@ -856,6 +896,26 @@ fn unix_channel_process_names() -> &'static [&'static str] {
     }
 }
 
+#[cfg(not(windows))]
+fn current_unix_uid() -> Option<String> {
+    if let Ok(out) = std::process::Command::new("id").arg("-u").output() {
+        if out.status.success() {
+            let uid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !uid.is_empty() && uid.chars().all(|c| c.is_ascii_digit()) {
+                return Some(uid);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = fs::metadata("/proc/self") {
+            return Some(meta.uid().to_string());
+        }
+    }
+    None
+}
+
 fn is_app_running_in_dir(extra_dir: Option<&Path>) -> bool {
     let current_pid = std::process::id();
     let current_exe_str = env::current_exe()
@@ -954,32 +1014,26 @@ fn is_app_running_in_dir(extra_dir: Option<&Path>) -> bool {
     #[cfg(not(windows))]
     {
         use std::process::Command;
-        for name in unix_channel_process_names() {
-            if let Ok(out) = Command::new("pgrep").arg("-x").arg(name).output() {
+        let Some(uid) = current_unix_uid() else {
+            return false;
+        };
+        let mut names: Vec<&str> = unix_channel_process_names().to_vec();
+        names.push("lumen-cli");
+        for name in names {
+            if let Ok(out) = Command::new("pgrep").args(["-u", &uid, "-x", name]).output() {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 for line in stdout.lines() {
                     if let Ok(pid) = line.trim().parse::<u32>() {
                         if pid != current_pid {
                             if let Ok(proc_exe) = std::fs::read_link(format!("/proc/{}/exe", pid)) {
-                                let proc_clean = proc_exe.to_string_lossy().replace('\\', "/").to_lowercase();
+                                let proc_resolved = proc_exe.canonicalize().unwrap_or(proc_exe);
+                                let proc_clean = proc_resolved.to_string_lossy().replace('\\', "/").to_lowercase();
                                 if !cur_canon.is_empty() && proc_clean == cur_canon {
                                     continue;
                                 }
-                            }
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        if let Ok(out) = Command::new("pgrep").arg("-x").arg("lumen-cli").output() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            for line in stdout.lines() {
-                if let Ok(pid) = line.trim().parse::<u32>() {
-                    if pid != current_pid {
-                        if let Ok(proc_exe) = std::fs::read_link(format!("/proc/{}/exe", pid)) {
-                            if install_dirs.iter().any(|dir| proc_exe.starts_with(dir)) {
-                                return true;
+                                if install_dirs.iter().any(|dir| proc_resolved.starts_with(dir)) {
+                                    return true;
+                                }
                             }
                         }
                     }
@@ -1065,41 +1119,34 @@ fn kill_running_app_in_dir(extra_dir: Option<&Path>) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         use std::process::Command;
+        let Some(uid) = current_unix_uid() else {
+            return Ok(());
+        };
         let current_exe_clean = env::current_exe()
             .ok()
+            .and_then(|p| p.canonicalize().ok().or(Some(p)))
             .map(|p| p.to_string_lossy().replace('\\', "/").to_lowercase())
             .unwrap_or_default();
         let mut target_pids = Vec::new();
-        for name in unix_channel_process_names() {
-            if let Ok(out) = Command::new("pgrep").arg("-x").arg(name).output() {
+        let mut names: Vec<&str> = unix_channel_process_names().to_vec();
+        names.push("lumen-cli");
+        for name in names {
+            if let Ok(out) = Command::new("pgrep").args(["-u", &uid, "-x", name]).output() {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 for line in stdout.lines() {
                     if let Ok(pid) = line.trim().parse::<u32>() {
                         if pid != current_pid {
                             if let Ok(proc_exe) = std::fs::read_link(format!("/proc/{}/exe", pid)) {
-                                let proc_clean = proc_exe.to_string_lossy().replace('\\', "/").to_lowercase();
+                                let proc_resolved = proc_exe.canonicalize().unwrap_or(proc_exe);
+                                let proc_clean = proc_resolved.to_string_lossy().replace('\\', "/").to_lowercase();
                                 if !current_exe_clean.is_empty() && proc_clean == current_exe_clean {
                                     continue;
                                 }
-                            }
-                            if !target_pids.contains(&pid) {
-                                target_pids.push(pid);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Ok(out) = Command::new("pgrep").arg("-x").arg("lumen-cli").output() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            for line in stdout.lines() {
-                if let Ok(pid) = line.trim().parse::<u32>() {
-                    if pid != current_pid {
-                        if let Ok(proc_exe) = std::fs::read_link(format!("/proc/{}/exe", pid)) {
-                            if install_dirs.iter().any(|dir| proc_exe.starts_with(dir))
-                                && !target_pids.contains(&pid)
-                            {
-                                target_pids.push(pid);
+                                if install_dirs.iter().any(|dir| proc_resolved.starts_with(dir))
+                                    && !target_pids.contains(&pid)
+                                {
+                                    target_pids.push(pid);
+                                }
                             }
                         }
                     }
@@ -1219,8 +1266,7 @@ fn should_launch_minimized_on_startup(run_key: &winreg::RegKey) -> bool {
     false
 }
 
-#[tauri::command]
-async fn start_install(
+fn run_install_sync(
     target_dir: String,
     create_desktop_shortcut: bool,
     launch_on_startup: bool,
@@ -1422,15 +1468,61 @@ async fn start_install(
         let _ = register_windows_uninstall(&dest_path, &main_exe, &uninstaller_exe);
     }
 
+    set_last_installed_dir(Some(dest_path.clone()));
+
     // 4. Launch app if requested
-    if launch_after && main_exe.exists() && is_safe_dedicated_install_dir(&dest_path) {
+    if launch_after
+        && main_exe.exists()
+        && is_safe_dedicated_install_dir(&dest_path)
+        && check_not_symlink_or_reparse(&main_exe).is_ok()
+    {
         let _ = spawn_detached_app(&main_exe, &dest_path);
     }
 
     Ok(())
 }
 
+#[tauri::command]
+async fn start_install(
+    target_dir: String,
+    create_desktop_shortcut: bool,
+    launch_on_startup: bool,
+    launch_after: bool,
+) -> Result<(), String> {
+    let guard = OperationGuard::try_acquire()?;
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        run_install_sync(
+            target_dir,
+            create_desktop_shortcut,
+            launch_on_startup,
+            launch_after,
+        )
+    })
+    .await
+    .map_err(|e| format!("Setup task failed: {}", e))?
+}
+
+fn remove_file_safe(path: &Path) -> Result<(), String> {
+    check_not_symlink_or_reparse(path)?;
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Ok(()),
+    }
+}
+
+fn remove_config_dir_safe(dir: &Path) -> Result<(), String> {
+    check_not_symlink_or_reparse(dir)?;
+    if fs::symlink_metadata(dir).is_ok() {
+        let _ = fs::remove_dir_all(dir);
+    }
+    Ok(())
+}
+
 fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
+    set_last_installed_dir(None);
+
     // 1. Terminate running app instances first so files are not locked
     let _ = kill_running_app();
 
@@ -1448,6 +1540,8 @@ fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
         .or_else(get_installed_dir)
         .unwrap_or_else(get_default_install_dir);
 
+    check_not_symlink_or_reparse(&install_dir)?;
+
     #[cfg(windows)]
     {
         // 2. Remove Start Menu shortcut
@@ -1458,13 +1552,13 @@ fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
                 .join("Start Menu")
                 .join("Programs")
                 .join(SHORTCUT_FILENAME);
-            let _ = fs::remove_file(start_menu_lnk);
+            remove_file_safe(&start_menu_lnk)?;
         }
 
         // 3. Remove Desktop shortcut
         if let Ok(userprofile) = env::var("USERPROFILE") {
             let desktop_lnk = PathBuf::from(userprofile).join("Desktop").join(SHORTCUT_FILENAME);
-            let _ = fs::remove_file(desktop_lnk);
+            remove_file_safe(&desktop_lnk)?;
         }
 
         // 4. Remove Run on Startup registry entry
@@ -1484,60 +1578,68 @@ fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
         if purge_config {
             if let Ok(appdata) = env::var("APPDATA") {
                 let channel_config_dir = PathBuf::from(&appdata).join(CONFIG_DIR_NAME);
-                let _ = fs::remove_dir_all(channel_config_dir);
+                remove_config_dir_safe(&channel_config_dir)?;
                 if !IS_DEV_CHANNEL {
                     let legacy_cap_dir = PathBuf::from(&appdata).join("Lumen");
-                    if legacy_cap_dir.exists() {
-                        let _ = fs::remove_dir_all(legacy_cap_dir);
-                    }
+                    remove_config_dir_safe(&legacy_cap_dir)?;
                 }
             }
             if let Ok(userprofile) = env::var("USERPROFILE") {
                 let lumen_config_dir = PathBuf::from(userprofile).join(".config").join(CONFIG_DIR_NAME);
-                let _ = fs::remove_dir_all(lumen_config_dir);
+                remove_config_dir_safe(&lumen_config_dir)?;
             }
         }
 
         // 7. Remove installed files
-        let is_running_from_install_dir = if let Ok(current_exe) = env::current_exe() {
-            if let Ok(current_dir) = current_exe.parent().unwrap_or(Path::new(".")).canonicalize() {
-                if let Ok(target_dir) = install_dir.canonicalize() {
-                    current_dir == target_dir
+        if fs::symlink_metadata(&install_dir).is_ok() {
+            check_not_symlink_or_reparse(&install_dir)?;
+            let canonical_install_dir = install_dir.canonicalize().map_err(|e| {
+                format!(
+                    "Could not open the install folder '{}': {}",
+                    install_dir.display(),
+                    e
+                )
+            })?;
+            check_not_symlink_or_reparse(&canonical_install_dir)?;
+            let clean_install_dir = PathBuf::from(strip_windows_verbatim_prefix(
+                &canonical_install_dir.to_string_lossy(),
+            ));
+
+            let is_running_from_install_dir = if let Ok(current_exe) = env::current_exe() {
+                if let Ok(current_dir) = current_exe.parent().unwrap_or(Path::new(".")).canonicalize() {
+                    current_dir == canonical_install_dir
                 } else {
                     false
                 }
             } else {
                 false
-            }
-        } else {
-            false
-        };
+            };
 
-        let is_dedicated = is_safe_dedicated_install_dir(&install_dir);
+            let is_dedicated = is_safe_dedicated_install_dir(&clean_install_dir);
 
-        if !is_running_from_install_dir {
-            // Running as setup installer outside the install dir: delete everything directly!
-            if install_dir.exists() {
-                let _ = fs::remove_file(install_dir.join(WINDOWS_MAIN_EXE_NAME));
-                let _ = fs::remove_file(install_dir.join("lumen.exe"));
-                let _ = fs::remove_file(install_dir.join("lumen-cli.exe"));
-                let _ = fs::remove_file(install_dir.join("app-icon.png"));
-                let _ = fs::remove_file(install_dir.join("uninstall.exe"));
+            if !is_running_from_install_dir {
+                // Running as setup installer outside the install dir: delete everything directly!
+                remove_file_safe(&clean_install_dir.join(WINDOWS_MAIN_EXE_NAME))?;
+                remove_file_safe(&clean_install_dir.join("lumen.exe"))?;
+                remove_file_safe(&clean_install_dir.join("lumen-cli.exe"))?;
+                remove_file_safe(&clean_install_dir.join("app-icon.png"))?;
+                remove_file_safe(&clean_install_dir.join("uninstall.exe"))?;
                 if is_dedicated {
-                    let _ = fs::remove_dir_all(&install_dir);
-                    if install_dir.exists() {
-                        schedule_self_deletion(&install_dir, true);
+                    check_not_symlink_or_reparse(&clean_install_dir)?;
+                    let _ = fs::remove_dir_all(&clean_install_dir);
+                    if clean_install_dir.exists() {
+                        schedule_self_deletion(&clean_install_dir, true);
                     }
                 }
+            } else {
+                // Running as uninstall.exe inside the install dir:
+                // Delete main binaries immediately, then schedule deletion of uninstall.exe and dir if dedicated
+                remove_file_safe(&clean_install_dir.join(WINDOWS_MAIN_EXE_NAME))?;
+                remove_file_safe(&clean_install_dir.join("lumen.exe"))?;
+                remove_file_safe(&clean_install_dir.join("lumen-cli.exe"))?;
+                remove_file_safe(&clean_install_dir.join("app-icon.png"))?;
+                schedule_self_deletion(&clean_install_dir, is_dedicated);
             }
-        } else {
-            // Running as uninstall.exe inside the install dir:
-            // Delete main binaries immediately, then schedule deletion of uninstall.exe and dir if dedicated
-            let _ = fs::remove_file(install_dir.join(WINDOWS_MAIN_EXE_NAME));
-            let _ = fs::remove_file(install_dir.join("lumen.exe"));
-            let _ = fs::remove_file(install_dir.join("lumen-cli.exe"));
-            let _ = fs::remove_file(install_dir.join("app-icon.png"));
-            schedule_self_deletion(&install_dir, is_dedicated);
         }
     }
 
@@ -1551,22 +1653,36 @@ fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
                         .join("Library")
                         .join("Application Support")
                         .join(CONFIG_DIR_NAME);
-                    let _ = fs::remove_dir_all(mac_config_dir);
+                    remove_config_dir_safe(&mac_config_dir)?;
                 }
                 let lumen_config_dir = PathBuf::from(home).join(".config").join(CONFIG_DIR_NAME);
-                let _ = fs::remove_dir_all(lumen_config_dir);
+                remove_config_dir_safe(&lumen_config_dir)?;
             }
         }
-        if install_dir.exists() {
-            let _ = fs::remove_file(install_dir.join("Lumen"));
-            let _ = fs::remove_file(install_dir.join("lumen"));
-            let _ = fs::remove_file(install_dir.join("Lumen-dev"));
-            let _ = fs::remove_file(install_dir.join("lumen-dev"));
-            let _ = fs::remove_file(install_dir.join("lumen-cli"));
-            let _ = fs::remove_file(install_dir.join("uninstall"));
-            let _ = fs::remove_file(install_dir.join("uninstall.exe"));
-            if is_safe_dedicated_install_dir(&install_dir) {
-                let _ = fs::remove_dir_all(&install_dir);
+        if fs::symlink_metadata(&install_dir).is_ok() {
+            check_not_symlink_or_reparse(&install_dir)?;
+            let canonical_install_dir = install_dir.canonicalize().map_err(|e| {
+                format!(
+                    "Could not open the install folder '{}': {}",
+                    install_dir.display(),
+                    e
+                )
+            })?;
+            check_not_symlink_or_reparse(&canonical_install_dir)?;
+            let clean_install_dir = PathBuf::from(strip_windows_verbatim_prefix(
+                &canonical_install_dir.to_string_lossy(),
+            ));
+
+            remove_file_safe(&clean_install_dir.join("Lumen"))?;
+            remove_file_safe(&clean_install_dir.join("lumen"))?;
+            remove_file_safe(&clean_install_dir.join("Lumen-dev"))?;
+            remove_file_safe(&clean_install_dir.join("lumen-dev"))?;
+            remove_file_safe(&clean_install_dir.join("lumen-cli"))?;
+            remove_file_safe(&clean_install_dir.join("uninstall"))?;
+            remove_file_safe(&clean_install_dir.join("uninstall.exe"))?;
+            if is_safe_dedicated_install_dir(&clean_install_dir) {
+                check_not_symlink_or_reparse(&clean_install_dir)?;
+                let _ = fs::remove_dir_all(&clean_install_dir);
             }
         }
     }
@@ -1576,16 +1692,56 @@ fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
 
 #[tauri::command]
 async fn start_uninstall(purge_config: bool) -> Result<(), String> {
-    run_uninstall_sync(purge_config)
+    let guard = OperationGuard::try_acquire()?;
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        run_uninstall_sync(purge_config)
+    })
+    .await
+    .map_err(|e| format!("Uninstall task failed: {}", e))?
 }
 
 fn resolve_launch_binary(target_dir: &str) -> Result<(PathBuf, PathBuf), String> {
-    let dest_path = PathBuf::from(target_dir);
+    let raw_path = PathBuf::from(target_dir);
+    if !is_safe_dedicated_install_dir(&raw_path) {
+        return Err(
+            "Cannot launch from that folder. Choose a valid Lumen install folder.".to_string(),
+        );
+    }
+    check_not_symlink_or_reparse(&raw_path)?;
+
+    let canonical_dest = raw_path.canonicalize().map_err(|_| {
+        format!(
+            "Could not find {} in '{}'. Try repairing the install.",
+            APP_DISPLAY_NAME,
+            raw_path.display()
+        )
+    })?;
+    let dest_path = PathBuf::from(strip_windows_verbatim_prefix(
+        &canonical_dest.to_string_lossy(),
+    ));
     if !is_safe_dedicated_install_dir(&dest_path) {
         return Err(
             "Cannot launch from that folder. Choose a valid Lumen install folder.".to_string(),
         );
     }
+    check_not_symlink_or_reparse(&dest_path)?;
+
+    let recorded_dir = get_last_installed_dir()
+        .and_then(|p| p.canonicalize().ok())
+        .map(|p| PathBuf::from(strip_windows_verbatim_prefix(&p.to_string_lossy())));
+    let modern_dir = get_modern_installed_info()
+        .and_then(|info| info.dir.canonicalize().ok())
+        .map(|p| PathBuf::from(strip_windows_verbatim_prefix(&p.to_string_lossy())));
+
+    let matches_recorded = recorded_dir.as_ref().is_some_and(|d| *d == dest_path);
+    let matches_modern = modern_dir.as_ref().is_some_and(|d| *d == dest_path);
+    if !matches_recorded && !matches_modern {
+        return Err(
+            "Cannot launch from that folder. Choose a valid Lumen install folder.".to_string(),
+        );
+    }
+
     let main_exe = find_app_binary(&dest_path).ok_or_else(|| {
         format!(
             "Could not find {} in '{}'. Try repairing the install.",
@@ -1593,6 +1749,8 @@ fn resolve_launch_binary(target_dir: &str) -> Result<(PathBuf, PathBuf), String>
             dest_path.display()
         )
     })?;
+    check_not_symlink_or_reparse(&main_exe)?;
+
     Ok((dest_path, main_exe))
 }
 
@@ -2603,7 +2761,6 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             get_setup_info,
             pick_directory,
@@ -2751,6 +2908,24 @@ mod tests {
     }
 
     #[test]
+    fn test_is_safe_dedicated_install_dir_rejects_unc_paths() {
+        assert!(!is_explicit_absolute_path_str(r"\\attacker\share\Lumen"));
+        assert!(!is_explicit_absolute_path_str("//attacker/share/Lumen"));
+        assert!(is_explicit_absolute_path_str(r"C:\Program Files\Lumen"));
+        assert!(is_explicit_absolute_path_str("C:/Program Files/Lumen"));
+        assert!(is_explicit_absolute_path_str("/opt/Lumen"));
+
+        assert!(!is_safe_dedicated_install_dir(Path::new(r"\\attacker\share\Lumen")));
+        assert!(!is_safe_dedicated_install_dir(Path::new("//attacker/share/Lumen")));
+        assert!(!is_safe_dedicated_install_dir(Path::new(
+            r"\\?\UNC\attacker\share\Lumen"
+        )));
+        assert!(!is_safe_dedicated_install_dir(Path::new(
+            "//?/UNC/attacker/share/Lumen"
+        )));
+    }
+
+    #[test]
     fn test_extract_exe_path_from_uninstall_string_turkish_i() {
         // Turkish capital dotted 'İ' (\u{0130}) expands from 2 bytes to 3 bytes under
         // Unicode .to_lowercase(), which previously panicked when slicing clean[..idx + 4].
@@ -2806,6 +2981,7 @@ mod tests {
 
     #[test]
     fn test_resolve_launch_binary() {
+        set_last_installed_dir(None);
         assert!(resolve_launch_binary("/tmp/not-lumen").is_err());
 
         let base = env::temp_dir().join(format!("lumen_launch_test_{}", std::process::id()));
@@ -2818,9 +2994,70 @@ mod tests {
 
         let expected = dir.join(app_binary_names()[0]);
         fs::write(&expected, b"bin").unwrap();
+
+        // Arbitrary unrecorded directory must be rejected even if binary exists
+        assert!(resolve_launch_binary(&dir.to_string_lossy()).is_err());
+
+        // Recording the install directory allows resolving the binary
+        let canon_dir = dir.canonicalize().unwrap();
+        set_last_installed_dir(Some(canon_dir.clone()));
         let found = resolve_launch_binary(&dir.to_string_lossy()).unwrap();
-        assert_eq!(found.0, dir);
-        assert_eq!(found.1, expected);
+        assert_eq!(found.0, canon_dir);
+        assert_eq!(found.1, canon_dir.join(app_binary_names()[0]));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // Symlinked binary inside recorded install directory must be rejected
+            let real_bin = base.join("real_bin");
+            fs::write(&real_bin, b"bin").unwrap();
+            let _ = fs::remove_file(&expected);
+            symlink(&real_bin, &expected).unwrap();
+            assert!(resolve_launch_binary(&dir.to_string_lossy()).is_err());
+
+            // Symlinked install directory must be rejected
+            let sym_dir = base.join("Lumen-dev");
+            symlink(&dir, &sym_dir).unwrap();
+            set_last_installed_dir(Some(sym_dir.clone()));
+            assert!(resolve_launch_binary(&sym_dir.to_string_lossy()).is_err());
+        }
+
+        set_last_installed_dir(None);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_operation_guard_prevents_concurrent_runs() {
+        let guard = OperationGuard::try_acquire().expect("first acquire should succeed");
+        assert!(OperationGuard::try_acquire().is_err());
+        drop(guard);
+        let guard2 = OperationGuard::try_acquire().expect("acquire after drop should succeed");
+        drop(guard2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_remove_safe_helpers_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let base = env::temp_dir().join(format!("lumen_symlink_rm_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let target_dir = base.join("real_target");
+        fs::create_dir_all(&target_dir).unwrap();
+        let target_file = target_dir.join("keep.txt");
+        fs::write(&target_file, b"keep").unwrap();
+
+        let link_dir = base.join("link_dir");
+        symlink(&target_dir, &link_dir).unwrap();
+        assert!(remove_config_dir_safe(&link_dir).is_err());
+        assert!(target_file.exists());
+
+        let link_file = base.join("link_file");
+        symlink(&target_file, &link_file).unwrap();
+        assert!(remove_file_safe(&link_file).is_err());
+        assert!(target_file.exists());
 
         let _ = fs::remove_dir_all(&base);
     }

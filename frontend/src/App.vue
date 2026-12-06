@@ -1436,10 +1436,10 @@ async function checkWhatsNewOnStartup() {
       return
     }
     if (isSemverGreater(currentVersion, lastSeenVersion)) {
-      if (!showStartupUpdateModal.value) {
+      if (!showStartupUpdateModal.value && !showOnboardingWizard.value) {
         showWhatsNewModal.value = true
+        await ConfigManager.SetLastSeenVersion(currentVersion)
       }
-      await ConfigManager.SetLastSeenVersion(currentVersion)
     }
   } catch (err) {
     console.debug('What\'s New startup check skipped:', err)
@@ -1450,7 +1450,7 @@ watch(
   () => isAppReady.value && !isSplashActive.value,
   (readyAndSettled) => {
     if (readyAndSettled) {
-      void checkWhatsNewOnStartup()
+      let openingOnboarding = false
       if (!onboardingAutoChecked) {
         onboardingAutoChecked = true
         if (
@@ -1459,8 +1459,12 @@ watch(
           options.value.length === 0 &&
           !mockState.enabled
         ) {
+          openingOnboarding = true
           openOnboardingWizard()
         }
+      }
+      if (!openingOnboarding && !showOnboardingWizard.value) {
+        void checkWhatsNewOnStartup()
       }
     }
   },

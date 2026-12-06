@@ -1127,8 +1127,22 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<String, Str
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err("Update artifact path is a symlink or not a regular file".to_string());
     }
-    let mut file = fs::File::open(path)
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts
+        .open(path)
         .map_err(|e| format!("Cannot open downloaded update file: {}", e))?;
+    let fd_meta = file
+        .metadata()
+        .map_err(|e| format!("Cannot inspect opened update file: {}", e))?;
+    if !fd_meta.is_file() {
+        return Err("Update artifact is not a regular file".to_string());
+    }
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -1167,6 +1181,9 @@ fn reveal_folder_xdg(dir: &Path) {
 
 pub fn apply_verified_update(artifact: &VerifiedUpdateArtifact) -> Result<UpdateApplyOutcome, String> {
     validate_release_asset_filename(&artifact.asset_name)?;
+    if artifact.file_path.file_name() != Some(std::ffi::OsStr::new(&artifact.asset_name)) {
+        return Err("Update artifact file path does not match asset filename".to_string());
+    }
     verify_file_sha256(&artifact.file_path, &artifact.sha256)?;
 
     let target_str = artifact.file_path.to_string_lossy().to_string();
@@ -1200,6 +1217,15 @@ pub fn apply_verified_update(artifact: &VerifiedUpdateArtifact) -> Result<Update
     #[cfg(target_os = "macos")]
     {
         use std::process::{Command, Stdio};
+        let is_dmg = artifact
+            .file_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("dmg"))
+            .unwrap_or(false);
+        if !is_dmg {
+            return Err("Refusing to open non-.dmg update artifact on macOS".to_string());
+        }
         Command::new("open")
             .arg(&artifact.file_path)
             .stdin(Stdio::null())
@@ -1220,8 +1246,14 @@ pub fn apply_verified_update(artifact: &VerifiedUpdateArtifact) -> Result<Update
         use std::os::unix::fs::PermissionsExt;
         use std::process::{Command, Stdio};
 
+        let ext_lower = artifact
+            .file_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
         let lower_name = artifact.asset_name.to_ascii_lowercase();
-        if lower_name.ends_with(".appimage") {
+        if ext_lower == "appimage" && lower_name.ends_with(".appimage") {
             let _ = fs::set_permissions(&artifact.file_path, fs::Permissions::from_mode(0o755));
 
             if let Some(appimage_env) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
@@ -1229,53 +1261,83 @@ pub fn apply_verified_update(artifact: &VerifiedUpdateArtifact) -> Result<Update
                 if let Ok(meta) = fs::symlink_metadata(&appimage_path) {
                     if meta.is_file() && !meta.file_type().is_symlink() {
                         if let Some(parent_dir) = appimage_path.parent() {
-                            let staged_path = parent_dir.join(format!(
-                                ".lumen-update.{}.AppImage",
-                                std::process::id()
-                            ));
-                            let copy_res = (|| -> Result<(), String> {
-                                {
-                                    use std::os::unix::fs::OpenOptionsExt;
-                                    let mut src = fs::File::open(&artifact.file_path)
+                            let parent_safe = fs::symlink_metadata(parent_dir)
+                                .map(|pm| {
+                                    !pm.file_type().is_symlink()
+                                        && pm.is_dir()
+                                        && (pm.permissions().mode() & 0o002 == 0)
+                                })
+                                .unwrap_or(false);
+                            if parent_safe {
+                                let nanos = SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_nanos();
+                                let rand_suffix: u64 = rand::random();
+                                let staged_path = parent_dir.join(format!(
+                                    ".lumen-update.{}.{}.{:016x}.AppImage",
+                                    std::process::id(),
+                                    nanos,
+                                    rand_suffix
+                                ));
+                                let copy_res = (|| -> Result<(), String> {
+                                    {
+                                        use std::os::unix::fs::OpenOptionsExt;
+                                        let mut src_opts = fs::OpenOptions::new();
+                                        src_opts.read(true).custom_flags(libc::O_NOFOLLOW);
+                                        let mut src = src_opts
+                                            .open(&artifact.file_path)
+                                            .map_err(|e| e.to_string())?;
+                                        if !src.metadata().map_err(|e| e.to_string())?.is_file() {
+                                            return Err(
+                                                "Update artifact is not a regular file".to_string()
+                                            );
+                                        }
+                                        let mut opts = fs::OpenOptions::new();
+                                        opts.write(true)
+                                            .create_new(true)
+                                            .mode(0o700)
+                                            .custom_flags(libc::O_NOFOLLOW);
+                                        let mut dst =
+                                            opts.open(&staged_path).map_err(|e| e.to_string())?;
+                                        std::io::copy(&mut src, &mut dst)
+                                            .map_err(|e| e.to_string())?;
+                                        dst.sync_all().map_err(|e| e.to_string())?;
+                                    }
+                                    let _ = fs::set_permissions(
+                                        &staged_path,
+                                        fs::Permissions::from_mode(0o700),
+                                    );
+                                    verify_file_sha256(&staged_path, &artifact.sha256)?;
+                                    fs::rename(&staged_path, &appimage_path)
                                         .map_err(|e| e.to_string())?;
-                                    let mut opts = fs::OpenOptions::new();
-                                    opts.write(true)
-                                        .create(true)
-                                        .truncate(true)
-                                        .mode(0o755)
-                                        .custom_flags(libc::O_NOFOLLOW);
-                                    let mut dst = opts.open(&staged_path).map_err(|e| e.to_string())?;
-                                    std::io::copy(&mut src, &mut dst).map_err(|e| e.to_string())?;
-                                    dst.sync_all().map_err(|e| e.to_string())?;
-                                }
-                                let _ = fs::set_permissions(
-                                    &staged_path,
-                                    fs::Permissions::from_mode(0o755),
-                                );
-                                verify_file_sha256(&staged_path, &artifact.sha256)?;
-                                fs::rename(&staged_path, &appimage_path)
-                                    .map_err(|e| e.to_string())?;
-                                Ok(())
-                            })();
+                                    Ok(())
+                                })();
 
-                            match copy_res {
-                                Ok(()) => {
-                                    Command::new(&appimage_path)
-                                        .stdin(Stdio::null())
-                                        .stdout(Stdio::null())
-                                        .stderr(Stdio::null())
-                                        .spawn()
-                                        .map_err(|e| format!("Updated AppImage, but failed to relaunch: {}", e))?;
-                                    return Ok(UpdateApplyOutcome {
-                                        action: "restarting".to_string(),
-                                        should_exit: true,
-                                        message: "Update applied. Restarting Lumen...".to_string(),
-                                        target_path: appimage_path.to_string_lossy().to_string(),
-                                    });
-                                }
-                                Err(_) => {
-                                    let _ = fs::remove_file(&staged_path);
-                                    // Fall through cleanly to reveal folder
+                                match copy_res {
+                                    Ok(()) => {
+                                        Command::new(&appimage_path)
+                                            .stdin(Stdio::null())
+                                            .stdout(Stdio::null())
+                                            .stderr(Stdio::null())
+                                            .spawn()
+                                            .map_err(|e| {
+                                                format!(
+                                                    "Updated AppImage, but failed to relaunch: {}",
+                                                    e
+                                                )
+                                            })?;
+                                        return Ok(UpdateApplyOutcome {
+                                            action: "restarting".to_string(),
+                                            should_exit: true,
+                                            message: "Update applied. Restarting Lumen...".to_string(),
+                                            target_path: appimage_path.to_string_lossy().to_string(),
+                                        });
+                                    }
+                                    Err(_) => {
+                                        let _ = fs::remove_file(&staged_path);
+                                        // Fall through cleanly to reveal folder
+                                    }
                                 }
                             }
                         }
@@ -1294,7 +1356,7 @@ pub fn apply_verified_update(artifact: &VerifiedUpdateArtifact) -> Result<Update
             });
         }
 
-        if lower_name.ends_with(".deb") {
+        if ext_lower == "deb" && lower_name.ends_with(".deb") {
             let opened = Command::new("xdg-open")
                 .arg(&artifact.file_path)
                 .stdin(Stdio::null())
@@ -1922,5 +1984,32 @@ mod tests {
         assert_eq!(meta.expected_sha256.as_deref(), Some(expected_hash.as_str()));
         assert_eq!(meta.asset_name.as_deref(), Some(asset_name));
         assert_eq!(meta.release_notes, "Release notes here");
+    }
+
+    #[test]
+    fn test_apply_verified_update_rejects_mismatched_filename_and_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("actual_name.AppImage");
+        let payload = b"update-binary";
+        fs::write(&file_path, payload).unwrap();
+        let hash = sha256_hex(payload);
+
+        let mismatched = VerifiedUpdateArtifact {
+            tag: "v2.2.0".to_string(),
+            asset_name: "different_name.AppImage".to_string(),
+            file_path: file_path.clone(),
+            sha256: hash.clone(),
+            bytes_downloaded: payload.len() as u64,
+        };
+        let err = apply_verified_update(&mismatched).unwrap_err();
+        assert!(err.contains("does not match asset filename"));
+
+        #[cfg(unix)]
+        {
+            let link_path = dir.path().join("link.AppImage");
+            std::os::unix::fs::symlink(&file_path, &link_path).unwrap();
+            let sym_err = verify_file_sha256(&link_path, &hash).unwrap_err();
+            assert!(sym_err.contains("symlink"));
+        }
     }
 }

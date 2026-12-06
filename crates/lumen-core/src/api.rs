@@ -94,6 +94,20 @@ impl ScottyFinalizeToken {
     }
 }
 
+const MAX_ERROR_BODY_BYTES: usize = 4096;
+
+fn truncate_error_body(bytes: &[u8]) -> String {
+    let s = String::from_utf8_lossy(bytes);
+    if s.len() <= MAX_ERROR_BODY_BYTES {
+        return s.into_owned();
+    }
+    let mut end = MAX_ERROR_BODY_BYTES;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
 pub fn validate_custom_endpoint_url(base: &str, release_mode: bool) -> Result<String, ApiError> {
     let trimmed = base.trim().to_string();
     let parsed = url::Url::parse(&trimmed).map_err(|e| {
@@ -294,7 +308,7 @@ impl Api {
                 .unwrap_or_else(|| "authentication request rejected".to_string());
             return Err(ApiError::HttpStatus {
                 status: status.as_u16(),
-                body: sanitized,
+                body: truncate_error_body(sanitized.as_bytes()),
             });
         }
 
@@ -318,11 +332,12 @@ impl Api {
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs() as i64;
-                (val - now).max(60) as u64
+                val.saturating_sub(now).max(0) as u64
             }
-            Some(val) if val > 0 => std::cmp::max(60, val as u64),
+            Some(val) if val > 0 => val as u64,
             _ => 3600,
-        };
+        }
+        .clamp(60, 86_400 * 30);
 
         if let Some(ref tm) = self.token_manager {
             tm.set_token(token.clone(), Duration::from_secs(ttl_secs));
@@ -382,7 +397,7 @@ impl Api {
                 self.invalidate_token_if_unauthorized(status.as_u16(), &bearer);
                 return Err(ApiError::HttpStatus {
                     status: status.as_u16(),
-                    body: String::from_utf8_lossy(&resp_bytes).to_string(),
+                    body: truncate_error_body(&resp_bytes),
                 });
             }
 
@@ -453,10 +468,9 @@ impl Api {
                 let body_bytes = crate::net::read_response_bytes_bounded(resp, crate::net::MAX_RESPONSE_BODY_BYTES)
                     .await
                     .unwrap_or_default();
-                let body = String::from_utf8_lossy(&body_bytes).to_string();
                 return Err(ApiError::HttpStatus {
                     status: status.as_u16(),
-                    body,
+                    body: truncate_error_body(&body_bytes),
                 });
             }
 
@@ -532,7 +546,7 @@ impl Api {
                 .unwrap_or_default();
             return Err(ApiError::HttpStatus {
                 status: status.as_u16(),
-                body: String::from_utf8_lossy(&body_bytes).to_string(),
+                body: truncate_error_body(&body_bytes),
             });
         }
 
@@ -604,7 +618,20 @@ impl Api {
         }
 
         let chunk_size: usize = 1024 * 1024; // 1 MiB chunk (multiple of 256 KiB)
-        let mut file = tokio::fs::File::open(file_path).await.map_err(|e| ApiError::Io(e.to_string()))?;
+        let mut open_opts = tokio::fs::OpenOptions::new();
+        open_opts.read(true);
+        #[cfg(unix)]
+        {
+            open_opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = open_opts
+            .open(file_path)
+            .await
+            .map_err(|e| ApiError::Io(e.to_string()))?;
+        let fd_meta = file.metadata().await.map_err(|e| ApiError::Io(e.to_string()))?;
+        if !fd_meta.is_file() {
+            return Err(ApiError::Io("Path is not a regular file".to_string()));
+        }
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
         if current_offset > 0 {
             file.seek(std::io::SeekFrom::Start(current_offset as u64))
@@ -662,7 +689,7 @@ impl Api {
                     self.invalidate_token_if_unauthorized(status.as_u16(), &bearer);
                     return Err(ApiError::HttpStatus {
                         status: status.as_u16(),
-                        body: String::from_utf8_lossy(&body_bytes).to_string(),
+                        body: truncate_error_body(&body_bytes),
                     });
                 }
                 return ScottyFinalizeToken::parse(&body_bytes);
@@ -848,7 +875,7 @@ impl Api {
                 self.invalidate_token_if_unauthorized(status.as_u16(), &bearer);
                 return Err(ApiError::HttpStatus {
                     status: status.as_u16(),
-                    body: String::from_utf8_lossy(&resp_bytes).to_string(),
+                    body: truncate_error_body(&resp_bytes),
                 });
             }
 
@@ -1003,7 +1030,7 @@ impl Api {
                 self.invalidate_token_if_unauthorized(status.as_u16(), &bearer);
                 return Err(ApiError::HttpStatus {
                     status: status.as_u16(),
-                    body: String::from_utf8_lossy(&resp_bytes).to_string(),
+                    body: truncate_error_body(&resp_bytes),
                 });
             }
 
@@ -1149,7 +1176,7 @@ impl Api {
                     self.invalidate_token_if_unauthorized(status.as_u16(), &bearer);
                     return Err(ApiError::HttpStatus {
                         status: status.as_u16(),
-                        body: body_str,
+                        body: truncate_error_body(&resp_bytes),
                     });
                 }
 
@@ -1471,5 +1498,19 @@ mod tests {
         assert!(result.scope_limited);
         assert!(result.albums.is_empty());
         assert!(result.message.unwrap().contains("does not expose remote album listing"));
+    }
+
+    #[test]
+    fn test_truncate_error_body_utf8_safe() {
+        let short = b"short error";
+        assert_eq!(truncate_error_body(short), "short error");
+
+        // 4095 'a's + 4-byte emoji -> boundary must back up to 4095 so valid UTF-8 <= 4096
+        let mut payload = vec![b'a'; 4095];
+        payload.extend_from_slice("🔥".as_bytes());
+        payload.extend_from_slice(b"trailing");
+        let truncated = truncate_error_body(&payload);
+        assert_eq!(truncated.len(), 4095);
+        assert!(truncated.bytes().all(|b| b == b'a'));
     }
 }

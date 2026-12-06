@@ -225,4 +225,54 @@ describe('UpdateAvailableModal', () => {
 
     wrapper.unmount()
   })
+
+  it('replaces Install & Restart with Done when InstallDownloadedUpdate succeeds with !shouldExit', async () => {
+    mockDownloadUpdate.mockResolvedValueOnce({
+      tag: 'v2.2.0',
+      assetName: 'Lumen-2.2.0-x86_64.AppImage',
+      sha256: '8f4c1a9b02e75c8899a1b2c3d4e5f60718293a4b5c6d7e8f901234563d6e10a4',
+      bytesDownloaded: 19_293_798,
+    })
+    mockInstallDownloadedUpdate.mockResolvedValueOnce({
+      action: 'revealed_in_folder',
+      shouldExit: false,
+      message: 'Update ready at /tmp/Lumen-2.2.0-x86_64.AppImage',
+      targetPath: '/tmp/Lumen-2.2.0-x86_64.AppImage',
+    })
+
+    const wrapper = mount(UpdateAvailableModal, {
+      props: {
+        modelValue: true,
+        updateInfo: sampleUpdateInfo,
+      },
+      global: {
+        plugins: [i18n],
+        stubs: { Teleport: true },
+      },
+    })
+
+    await flushPromises()
+
+    const downloadBtn = wrapper.findAll('button').find((b) => b.text().includes('Download & Install'))
+    await downloadBtn!.trigger('click')
+    await flushPromises()
+
+    const installBtn = wrapper.findAll('button').find((b) => b.text().includes('Install & Restart'))
+    expect(installBtn).toBeTruthy()
+    await installBtn!.trigger('click')
+    await flushPromises()
+
+    expect(mockInstallDownloadedUpdate).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('button').some((b) => b.text().includes('Install & Restart'))).toBe(false)
+
+    const doneBtn = wrapper.findAll('button').find((b) => b.text().includes('Done'))
+    expect(doneBtn).toBeTruthy()
+    await doneBtn!.trigger('click')
+    await flushPromises()
+
+    expect(mockInstallDownloadedUpdate).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('update:modelValue')).toEqual([[false]])
+
+    wrapper.unmount()
+  })
 })

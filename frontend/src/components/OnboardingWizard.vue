@@ -174,10 +174,21 @@ watch(
                 <div class="flex flex-col items-center text-center gap-3 pt-1">
                   <M3Shape
                     name="very-sunny"
-                    :size="64"
+                    :size="76"
                     tone="primary"
                   >
-                    <LumenLogo :size="40" />
+                    <div
+                      class="flex size-[52px] items-center justify-center overflow-hidden rounded-full bg-[#13121d] shadow-sm ring-1 ring-white/15"
+                    >
+                      <LumenLogo
+                        :size="76"
+                        blade1-color="#38BDF8"
+                        blade2-color="#60A5FA"
+                        blade3-color="#818CF8"
+                        blade4-color="#A78BFA"
+                        center-color="#FFFFFF"
+                      />
+                    </div>
                   </M3Shape>
                   <div class="flex flex-col gap-1">
                     <h2

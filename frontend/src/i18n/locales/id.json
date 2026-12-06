@@ -125,6 +125,7 @@
     "verifiedSummary": "Paket {name} terverifikasi ({digest})",
     "installRestart": "Pasang & Mulai Ulang",
     "installing": "Memasang...",
+    "done": "Selesai",
     "retryDownload": "Coba lagi",
     "downloadManually": "Unduh manual di GitHub",
     "installReadyNotice": "Pembaruan siap di {path}"
