@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   clearMockCircuitBreaker,
   detectDebugBuild,
   initMockMode,
   isDevMode,
+  mockLogEntries,
   mockState,
   setMockView,
   toggleMockMode,
@@ -26,9 +27,13 @@ import { Clipboard, Events } from '@wailsio/runtime'
 import { toast } from 'vue-sonner'
 import { preferencesState, refreshPreferences, setNotifyOnComplete } from './utils/configStore'
 import M3Button from './components/ui/M3Button.vue'
+import M3ButtonGroup from './components/ui/M3ButtonGroup.vue'
+import M3Chip from './components/ui/M3Chip.vue'
 import M3Icon from './components/ui/M3Icon.vue'
+import M3SearchBar from './components/ui/M3SearchBar.vue'
+import M3Shape from './components/ui/M3Shape.vue'
 import M3Switch from './components/ui/M3Switch.vue'
-import M3TextField from './components/ui/M3TextField.vue'
+import DiagnosticsModal from './components/DiagnosticsModal.vue'
 
 async function handleNotifyToggle(enabled: boolean) {
   try {
@@ -48,8 +53,10 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   (e: 'clear-logs'): void
+  (e: 'preview-onboarding'): void
 }>()
 
+const showDiagnosticsModal = ref(false)
 const activeSection = ref<'previews' | 'circuit' | 'logs' | 'flicker'>(isDevMode() ? 'previews' : 'logs')
 
 watch(() => isDevMode(), (dev) => {
@@ -61,7 +68,6 @@ watch(() => isDevMode(), (dev) => {
 const flagsState = ref<Record<FlickerFlag, boolean>>({
   noanim: isFlickerFlagActive('noanim'),
   nobackdrop: isFlickerFlagActive('nobackdrop'),
-  noripple: isFlickerFlagActive('noripple'),
   nostate: isFlickerFlagActive('nostate'),
   nolaunch: isFlickerFlagActive('nolaunch'),
   nowave: isFlickerFlagActive('nowave'),
@@ -83,11 +89,31 @@ async function openDevTools() {
 
 // Logs section state
 const logLevel = ref<'ALL' | 'INFO' | 'WARN' | 'ERROR'>('ALL')
+const logLevelOptions = computed(() => [
+  { id: 'ALL' as const, label: t('activity.filterAll'), icon: 'filter_list' },
+  { id: 'INFO' as const, label: 'Info', icon: 'info' },
+  { id: 'WARN' as const, label: 'Warn', icon: 'warning' },
+  { id: 'ERROR' as const, label: 'Error', icon: 'error' },
+])
+
+function formatLogLevel(level?: string): string {
+  if (!level) return ''
+  const normalized = level.trim().toLowerCase()
+  if (!normalized) return ''
+  return normalized.charAt(0).toUpperCase() + normalized.slice(1)
+}
 const searchQuery = ref('')
 const fetchedLogs = ref<LogEntry[]>([])
 const isFetchingLogs = ref(false)
 const copied = ref(false)
 const maskFilenames = ref(false)
+const mockLogsCleared = ref(false)
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+let testNotificationTimer: ReturnType<typeof setTimeout> | null = null
+
+watch(() => mockState.enabled, () => {
+  mockLogsCleared.value = false
+})
 
 function anonymizeIdentifier(prefix: string, raw?: string, preserveExt = false): string {
   if (!raw) return ''
@@ -111,6 +137,9 @@ function anonymizeFileName(fileName?: string): string {
 function sanitizeUserMessage(msg?: string, fileName?: string): string {
   if (!msg) return ''
   let sanitized = msg
+  // Redact Bearer tokens and credential query/cookie parameters first
+  sanitized = sanitized.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, 'Bearer [redacted]')
+  sanitized = sanitized.replace(/\b(oauth_token|Token|MasterToken|auth|androidId)=[^\s&;,"']+/g, '$1=[redacted]')
   // Replace full filesystem paths first (including paths with spaces and single-slash Unix root files)
   sanitized = sanitized.replace(
     /(?:[a-zA-Z]:[/\\]|\/)(?:[^\r\n/\\:"*?<>|]+[/\\])*([^\r\n/:\\"*?<>|\s]+(?:\.[^\r\n/:\\"*?<>|\s]+)?)/g,
@@ -148,6 +177,12 @@ async function loadBackendLogs() {
 }
 
 const allLogs = computed(() => {
+  if (props.liveLogs.length === 0 && fetchedLogs.value.length === 0) {
+    if (mockState.enabled && !mockLogsCleared.value) {
+      return mockLogEntries
+    }
+    return []
+  }
   if (props.liveLogs.length === 0) return fetchedLogs.value
   if (fetchedLogs.value.length === 0) return props.liveLogs
 
@@ -198,7 +233,11 @@ async function copyLogs() {
       .join('\n')
     await Clipboard.SetText(text)
     copied.value = true
-    setTimeout(() => {
+    if (copyResetTimer) {
+      clearTimeout(copyResetTimer)
+    }
+    copyResetTimer = setTimeout(() => {
+      copyResetTimer = null
       copied.value = false
     }, 1500)
   } catch {
@@ -208,6 +247,7 @@ async function copyLogs() {
 
 function clearLogsView() {
   fetchedLogs.value = []
+  mockLogsCleared.value = true
   emit('clear-logs')
 }
 
@@ -224,7 +264,11 @@ async function testNotification() {
   } catch {
     toast.error(t('developer.toastFailed'))
   } finally {
-    setTimeout(() => {
+    if (testNotificationTimer) {
+      clearTimeout(testNotificationTimer)
+    }
+    testNotificationTimer = setTimeout(() => {
+      testNotificationTimer = null
       isTestingNotification.value = false
     }, 500)
   }
@@ -240,36 +284,54 @@ onMounted(async () => {
   loadBackendLogs()
   refreshPreferences()
 })
+
+onUnmounted(() => {
+  if (copyResetTimer) {
+    clearTimeout(copyResetTimer)
+    copyResetTimer = null
+  }
+  if (testNotificationTimer) {
+    clearTimeout(testNotificationTimer)
+    testNotificationTimer = null
+  }
+})
 </script>
 
 <template>
-  <div class="flex h-full w-full flex-1 flex-col select-none p-2 mx-auto max-w-[1500px] gap-6">
+  <div class="m3-dev-shell flex h-full w-full flex-1 flex-col select-none p-2 pb-12 mx-auto max-w-[1500px] gap-6">
     <!-- Header -->
-    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-      <div class="flex flex-col gap-1">
-        <div class="flex items-center gap-2">
+    <div class="m3-dev-header flex flex-wrap items-start justify-between gap-4">
+      <div class="flex items-center gap-4 min-w-[260px] flex-1">
+        <M3Shape
+          name="pixel-circle"
+          :size="48"
+          tone="tertiary"
+        >
           <M3Icon
             name="terminal"
-            :size="26"
-            class="text-[var(--md-sys-color-primary)]"
+            :size="24"
           />
-          <h1 class="m3-headline-large text-[var(--md-sys-color-on-surface)]">
-            {{ t('developer.title') }}
-          </h1>
-          <span
-            v-if="isDevMode()"
-            class="rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] px-2.5 py-0.5 m3-label-small"
-          >
-            Debug
-          </span>
+        </M3Shape>
+        <div class="flex flex-col gap-0.5 min-w-[220px] flex-1">
+          <div class="flex flex-wrap items-center gap-2 min-w-0">
+            <h1 class="m3-headline-large-emphasized text-[var(--md-sys-color-on-surface)]">
+              {{ t('developer.title') }}
+            </h1>
+            <span
+              v-if="isDevMode()"
+              class="rounded-full bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)] px-2.5 py-0.5 m3-label-small shrink-0"
+            >
+              Debug
+            </span>
+          </div>
+          <p class="m3-body-medium leading-relaxed">
+            {{ isDevMode() ? t('developer.subtitleDev') : t('developer.subtitleProd') }}
+          </p>
         </div>
-        <p class="m3-body-medium leading-relaxed">
-          {{ isDevMode() ? t('developer.subtitleDev') : t('developer.subtitleProd') }}
-        </p>
       </div>
 
-      <!-- Header Action Buttons -->
-      <div class="flex items-center gap-3">
+      <!-- Header Action Button Group -->
+      <M3ButtonGroup class="flex-wrap max-w-full">
         <M3Button
           v-if="isDevMode()"
           variant="tonal"
@@ -292,25 +354,35 @@ onMounted(async () => {
         <M3Button
           variant="tonal"
           size="s"
+          icon="monitor_heart"
+          data-testid="developer-diagnostics-btn"
+          @click="showDiagnosticsModal = true"
+        >
+          {{ t('developer.selfDiagnostics') }}
+        </M3Button>
+        <M3Button
+          variant="tonal"
+          size="s"
           icon="replay"
           :title="t('developer.replaySplashTitle')"
           @click="replayLaunch"
         >
           {{ t('developer.replayLaunch') }}
         </M3Button>
-      </div>
+      </M3ButtonGroup>
     </div>
 
-    <!-- Section Navigation Tabs (M3 Expressive segmented group - debug builds only) -->
-    <div
+    <!-- Section Navigation Tabs (M3 Expressive connected button group - debug builds only) -->
+    <M3ButtonGroup
       v-if="isDevMode()"
-      class="flex flex-wrap items-center gap-2 p-1 rounded-full bg-[var(--md-sys-color-surface-container)] border border-[var(--md-sys-color-outline-variant)]/40 w-fit"
+      :connected="true"
+      class="flex-wrap w-fit max-w-full"
     >
       <M3Button
         size="s"
         :toggle="true"
         :selected="activeSection === 'previews'"
-        :variant="activeSection === 'previews' ? 'filled' : 'text'"
+        :variant="activeSection === 'previews' ? 'tonal' : 'text'"
         icon="visibility"
         @click="activeSection = 'previews'"
       >
@@ -321,7 +393,7 @@ onMounted(async () => {
         size="s"
         :toggle="true"
         :selected="activeSection === 'circuit'"
-        :variant="activeSection === 'circuit' ? 'filled' : 'text'"
+        :variant="activeSection === 'circuit' ? 'tonal' : 'text'"
         icon="gpp_maybe"
         @click="activeSection = 'circuit'"
       >
@@ -332,7 +404,7 @@ onMounted(async () => {
         size="s"
         :toggle="true"
         :selected="activeSection === 'logs'"
-        :variant="activeSection === 'logs' ? 'filled' : 'text'"
+        :variant="activeSection === 'logs' ? 'tonal' : 'text'"
         icon="list_alt"
         @click="activeSection = 'logs'"
       >
@@ -343,23 +415,27 @@ onMounted(async () => {
         size="s"
         :toggle="true"
         :selected="activeSection === 'flicker'"
-        :variant="activeSection === 'flicker' ? 'filled' : 'text'"
+        :variant="activeSection === 'flicker' ? 'tonal' : 'text'"
         icon="tune"
         @click="activeSection = 'flicker'"
       >
         {{ t('developer.flicker') }}
       </M3Button>
-    </div>
+    </M3ButtonGroup>
 
     <!-- SECTION 1: Mock Previews -->
     <div
       v-if="activeSection === 'previews'"
       class="flex flex-col gap-6"
     >
-      <div class="rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs flex flex-col gap-4">
+      <div class="rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-6 flex flex-col gap-4">
         <div class="flex flex-col gap-1">
-          <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
-            <M3Icon name="preview" :size="20" class="text-[var(--md-sys-color-primary)]" />
+          <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
+            <M3Icon
+              name="preview"
+              :size="20"
+              class="text-[var(--md-sys-color-primary)]"
+            />
             {{ t('developer.previewsTitle') }}
           </h2>
           <p class="m3-body-medium">
@@ -367,12 +443,12 @@ onMounted(async () => {
           </p>
         </div>
 
-        <div class="flex flex-wrap gap-2.5 pt-2">
+        <M3ButtonGroup class="flex-wrap pt-2 max-w-full">
           <M3Button
-            size="m"
+            size="s"
             :toggle="true"
-            :selected="mockState.currentView === 'empty'"
-            :variant="mockState.currentView === 'empty' ? 'filled' : 'tonal'"
+            :selected="mockState.enabled && mockState.currentView === 'empty'"
+            :variant="mockState.enabled && mockState.currentView === 'empty' ? 'filled' : 'tonal'"
             icon="crop_square"
             @click="setMockView('empty')"
           >
@@ -380,10 +456,10 @@ onMounted(async () => {
           </M3Button>
 
           <M3Button
-            size="m"
+            size="s"
             :toggle="true"
-            :selected="mockState.currentView === 'drop'"
-            :variant="mockState.currentView === 'drop' ? 'filled' : 'tonal'"
+            :selected="mockState.enabled && mockState.currentView === 'drop'"
+            :variant="mockState.enabled && mockState.currentView === 'drop' ? 'filled' : 'tonal'"
             icon="cloud_upload"
             @click="setMockView('drop')"
           >
@@ -391,10 +467,10 @@ onMounted(async () => {
           </M3Button>
 
           <M3Button
-            size="m"
+            size="s"
             :toggle="true"
-            :selected="mockState.currentView === 'indexing'"
-            :variant="mockState.currentView === 'indexing' ? 'filled' : 'tonal'"
+            :selected="mockState.enabled && mockState.currentView === 'indexing'"
+            :variant="mockState.enabled && mockState.currentView === 'indexing' ? 'filled' : 'tonal'"
             icon="manage_search"
             @click="setMockView('indexing')"
           >
@@ -402,10 +478,10 @@ onMounted(async () => {
           </M3Button>
 
           <M3Button
-            size="m"
+            size="s"
             :toggle="true"
-            :selected="mockState.currentView === 'album'"
-            :variant="mockState.currentView === 'album' ? 'filled' : 'tonal'"
+            :selected="mockState.enabled && mockState.currentView === 'album'"
+            :variant="mockState.enabled && mockState.currentView === 'album' ? 'filled' : 'tonal'"
             icon="folder_special"
             @click="setMockView('album')"
           >
@@ -413,10 +489,10 @@ onMounted(async () => {
           </M3Button>
 
           <M3Button
-            size="m"
+            size="s"
             :toggle="true"
-            :selected="mockState.currentView === 'uploading'"
-            :variant="mockState.currentView === 'uploading' ? 'filled' : 'tonal'"
+            :selected="mockState.enabled && mockState.currentView === 'uploading'"
+            :variant="mockState.enabled && mockState.currentView === 'uploading' ? 'filled' : 'tonal'"
             icon="sync"
             @click="setMockView('uploading')"
           >
@@ -424,24 +500,38 @@ onMounted(async () => {
           </M3Button>
 
           <M3Button
-            size="m"
+            size="s"
             :toggle="true"
-            :selected="mockState.currentView === 'results'"
-            :variant="mockState.currentView === 'results' ? 'filled' : 'tonal'"
+            :selected="mockState.enabled && mockState.currentView === 'results'"
+            :variant="mockState.enabled && mockState.currentView === 'results' ? 'filled' : 'tonal'"
             icon="check_circle"
             @click="setMockView('results')"
           >
             {{ t('developer.previewResults') }}
           </M3Button>
-        </div>
+
+          <M3Button
+            size="s"
+            variant="tonal"
+            icon="auto_fix_high"
+            data-testid="developer-preview-onboarding-btn"
+            @click="emit('preview-onboarding')"
+          >
+            {{ t('developer.previewOnboarding') }}
+          </M3Button>
+        </M3ButtonGroup>
       </div>
 
       <!-- Desktop Notifications Test Card -->
-      <div class="rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs flex flex-col gap-4">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div class="flex flex-col gap-1">
-            <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
-              <M3Icon name="notifications" :size="20" class="text-[var(--md-sys-color-primary)]" />
+      <div class="rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container)] p-6 flex flex-col gap-4">
+        <div class="m3-dev-notify-row flex flex-col justify-between gap-4">
+          <div class="flex flex-col gap-1 min-w-0">
+            <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
+              <M3Icon
+                name="notifications"
+                :size="20"
+                class="text-[var(--md-sys-color-primary)] shrink-0"
+              />
               {{ t('developer.notificationsTitle') }}
             </h2>
             <p class="m3-body-medium">
@@ -449,8 +539,8 @@ onMounted(async () => {
             </p>
           </div>
 
-          <div class="flex flex-wrap items-center gap-4">
-            <div class="flex items-center gap-3 bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-1.5 rounded-full border border-[var(--md-sys-color-outline-variant)]/30">
+          <div class="flex flex-wrap items-center gap-3 shrink-0">
+            <div class="flex items-center gap-3 bg-[var(--md-sys-color-surface-container-high)] px-3.5 py-1.5 rounded-[var(--md-sys-shape-corner-full)]">
               <span class="m3-label-large text-[var(--md-sys-color-on-surface)]">
                 {{ t('developer.notifyOnComplete') }}
               </span>
@@ -481,10 +571,14 @@ onMounted(async () => {
       v-if="activeSection === 'circuit'"
       class="flex flex-col gap-6"
     >
-      <div class="rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs flex flex-col gap-4">
+      <div class="rounded-[var(--md-sys-shape-corner-extra-large-increased)] bg-[var(--md-sys-color-surface-container)] p-5 flex flex-col gap-4">
         <div class="flex flex-col gap-1">
-          <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
-            <M3Icon name="gpp_maybe" :size="20" class="text-amber-500" />
+          <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
+            <M3Icon
+              name="gpp_maybe"
+              :size="20"
+              class="text-[var(--md-sys-color-tertiary)]"
+            />
             {{ t('developer.circuitsTitle') }}
           </h2>
           <p class="m3-body-medium">
@@ -493,9 +587,9 @@ onMounted(async () => {
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
-          <div class="rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3 border border-[var(--md-sys-color-outline-variant)]/20">
+          <div class="rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3">
             <div>
-              <span class="m3-title-medium text-amber-400">{{ t('developer.c401Title') }}</span>
+              <span class="m3-title-medium text-[var(--md-sys-color-tertiary)]">{{ t('developer.c401Title') }}</span>
               <p class="m3-body-medium mt-1">
                 {{ t('developer.c401Desc') }}
               </p>
@@ -510,9 +604,9 @@ onMounted(async () => {
             </M3Button>
           </div>
 
-          <div class="rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3 border border-[var(--md-sys-color-outline-variant)]/20">
+          <div class="rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3">
             <div>
-              <span class="m3-title-medium text-red-400">{{ t('developer.c403Title') }}</span>
+              <span class="m3-title-medium text-[var(--md-sys-color-error)]">{{ t('developer.c403Title') }}</span>
               <p class="m3-body-medium mt-1">
                 {{ t('developer.c403Desc') }}
               </p>
@@ -528,9 +622,9 @@ onMounted(async () => {
             </M3Button>
           </div>
 
-          <div class="rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3 border border-[var(--md-sys-color-outline-variant)]/20">
+          <div class="rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3">
             <div>
-              <span class="m3-title-medium text-blue-400">{{ t('developer.c429Title') }}</span>
+              <span class="m3-title-medium text-[var(--md-sys-color-primary)]">{{ t('developer.c429Title') }}</span>
               <p class="m3-body-medium mt-1">
                 {{ t('developer.c429Desc') }}
               </p>
@@ -545,7 +639,7 @@ onMounted(async () => {
             </M3Button>
           </div>
 
-          <div class="rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3 border border-[var(--md-sys-color-outline-variant)]/20">
+          <div class="rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-low)] p-4 flex flex-col justify-between gap-3">
             <div>
               <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">{{ t('developer.resetStateTitle') }}</span>
               <p class="m3-body-medium mt-1">
@@ -570,35 +664,36 @@ onMounted(async () => {
       v-if="activeSection === 'logs'"
       class="flex flex-col gap-4 flex-1 min-h-0"
     >
-      <div class="rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs flex flex-col gap-4 flex-1 min-h-0">
+      <div class="rounded-[var(--md-sys-shape-corner-extra-large-increased)] bg-[var(--md-sys-color-surface-container)] p-5 flex flex-col gap-4 flex-1 min-h-0">
         <!-- Controls Bar -->
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <!-- Level Filters -->
-          <div class="flex items-center gap-1.5 p-1 rounded-full bg-[var(--md-sys-color-surface-container-low)]">
-            <M3Button
-              v-for="lvl in (['ALL', 'INFO', 'WARN', 'ERROR'] as const)"
-              :key="lvl"
-              size="xs"
-              :toggle="true"
-              :selected="logLevel === lvl"
-              :variant="logLevel === lvl ? 'filled' : 'text'"
-              @click="logLevel = lvl"
-            >
-              {{ lvl }}
-            </M3Button>
+        <div class="m3-dev-logs-bar flex flex-col justify-between gap-3">
+          <!-- Expressive Filter Chips -->
+          <div
+            role="group"
+            :aria-label="t('developer.logs')"
+            class="flex flex-wrap items-center gap-2 shrink-0"
+          >
+            <M3Chip
+              v-for="opt in logLevelOptions"
+              :key="opt.id"
+              variant="filter"
+              :selected="logLevel === opt.id"
+              :label="opt.label"
+              :icon="opt.icon"
+              @click="logLevel = opt.id"
+            />
           </div>
 
           <div class="flex flex-wrap items-center gap-2 min-w-0">
-            <M3TextField
+            <M3SearchBar
               id="dev-log-search"
               v-model="searchQuery"
               :placeholder="t('developer.searchPlaceholder')"
-              variant="outlined"
-              leading-icon="search"
-              class="w-full sm:w-48 md:w-56"
+              :aria-label="t('developer.searchPlaceholder')"
+              class="w-full sm:w-64 shrink-0"
             />
 
-            <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <M3ButtonGroup class="flex-wrap shrink-0 max-w-full">
               <M3Button
                 variant="tonal"
                 size="s"
@@ -638,38 +733,41 @@ onMounted(async () => {
               >
                 {{ t('developer.clearLogs') }}
               </M3Button>
-            </div>
+            </M3ButtonGroup>
           </div>
         </div>
 
         <!-- Log Stream List -->
-        <div class="flex flex-col gap-1.5 overflow-y-auto max-h-[550px] rounded-2xl bg-[var(--md-sys-color-surface-container-low)] p-3 border border-[var(--md-sys-color-outline-variant)]/20 m3-mono m3-body-medium flex-1 min-h-0">
+        <div class="flex flex-col gap-1 overflow-y-auto max-h-[550px] rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-low)] p-2 m3-mono m3-body-medium flex-1 min-h-0">
           <div
             v-for="(entry, index) in filteredLogs"
             :key="`${entry.timestamp}-${index}`"
-            class="flex items-start gap-2.5 p-2 rounded-lg hover:bg-[var(--md-sys-color-surface-container-high)]/60 transition-colors"
+            class="flex items-start gap-2.5 px-3 py-2 rounded-[var(--md-sys-shape-corner-extra-small)] hover:bg-[var(--md-sys-color-surface-container-high)] transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)]"
           >
-            <span class="m3-label-small text-[var(--md-sys-color-on-surface-variant)]/70 tabular-nums shrink-0 mt-0.5">
+            <span class="m3-label-small text-[var(--md-sys-color-on-surface-variant)] tabular-nums shrink-0 mt-0.5">
               {{ new Date(entry.timestamp).toLocaleTimeString() }}
             </span>
 
             <span
-              class="rounded px-1.5 py-0.2 m3-badge-label shrink-0 mt-0.5"
+              class="rounded-full px-2 py-0.5 m3-badge-label shrink-0 mt-0.5"
               :class="{
                 'bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]': entry.level === 'INFO',
-                'bg-amber-500/20 text-amber-300': entry.level === 'WARN',
+                'bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)]': entry.level === 'WARN',
                 'bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]': entry.level === 'ERROR',
               }"
             >
-              {{ entry.level }}
+              {{ formatLogLevel(entry.level) }}
             </span>
 
-            <span class="rounded bg-[var(--md-sys-color-surface-container-high)] px-1.5 py-0.2 m3-badge-label text-[var(--md-sys-color-on-surface-variant)] shrink-0 mt-0.5">
+            <span class="rounded-full bg-[var(--md-sys-color-surface-container-high)] px-2 py-0.5 m3-badge-label text-[var(--md-sys-color-on-surface-variant)] shrink-0 mt-0.5">
               {{ entry.category || 'App' }}
             </span>
 
             <div class="flex flex-col min-w-0 flex-1">
-              <span v-if="entry.fileName" class="m3-title-medium text-[var(--md-sys-color-on-surface)] truncate">
+              <span
+                v-if="entry.fileName"
+                class="m3-title-medium text-[var(--md-sys-color-on-surface)] truncate"
+              >
                 {{ maskFilenames ? anonymizeFileName(entry.fileName) : entry.fileName }}
               </span>
               <span class="m3-body-medium text-[var(--md-sys-color-on-surface)] break-all">
@@ -691,49 +789,73 @@ onMounted(async () => {
     <!-- SECTION 4: Graphics & Animation Toggles -->
     <div
       v-if="activeSection === 'flicker'"
-      class="flex flex-col gap-6"
+      class="flex flex-col gap-3 max-w-[840px]"
     >
-      <div class="rounded-[28px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-xs flex flex-col gap-4">
-        <div class="flex flex-col gap-1">
-          <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
-            <M3Icon name="tune" :size="20" class="text-[var(--md-sys-color-primary)]" />
-            {{ t('developer.graphicsTitle') }}
-          </h2>
-          <p class="m3-body-medium">
-            {{ t('developer.graphicsSubtitle') }}
-          </p>
-        </div>
+      <div class="flex flex-col gap-1 px-1">
+        <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)] flex items-center gap-2">
+          <M3Icon
+            name="tune"
+            :size="20"
+            class="text-[var(--md-sys-color-primary)]"
+          />
+          {{ t('developer.graphicsTitle') }}
+        </h2>
+        <p class="m3-body-medium">
+          {{ t('developer.graphicsSubtitle') }}
+        </p>
+      </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 pt-2">
-          <div
-            v-for="flag in FLICKER_FLAGS"
-            :key="flag"
-            class="flex items-center justify-between gap-3 rounded-[20px] bg-[var(--md-sys-color-surface-container-low)] p-4 border border-[var(--md-sys-color-outline-variant)]/20"
-          >
-            <div class="flex flex-col min-w-0 pr-2">
-              <span class="m3-mono m3-title-medium text-[var(--md-sys-color-on-surface)]">
-                ?{{ flag }}=1
-              </span>
-              <span class="m3-body-medium mt-0.5">
-                {{
-                  flag === 'noanim' ? t('developer.flagNoanim') :
-                  flag === 'nobackdrop' ? t('developer.flagNobackdrop') :
-                  flag === 'noripple' ? t('developer.flagNoripple') :
-                  flag === 'nostate' ? t('developer.flagNostate') :
-                  flag === 'nolaunch' ? t('developer.flagNolaunch') :
-                  t('developer.flagNowave')
-                }}
-              </span>
-            </div>
-            <M3Switch
-              :id="`flag-${flag}`"
-              :model-value="flagsState[flag]"
-              :aria-label="t('developer.toggleFlagAria', { flag })"
-              @update:model-value="toggleFlag(flag)"
-            />
+      <div class="flex flex-col gap-1">
+        <div
+          v-for="flag in FLICKER_FLAGS"
+          :key="flag"
+          class="flex items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] hover:bg-[var(--md-sys-color-surface-container-high)]"
+        >
+          <div class="flex flex-col min-w-0 pr-2">
+            <span class="m3-mono m3-title-medium text-[var(--md-sys-color-on-surface)]">
+              ?{{ flag }}=1
+            </span>
+            <span class="m3-body-medium mt-0.5">
+              {{
+                flag === 'noanim' ? t('developer.flagNoanim') :
+                flag === 'nobackdrop' ? t('developer.flagNobackdrop') :
+                flag === 'nostate' ? t('developer.flagNostate') :
+                flag === 'nolaunch' ? t('developer.flagNolaunch') :
+                t('developer.flagNowave')
+              }}
+            </span>
           </div>
+          <M3Switch
+            :id="`flag-${flag}`"
+            :model-value="flagsState[flag]"
+            :aria-label="t('developer.toggleFlagAria', { flag })"
+            @update:model-value="toggleFlag(flag)"
+          />
         </div>
       </div>
     </div>
+
+    <DiagnosticsModal v-model="showDiagnosticsModal" />
   </div>
 </template>
+
+<style scoped>
+.m3-dev-shell {
+  container-type: inline-size;
+  container-name: dev-shell;
+}
+
+@container dev-shell (min-width: 740px) {
+  .m3-dev-notify-row {
+    flex-direction: row;
+    align-items: center;
+  }
+}
+
+@container dev-shell (min-width: 880px) {
+  .m3-dev-logs-bar {
+    flex-direction: row;
+    align-items: center;
+  }
+}
+</style>

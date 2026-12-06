@@ -1,7 +1,93 @@
 // Tauri-backed implementation of ConfigManager maintaining exact signatures and return types
 
-import { hasTauri, tauriInvoke } from './wails-runtime';
+import { Events, hasTauri, tauriInvoke } from './wails-runtime';
 import * as $models from '../../bindings/app/core/models';
+import type {
+  BackupHistoryItem,
+  BackupHistoryQueryOptions,
+  BackupHistoryResponse,
+  BackupRunItemsQueryOptions,
+  BackupRunItemsResponse,
+  BackupRunSummary,
+} from '../types/history';
+import type {
+  AlbumSyncProgress,
+  AlbumSyncResult,
+  TrackedAlbum,
+} from '../types/albums';
+import type {
+  DownloadedUpdateInfo,
+  UpdateDownloadProgress,
+  UpdateInstallResult,
+  UpdateReleaseInfo,
+} from '../types/updater';
+import type {
+  FreeUpSpaceResult,
+  HashCacheEntry,
+  HashCacheSearchResult,
+  ReclaimableFile,
+  ReclaimableSpaceScan,
+} from '../types/cache';
+import type {
+  DiagnosticCheckResult,
+  DiagnosticsReport,
+  DiagnosticStatus,
+} from '../types/diagnostics';
+
+export type {
+  AlbumSyncProgress,
+  AlbumSyncResult,
+  BackupHistoryItem,
+  BackupHistoryQueryOptions,
+  BackupHistoryResponse,
+  BackupRunItemsQueryOptions,
+  BackupRunItemsResponse,
+  BackupRunSummary,
+  DiagnosticCheckResult,
+  DiagnosticsReport,
+  DiagnosticStatus,
+  DownloadedUpdateInfo,
+  FreeUpSpaceResult,
+  HashCacheEntry,
+  HashCacheSearchResult,
+  ReclaimableFile,
+  ReclaimableSpaceScan,
+  TrackedAlbum,
+  UpdateDownloadProgress,
+  UpdateInstallResult,
+  UpdateReleaseInfo,
+};
+
+let mockContextMenuEnabled = false;
+let mockAlbumSyncCancelled = false;
+let mockUpdateDownloadCancelled = false;
+let mockOnboardingCompleted =
+  typeof localStorage !== 'undefined' && localStorage.getItem('lumen_onboarding_completed') === 'true';
+let mockTimestampSource: 'auto_metadata' | 'filename_only' | 'file_mtime' = 'auto_metadata';
+
+function parseMockAlbumKey(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    throw new Error('Album link or key cannot be empty.');
+  }
+  const idx = trimmed.indexOf('AF1Qip');
+  if (idx !== -1) {
+    const key = trimmed.slice(idx).split(/[?#/&\s]/)[0];
+    if (key.length > 6) return key;
+  }
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    throw new Error('Invalid Google Photos album link: no AF1Qip album key found.');
+  }
+  throw new Error('Please paste a Google Photos album link or an album key starting with AF1Qip.');
+}
+
+const MOCK_RELEASE_NOTES = `### What's New
+- **Material 3 Expressive Redesign**: Genuine \`md3e-web\` shapes and components, expressive color scheme, live Matugen wallpaper theme sync on Linux, and responsive layouts.
+- **Guided First-Run Onboarding**: Step-by-step setup for signing in with Google, upload quality, your first backup folder, and background folder watching.
+- **Persistent Backup Activity History**: Local SQLite history with per-file inspection, status filtering, file-manager reveal, and run or single-file retry.
+- **Tracked Albums & Existing-Photo Sync**: Track Google Photos albums by pasted share link or album key, link them to watched folders, and attach already-cached local photos with zero re-upload.
+- **Free Up Space, Hash Cache Inspector & System Diagnostics**: Cloud-verified Trash reclamation for backed-up duplicates, per-account SHA-1 hash cache tools, and built-in health diagnostics.
+- **Per-Folder Filters, OS Integration & Verified Updates**: Media filters, size and glob rules, metadata timestamp priority, file-manager send-to action, SHA-256 verified in-app updater, and live tray progress.`;
 
 export const ConfigManager = {
   async AddCredentials(newAuthString: string): Promise<void> {
@@ -33,6 +119,22 @@ export const ConfigManager = {
     if (hasTauri()) {
       return tauriInvoke('add_watched_folder', { folder });
     }
+    const { mockState, mockWatchedFolderConfigs } = await import('../utils/mockMode');
+    if (mockState.enabled && folder.trim()) {
+      const cleaned = folder.trim();
+      if (!mockWatchedFolderConfigs.some((c) => c.path === cleaned)) {
+        mockWatchedFolderConfigs.push(
+          new $models.WatchedFolderConfig({
+            path: cleaned,
+            accountEmail: mockState.account || '',
+            enabled: true,
+            includeSubfolders: false,
+            albumMode: 'none',
+            albumNameOrKey: '',
+          }),
+        );
+      }
+    }
   },
 
   async AddWatchedFolderWithAccount(folder: string, accountEmail: string): Promise<void> {
@@ -58,10 +160,10 @@ export const ConfigManager = {
       const res = await tauriInvoke('check_for_updates', { manual });
       return $models.UpdateInfo.createFrom(res);
     }
-    const fallbackVer = import.meta.env.DEV ? '2.1.1-dev' : '2.1.1';
+    const fallbackVer = import.meta.env.DEV ? '2.2.0-dev' : '2.2.0';
     return new $models.UpdateInfo({
       currentVersion: fallbackVer,
-      latestVersion: '2.1.1',
+      latestVersion: '2.2.0',
       hasUpdate: false,
       releaseUrl: 'https://github.com/Reiux/Lumen/releases/latest',
       releaseNotes: '',
@@ -82,7 +184,8 @@ export const ConfigManager = {
     if (hasTauri()) {
       return (await tauriInvoke<number>('clear_hash_cache')) || 0;
     }
-    return 0;
+    const { clearMockHashEntries, mockState } = await import('../utils/mockMode');
+    return mockState.enabled ? clearMockHashEntries() : clearMockHashEntries();
   },
 
   async ClearLogEntries(): Promise<void> {
@@ -94,6 +197,10 @@ export const ConfigManager = {
   async ClearProblemLogs(): Promise<void> {
     if (hasTauri()) {
       return tauriInvoke('clear_problem_logs');
+    }
+    const { mockProblems, mockState } = await import('../utils/mockMode');
+    if (mockState.enabled) {
+      mockProblems.splice(0, mockProblems.length);
     }
   },
 
@@ -138,6 +245,13 @@ export const ConfigManager = {
       const res = await tauriInvoke('get_accounts');
       return $models.AccountsState.createFrom(res);
     }
+    const { mockState } = await import('../utils/mockMode');
+    if (mockState.enabled) {
+      return new $models.AccountsState({
+        accounts: mockState.accounts.map((email) => new $models.AccountSummary({ email, needsTokenBinding: false })),
+        selected: mockState.account,
+      });
+    }
     return new $models.AccountsState({ accounts: [], selected: '' });
   },
 
@@ -166,11 +280,18 @@ export const ConfigManager = {
     if (hasTauri()) {
       return (await tauriInvoke<{ [_ in string]?: string }>('get_album_nicknames', { account })) || {};
     }
-    return {};
+    const { mockTrackedAlbums } = await import('../utils/mockMode');
+    const out: Record<string, string> = {};
+    for (const a of mockTrackedAlbums) {
+      if (!account || a.accountEmail.toLowerCase() === account.toLowerCase()) {
+        out[a.albumKey] = a.name;
+      }
+    }
+    return out;
   },
 
   async GetAppVersion(): Promise<string> {
-    const fallbackVer = import.meta.env.DEV ? '2.1.1-dev' : '2.1.1';
+    const fallbackVer = import.meta.env.DEV ? '2.2.0-dev' : '2.2.0';
     if (hasTauri()) {
       return (await tauriInvoke<string>('get_app_version')) || fallbackVer;
     }
@@ -184,13 +305,6 @@ export const ConfigManager = {
     return false;
   },
 
-  async GetAutoUpdateIntervalHours(): Promise<number> {
-    if (hasTauri()) {
-      return (await tauriInvoke<number>('get_auto_update_interval_hours')) || 6;
-    }
-    return 6;
-  },
-
   async GetExcludePattern(): Promise<string> {
     if (hasTauri()) {
       return (await tauriInvoke<string>('get_exclude_pattern')) || '';
@@ -202,7 +316,8 @@ export const ConfigManager = {
     if (hasTauri()) {
       return (await tauriInvoke<number>('get_hash_cache_count')) || 0;
     }
-    return 0;
+    const { mockHashEntries, mockState } = await import('../utils/mockMode');
+    return mockState.enabled ? mockHashEntries.length : 0;
   },
 
   async GetInotifyError(): Promise<string> {
@@ -221,7 +336,7 @@ export const ConfigManager = {
 
   async GetLogEntries(limit: number, levelFilter: string): Promise<$models.LogEntry[]> {
     if (hasTauri()) {
-      const res = await tauriInvoke<any[]>('get_log_entries', { limit, levelFilter });
+      const res = await tauriInvoke<unknown[]>('get_log_entries', { limit, levelFilter });
       return (res || []).map((e) => $models.LogEntry.createFrom(e));
     }
     return [];
@@ -229,10 +344,11 @@ export const ConfigManager = {
 
   async GetProblemLogs(): Promise<$models.LogEntry[]> {
     if (hasTauri()) {
-      const res = await tauriInvoke<any[]>('get_problem_logs');
+      const res = await tauriInvoke<unknown[]>('get_problem_logs');
       return (res || []).map((e) => $models.LogEntry.createFrom(e));
     }
-    return [];
+    const { mockProblems, mockState } = await import('../utils/mockMode');
+    return mockState.enabled ? [...mockProblems] : [];
   },
 
   async GetRecentAlbums(): Promise<string[]> {
@@ -246,7 +362,7 @@ export const ConfigManager = {
     if (hasTauri()) {
       return (await tauriInvoke<string>('get_release_notes', { tag })) || '';
     }
-    return '';
+    return `## Lumen v${tag.replace(/^v/i, '')}\n\n${MOCK_RELEASE_NOTES}`;
   },
 
   async GetSettings(): Promise<$models.Preferences> {
@@ -254,7 +370,10 @@ export const ConfigManager = {
       const res = await tauriInvoke('get_settings');
       return $models.Preferences.createFrom(res);
     }
-    return new $models.Preferences();
+    return new $models.Preferences({
+      onboardingCompleted: mockOnboardingCompleted,
+      timestampSource: mockTimestampSource,
+    });
   },
 
   async GetSupportedBrowserName(): Promise<string> {
@@ -274,17 +393,19 @@ export const ConfigManager = {
 
   async GetWatchedFolderConfigs(): Promise<$models.WatchedFolderConfig[]> {
     if (hasTauri()) {
-      const res = await tauriInvoke<any[]>('get_watched_folder_configs');
+      const res = await tauriInvoke<unknown[]>('get_watched_folder_configs');
       return (res || []).map((c) => $models.WatchedFolderConfig.createFrom(c));
     }
-    return [];
+    const { mockState, mockWatchedFolderConfigs } = await import('../utils/mockMode');
+    return mockState.enabled ? mockWatchedFolderConfigs.map((c) => new $models.WatchedFolderConfig(c)) : [];
   },
 
   async GetWatchedFolders(): Promise<string[]> {
     if (hasTauri()) {
       return (await tauriInvoke<string[]>('get_watched_folders')) || [];
     }
-    return [];
+    const { mockState, mockWatchedFolderConfigs } = await import('../utils/mockMode');
+    return mockState.enabled ? mockWatchedFolderConfigs.map((c) => c.path) : [];
   },
 
   async HasBattery(): Promise<boolean> {
@@ -371,6 +492,11 @@ export const ConfigManager = {
     if (hasTauri()) {
       return tauriInvoke('remove_watched_folder', { folder });
     }
+    const { mockState, mockWatchedFolderConfigs } = await import('../utils/mockMode');
+    if (mockState.enabled) {
+      const idx = mockWatchedFolderConfigs.findIndex((c) => c.path === folder);
+      if (idx !== -1) mockWatchedFolderConfigs.splice(idx, 1);
+    }
   },
 
   async SetAccountRiskAcknowledged(acknowledged: boolean): Promise<void> {
@@ -395,17 +521,20 @@ export const ConfigManager = {
     if (hasTauri()) {
       return tauriInvoke('set_album_nickname', { account, key, nickname });
     }
+    const { mockTrackedAlbums } = await import('../utils/mockMode');
+    const cleanKey = key.trim();
+    const cleanName = nickname.trim() || cleanKey;
+    const target = mockTrackedAlbums.find(
+      (a) => a.albumKey === cleanKey && (!account || a.accountEmail.toLowerCase() === account.toLowerCase()),
+    );
+    if (target) {
+      target.name = cleanName;
+    }
   },
 
   async SetAutoCheckUpdates(enabled: boolean): Promise<void> {
     if (hasTauri()) {
       return tauriInvoke('set_auto_check_updates', { enabled });
-    }
-  },
-
-  async SetAutoUpdateIntervalHours(hours: number): Promise<void> {
-    if (hasTauri()) {
-      return tauriInvoke('set_auto_update_interval_hours', { hours });
     }
   },
 
@@ -455,6 +584,12 @@ export const ConfigManager = {
   async SetLaunchOnStartup(v: boolean): Promise<void> {
     if (hasTauri()) {
       return tauriInvoke('set_launch_on_startup', { v });
+    }
+  },
+
+  async SetLaunchOnStartupMinimized(v: boolean): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('set_launch_on_startup_minimized', { v });
     }
   },
 
@@ -610,6 +745,13 @@ export const ConfigManager = {
     if (hasTauri()) {
       return tauriInvoke('update_watched_folder_config', { cfg });
     }
+    const { mockState, mockWatchedFolderConfigs } = await import('../utils/mockMode');
+    if (mockState.enabled) {
+      const idx = mockWatchedFolderConfigs.findIndex((c) => c.path === cfg.path);
+      if (idx !== -1) {
+        mockWatchedFolderConfigs[idx] = new $models.WatchedFolderConfig(cfg);
+      }
+    }
   },
 
   async ValidateAndAddCredentials(rawInput: string): Promise<string> {
@@ -624,5 +766,534 @@ export const ConfigManager = {
       return (await tauriInvoke<boolean>('was_browser_close_failed')) || false;
     }
     return false;
+  },
+
+  async TakePendingLaunchFiles(): Promise<string[]> {
+    if (hasTauri()) {
+      return (await tauriInvoke<string[]>('take_pending_launch_files')) || [];
+    }
+    return [];
+  },
+
+  async IsContextMenuSupported(): Promise<boolean> {
+    if (hasTauri()) {
+      return (await tauriInvoke<boolean>('is_context_menu_supported')) || false;
+    }
+    return true;
+  },
+
+  async GetContextMenuEnabled(): Promise<boolean> {
+    if (hasTauri()) {
+      return (await tauriInvoke<boolean>('get_context_menu_enabled')) || false;
+    }
+    return mockContextMenuEnabled;
+  },
+
+  async SetContextMenuEnabled(enabled: boolean): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('set_context_menu_enabled', { enabled });
+    }
+    mockContextMenuEnabled = enabled;
+  },
+
+  async GetBackupHistory(opts: BackupHistoryQueryOptions = {}): Promise<BackupHistoryResponse> {
+    if (hasTauri()) {
+      const res = await tauriInvoke<BackupHistoryResponse>('get_backup_history', {
+        limit: opts.limit,
+        offset: opts.offset,
+        search: opts.search,
+        statusFilter: opts.statusFilter,
+        accountEmail: opts.accountEmail,
+      });
+      return res || { runs: [], totalRuns: 0, totalUploaded: 0, totalSkipped: 0, totalFailed: 0 };
+    }
+    const { mockState, queryMockBackupHistory } = await import('../utils/mockMode');
+    return mockState.enabled
+      ? queryMockBackupHistory(opts)
+      : { runs: [], totalRuns: 0, totalUploaded: 0, totalSkipped: 0, totalFailed: 0 };
+  },
+
+  async GetBackupRunItems(
+    runId: string,
+    opts: BackupRunItemsQueryOptions = {},
+  ): Promise<BackupRunItemsResponse> {
+    if (hasTauri()) {
+      const res = await tauriInvoke<BackupRunItemsResponse>('get_backup_run_items', {
+        runId,
+        statusFilter: opts.statusFilter,
+        search: opts.search,
+        limit: opts.limit,
+        offset: opts.offset,
+      });
+      return res || { items: [], totalItems: 0 };
+    }
+    const { mockState, queryMockBackupRunItems } = await import('../utils/mockMode');
+    return mockState.enabled ? queryMockBackupRunItems(runId, opts) : { items: [], totalItems: 0 };
+  },
+
+  async DeleteBackupRun(runId: string): Promise<boolean> {
+    if (hasTauri()) {
+      return (await tauriInvoke<boolean>('delete_backup_run', { runId })) || false;
+    }
+    const { deleteMockBackupRun, mockState } = await import('../utils/mockMode');
+    return mockState.enabled ? deleteMockBackupRun(runId) : false;
+  },
+
+  async ClearBackupHistory(): Promise<number> {
+    if (hasTauri()) {
+      return (await tauriInvoke<number>('clear_backup_history')) || 0;
+    }
+    const { clearMockBackupHistory, mockState } = await import('../utils/mockMode');
+    return mockState.enabled ? clearMockBackupHistory() : 0;
+  },
+
+  async RevealInFolder(filePath: string): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('reveal_in_folder', { filePath });
+    }
+  },
+
+  async RetryRunFailures(runId: string): Promise<number> {
+    if (hasTauri()) {
+      return (await tauriInvoke<number>('retry_run_failures', { runId })) || 0;
+    }
+    const { queryMockBackupRunItems } = await import('../utils/mockMode');
+    const failed = queryMockBackupRunItems(runId, { statusFilter: 'FAILED' });
+    return failed.items.length;
+  },
+
+  async RetryHistoryItem(filePath: string): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('retry_history_item', { filePath });
+    }
+  },
+
+  async GetTrackedAlbums(account?: string): Promise<TrackedAlbum[]> {
+    if (hasTauri()) {
+      const res = await tauriInvoke<TrackedAlbum[]>('get_tracked_albums', {
+        account: account?.trim() ? account.trim() : null,
+      });
+      return res || [];
+    }
+    const { mockTrackedAlbums } = await import('../utils/mockMode');
+    const filter = account?.trim().toLowerCase();
+    const list = filter
+      ? mockTrackedAlbums.filter((a) => a.accountEmail.toLowerCase() === filter)
+      : mockTrackedAlbums;
+    return list.map((a) => ({ ...a }));
+  },
+
+  async AddTrackedAlbum(account: string, nameOrKey: string, nickname?: string): Promise<TrackedAlbum> {
+    if (hasTauri()) {
+      return tauriInvoke<TrackedAlbum>('add_tracked_album', {
+        account,
+        nameOrKey,
+        nickname: nickname?.trim() ? nickname.trim() : null,
+      });
+    }
+    const { mockState, mockTrackedAlbums } = await import('../utils/mockMode');
+    const acct = account.trim() || mockState.account || 'clara.oswald@gmail.com';
+    const key = parseMockAlbumKey(nameOrKey);
+    const displayName = nickname?.trim() || key;
+    const now = Math.floor(Date.now() / 1000);
+    const existing = mockTrackedAlbums.find(
+      (a) => a.albumKey === key && a.accountEmail.toLowerCase() === acct.toLowerCase(),
+    );
+    if (existing) {
+      existing.name = displayName;
+      existing.lastUsedAt = now;
+      existing.missingOnRemote = false;
+      return { ...existing };
+    }
+    const created: TrackedAlbum = {
+      accountEmail: acct,
+      name: displayName,
+      albumKey: key,
+      createdAt: now,
+      lastUsedAt: now,
+      missingOnRemote: false,
+    };
+    mockTrackedAlbums.unshift(created);
+    return { ...created };
+  },
+
+  async RemoveTrackedAlbum(account: string, keyOrName: string): Promise<boolean> {
+    if (hasTauri()) {
+      return (await tauriInvoke<boolean>('remove_tracked_album', { account, keyOrName })) || false;
+    }
+    const { mockTrackedAlbums } = await import('../utils/mockMode');
+    const target = keyOrName.trim().toLowerCase();
+    const acct = account.trim().toLowerCase();
+    const idx = mockTrackedAlbums.findIndex(
+      (a) =>
+        (!acct || a.accountEmail.toLowerCase() === acct) &&
+        (a.albumKey.toLowerCase() === target || a.name.toLowerCase() === target),
+    );
+    if (idx === -1) return false;
+    mockTrackedAlbums.splice(idx, 1);
+    return true;
+  },
+
+  async RelinkAlbum(
+    account: string,
+    oldKeyOrName: string,
+    newKeyOrLink: string,
+    newNickname?: string,
+  ): Promise<TrackedAlbum> {
+    if (hasTauri()) {
+      return tauriInvoke<TrackedAlbum>('relink_album', {
+        account,
+        oldKeyOrName,
+        newKeyOrLink,
+        newNickname: newNickname?.trim() ? newNickname.trim() : null,
+      });
+    }
+    const { mockState, mockTrackedAlbums, mockWatchedFolderConfigs } = await import('../utils/mockMode');
+    const acct = account.trim() || mockState.account || 'clara.oswald@gmail.com';
+    const newKey = parseMockAlbumKey(newKeyOrLink);
+    const oldTarget = oldKeyOrName.trim().toLowerCase();
+    const existing = mockTrackedAlbums.find(
+      (a) =>
+        a.accountEmail.toLowerCase() === acct.toLowerCase() &&
+        (a.albumKey.toLowerCase() === oldTarget || a.name.toLowerCase() === oldTarget),
+    );
+    const now = Math.floor(Date.now() / 1000);
+    if (existing) {
+      const oldKey = existing.albumKey;
+      existing.albumKey = newKey;
+      if (newNickname?.trim()) {
+        existing.name = newNickname.trim();
+      }
+      existing.missingOnRemote = false;
+      existing.lastUsedAt = now;
+      for (const wf of mockWatchedFolderConfigs) {
+        if (wf.albumNameOrKey === oldKey) {
+          wf.albumNameOrKey = newKey;
+        }
+      }
+      return { ...existing };
+    }
+    const created: TrackedAlbum = {
+      accountEmail: acct,
+      name: newNickname?.trim() || newKey,
+      albumKey: newKey,
+      createdAt: now,
+      lastUsedAt: now,
+      missingOnRemote: false,
+    };
+    mockTrackedAlbums.unshift(created);
+    return { ...created };
+  },
+
+  async SyncFolderToAlbum(
+    folderPath: string,
+    albumNameOrKey: string,
+    accountEmail?: string,
+    includeSubfolders?: boolean,
+  ): Promise<AlbumSyncResult> {
+    if (hasTauri()) {
+      return tauriInvoke<AlbumSyncResult>('sync_folder_to_album', {
+        folderPath,
+        albumNameOrKey,
+        accountEmail: accountEmail?.trim() ? accountEmail.trim() : null,
+        includeSubfolders: includeSubfolders ?? null,
+      });
+    }
+    const { mockTrackedAlbums } = await import('../utils/mockMode');
+    mockAlbumSyncCancelled = false;
+    const resolvedAlbum =
+      mockTrackedAlbums.find(
+        (a) =>
+          a.albumKey === albumNameOrKey ||
+          a.name.toLowerCase() === albumNameOrKey.trim().toLowerCase(),
+      ) || null;
+    const displayAlbumName = resolvedAlbum?.name || albumNameOrKey;
+    const emitStep = async (step: AlbumSyncProgress) => {
+      await Events.Emit('album-sync:progress', step);
+    };
+    await emitStep({
+      folderPath,
+      albumName: displayAlbumName,
+      phase: 'scanning',
+      scannedFiles: 8,
+      totalFiles: 24,
+      matchedCached: 0,
+      attachedCount: 0,
+      currentFile: 'IMG_4021.HEIC',
+    });
+    await new Promise((r) => setTimeout(r, 140));
+    if (mockAlbumSyncCancelled) {
+      return {
+        folderPath,
+        albumName: displayAlbumName,
+        resolvedAlbumKey: resolvedAlbum?.albumKey || albumNameOrKey,
+        totalScanned: 8,
+        matchedCached: 0,
+        unmatchedNotUploaded: 0,
+        attachedCount: 0,
+        cancelled: true,
+        missingOnRemote: false,
+      };
+    }
+    await emitStep({
+      folderPath,
+      albumName: displayAlbumName,
+      phase: 'hashing',
+      scannedFiles: 24,
+      totalFiles: 24,
+      matchedCached: 18,
+      attachedCount: 0,
+      currentFile: 'DSC_8819.JPG',
+    });
+    await new Promise((r) => setTimeout(r, 140));
+    await emitStep({
+      folderPath,
+      albumName: displayAlbumName,
+      phase: 'attaching',
+      scannedFiles: 24,
+      totalFiles: 24,
+      matchedCached: 18,
+      attachedCount: 12,
+      currentFile: 'VID_1102.MOV',
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    await emitStep({
+      folderPath,
+      albumName: displayAlbumName,
+      phase: 'complete',
+      scannedFiles: 24,
+      totalFiles: 24,
+      matchedCached: 18,
+      attachedCount: 18,
+      currentFile: '',
+    });
+    return {
+      folderPath,
+      albumName: displayAlbumName,
+      resolvedAlbumKey: resolvedAlbum?.albumKey || albumNameOrKey,
+      totalScanned: 24,
+      matchedCached: 18,
+      unmatchedNotUploaded: 6,
+      attachedCount: 18,
+      cancelled: false,
+      missingOnRemote: Boolean(resolvedAlbum?.missingOnRemote),
+    };
+  },
+
+  async CancelAlbumSync(): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('cancel_album_sync');
+    }
+    mockAlbumSyncCancelled = true;
+  },
+
+  async GetLastSeenVersion(): Promise<string> {
+    if (hasTauri()) {
+      return (await tauriInvoke<string>('get_last_seen_version')) || '';
+    }
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem('lumen_last_seen_version') || '';
+    }
+    return '';
+  },
+
+  async SetLastSeenVersion(version: string): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('set_last_seen_version', { version });
+    }
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('lumen_last_seen_version', version.trim());
+    }
+  },
+
+  async GetUpdateReleaseInfo(tag: string): Promise<UpdateReleaseInfo> {
+    if (hasTauri()) {
+      return tauriInvoke<UpdateReleaseInfo>('get_update_release_info', { tag });
+    }
+    const cleanTag = tag.startsWith('v') ? tag : `v${tag}`;
+    return {
+      tag: cleanTag,
+      releaseNotes: `## Lumen ${cleanTag}\n\n${MOCK_RELEASE_NOTES}`,
+      publishedAt: new Date().toISOString(),
+      releaseUrl: `https://github.com/Reiux/Lumen/releases/tag/${cleanTag}`,
+      assetName: `Lumen-${cleanTag.replace(/^v/i, '')}-x86_64.AppImage`,
+      assetSize: 19_293_798,
+      checksumAvailable: true,
+      sha256Preview: '8f4c1a9b02e7…3d6e10a4',
+      unsupportedReason: null,
+    };
+  },
+
+  async DownloadUpdate(tag: string): Promise<DownloadedUpdateInfo> {
+    if (hasTauri()) {
+      return tauriInvoke<DownloadedUpdateInfo>('download_update', { tag });
+    }
+    mockUpdateDownloadCancelled = false;
+    const cleanTag = tag.startsWith('v') ? tag : `v${tag}`;
+    const assetName = `Lumen-${cleanTag.replace(/^v/i, '')}-x86_64.AppImage`;
+    const totalBytes = 19_293_798;
+    const emitProgress = async (p: UpdateDownloadProgress) => {
+      await Events.Emit('updater:progress', p);
+    };
+
+    const steps = [25, 60, 95];
+    for (const pct of steps) {
+      if (mockUpdateDownloadCancelled) {
+        throw new Error('Update download cancelled.');
+      }
+      await emitProgress({
+        tag: cleanTag,
+        assetName,
+        phase: 'downloading',
+        downloadedBytes: Math.round((totalBytes * pct) / 100),
+        totalBytes,
+        percent: pct,
+        message: null,
+      });
+      await new Promise((r) => setTimeout(r, 160));
+    }
+
+    if (mockUpdateDownloadCancelled) {
+      throw new Error('Update download cancelled.');
+    }
+
+    await emitProgress({
+      tag: cleanTag,
+      assetName,
+      phase: 'verifying',
+      downloadedBytes: totalBytes,
+      totalBytes,
+      percent: 100,
+      message: 'Verifying SHA-256 digest...',
+    });
+    await new Promise((r) => setTimeout(r, 160));
+
+    const sha256 = '8f4c1a9b02e75c8899a1b2c3d4e5f60718293a4b5c6d7e8f901234563d6e10a4';
+    await emitProgress({
+      tag: cleanTag,
+      assetName,
+      phase: 'verified',
+      downloadedBytes: totalBytes,
+      totalBytes,
+      percent: 100,
+      message: 'SHA-256 verified',
+    });
+
+    return {
+      tag: cleanTag,
+      assetName,
+      sha256,
+      bytesDownloaded: totalBytes,
+    };
+  },
+
+  async CancelUpdateDownload(): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('cancel_update_download');
+    }
+    mockUpdateDownloadCancelled = true;
+  },
+
+  async InstallDownloadedUpdate(): Promise<UpdateInstallResult> {
+    if (hasTauri()) {
+      return tauriInvoke<UpdateInstallResult>('install_downloaded_update');
+    }
+    return {
+      action: 'restarting',
+      shouldExit: false,
+      message: 'Update verified and prepared (mock mode).',
+      targetPath: '/tmp/Lumen-2.2.0-x86_64.AppImage',
+    };
+  },
+
+  async ScanReclaimableSpace(
+    folderPath: string,
+    accountEmail: string,
+    includeSubfolders: boolean,
+  ): Promise<ReclaimableSpaceScan> {
+    if (hasTauri()) {
+      return tauriInvoke<ReclaimableSpaceScan>('scan_reclaimable_space', {
+        folderPath,
+        accountEmail,
+        includeSubfolders,
+      });
+    }
+    const { scanMockReclaimableSpace } = await import('../utils/mockMode');
+    return scanMockReclaimableSpace(folderPath, accountEmail, includeSubfolders);
+  },
+
+  async FreeUpSpace(
+    paths: string[],
+    accountEmail: string,
+    folderPath?: string,
+  ): Promise<FreeUpSpaceResult> {
+    if (hasTauri()) {
+      return tauriInvoke<FreeUpSpaceResult>('free_up_space', {
+        paths,
+        accountEmail,
+        folderPath: folderPath ?? null,
+      });
+    }
+    const { freeUpMockSpace } = await import('../utils/mockMode');
+    return freeUpMockSpace(paths, accountEmail, folderPath);
+  },
+
+  async SearchHashEntries(
+    accountEmail: string,
+    query: string,
+    limit: number,
+    offset: number,
+  ): Promise<HashCacheSearchResult> {
+    if (hasTauri()) {
+      return tauriInvoke<HashCacheSearchResult>('search_hash_entries', {
+        accountEmail: accountEmail || null,
+        query,
+        limit,
+        offset,
+      });
+    }
+    const { searchMockHashEntries } = await import('../utils/mockMode');
+    return searchMockHashEntries(accountEmail, query, limit, offset);
+  },
+
+  async DeleteHashEntries(accountEmail: string, targets: string[]): Promise<number> {
+    if (hasTauri()) {
+      return (await tauriInvoke<number>('delete_hash_entries', { accountEmail, targets })) || 0;
+    }
+    const { deleteMockHashEntries } = await import('../utils/mockMode');
+    return deleteMockHashEntries(accountEmail, targets);
+  },
+
+  async RunDiagnostics(): Promise<DiagnosticsReport> {
+    if (hasTauri()) {
+      return tauriInvoke<DiagnosticsReport>('run_diagnostics');
+    }
+    const { runMockDiagnostics } = await import('../utils/mockMode');
+    return runMockDiagnostics();
+  },
+
+  async FormatDiagnosticsReport(report: DiagnosticsReport): Promise<string> {
+    if (hasTauri()) {
+      return (await tauriInvoke<string>('format_diagnostics_report', { report })) || '';
+    }
+    const { formatMockDiagnosticsReport } = await import('../utils/mockMode');
+    return formatMockDiagnosticsReport(report);
+  },
+
+  async SetOnboardingCompleted(completed: boolean): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('set_onboarding_completed', { completed });
+    }
+    mockOnboardingCompleted = completed;
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('lumen_onboarding_completed', completed ? 'true' : 'false');
+    }
+  },
+
+  async SetTimestampSource(source: 'auto_metadata' | 'filename_only' | 'file_mtime'): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('set_timestamp_source', { source });
+    }
+    mockTimestampSource = source;
   },
 };

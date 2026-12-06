@@ -7,11 +7,15 @@ const { t } = useI18n()
 import { ConfigManager } from '../bindings/app/core'
 import type { UpdateInfo } from '../bindings/app/core/models'
 import M3Button from './components/ui/M3Button.vue'
+import M3ButtonGroup from './components/ui/M3ButtonGroup.vue'
 import M3Icon from './components/ui/M3Icon.vue'
+import M3Shape from './components/ui/M3Shape.vue'
 import M3Switch from './components/ui/M3Switch.vue'
 import LumenLogo from './components/LumenLogo.vue'
 import UpdateAvailableModal from './components/UpdateAvailableModal.vue'
+import WhatsNewModal from './components/WhatsNewModal.vue'
 import LicensesModal from './components/LicensesModal.vue'
+import DiagnosticsModal from './components/DiagnosticsModal.vue'
 import { toast } from 'vue-sonner'
 import { preferencesState, refreshLastUpdateCheck, setAutoCheckUpdates } from './utils/configStore'
 import { devOptionsState, isDevMode, mockState, setDevOptionsUnlocked, toggleMockMode } from './utils/mockMode'
@@ -22,11 +26,13 @@ const reiuxAvatarError = ref(false)
 const xob0tAvatarError = ref(false)
 
 const repoUrl = 'https://github.com/Reiux/Lumen'
-const appVersion = ref('2.1.1')
+const appVersion = ref('2.2.0')
 const isCheckingUpdates = ref(false)
 const updateResult = ref<UpdateInfo | null>(null)
 const showUpdateModal = ref(false)
+const showWhatsNewModal = ref(false)
 const showLicensesModal = ref(false)
+const showDiagnosticsModal = ref(false)
 
 const tapCount = ref(0)
 let tapTimer: ReturnType<typeof setTimeout> | null = null
@@ -40,8 +46,17 @@ const wordmarkWeight = computed(() => {
 
 let punchAnimId: number | null = null
 
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+}
+
 function triggerWordmarkPunch() {
   if (punchAnimId) cancelAnimationFrame(punchAnimId)
+  if (prefersReducedMotion()) {
+    wordmarkScale.value = 1.0
+    punchAnimId = null
+    return
+  }
   const startTime = performance.now()
   function frame(now: number) {
     const elapsed = now - startTime
@@ -76,6 +91,7 @@ function onLogoMouseDown() {
     clearInterval(holdInterval)
     holdInterval = null
   }
+  if (prefersReducedMotion()) return
   isHoldingLogo.value = true
   holdStartTime = Date.now()
   holdInterval = setInterval(() => {
@@ -227,7 +243,9 @@ async function checkForUpdates() {
 }
 
 function onBrandTap() {
-  logoRotation.value += 360
+  if (!prefersReducedMotion()) {
+    logoRotation.value += 360
+  }
   triggerWordmarkPunch()
 
   if (devOptionsState.unlocked) {
@@ -264,13 +282,15 @@ function disableDevOptions() {
   >
     <!-- Header: Large transparent logo, app name, version, short description -->
     <div class="flex flex-col items-center text-center pt-8">
-      <div
-        class="inline-flex items-center justify-center size-24 cursor-pointer select-none rounded-full origin-center active:scale-95 transition-transform"
+      <button
+        type="button"
+        class="m3-about-logo-btn no-state-layer inline-flex items-center justify-center size-24 cursor-pointer select-none rounded-full origin-center active:scale-95"
         :style="{
           transform: `rotate(${logoRotation}deg)`,
-          transition: isHoldingLogo ? 'none' : 'transform 600ms cubic-bezier(0.38, 1.21, 0.22, 1.00)',
+          transition: isHoldingLogo ? 'none' : 'transform var(--md-sys-motion-spatial-slow)',
         }"
         :title="t('about.tapForDevOptions')"
+        :aria-label="t('about.tapForDevOptions')"
         @mousedown="onLogoMouseDown"
         @mouseup="onLogoMouseUp"
         @mouseleave="onLogoMouseUp"
@@ -280,22 +300,29 @@ function disableDevOptions() {
           :size="96"
           :transparent="true"
         />
-      </div>
+      </button>
 
-      <h1
-        class="m3-headline-large text-[var(--md-sys-color-primary)] mt-1 cursor-pointer select-none origin-center"
+      <button
+        type="button"
+        class="m3-wordmark-btn no-state-layer mt-1 cursor-pointer select-none origin-center rounded-[var(--md-sys-shape-corner-small)] px-2"
         :style="{
           transform: `scale(${wordmarkScale})`,
-          fontWeight: wordmarkWeight,
-          letterSpacing: '-0.5px',
-          fontVariationSettings: `'ROND' 100, 'wght' ${wordmarkWeight}`,
         }"
         @click="onBrandTap"
       >
-        Lumen
-      </h1>
+        <h1
+          class="m3-display text-[var(--md-sys-color-primary)]"
+          :style="{
+            fontWeight: wordmarkWeight,
+            letterSpacing: '-0.5px',
+            fontVariationSettings: `'ROND' 100`,
+          }"
+        >
+          Lumen
+        </h1>
+      </button>
 
-      <span class="rounded-full bg-[var(--md-sys-color-primary-container)] px-3 py-0.5 m3-label-small normal-case text-[var(--md-sys-color-on-primary-container)] mt-1.5">
+      <span class="rounded-full bg-[var(--md-sys-color-primary-container)] px-3 py-0.5 m3-label-medium-emphasized text-[var(--md-sys-color-on-primary-container)] mt-1.5">
         v{{ appVersion }}
       </span>
 
@@ -303,22 +330,13 @@ function disableDevOptions() {
         {{ t('about.tagline') }}
       </p>
 
-      <!-- Action buttons: Source code, Check for updates & Open source licenses -->
-      <div class="flex flex-wrap items-center justify-center gap-3 mt-6">
-        <M3Button
-          variant="tonal"
-          size="m"
-          icon="open_in_new"
-          :aria-label="t('about.viewSourceGithub')"
-          @click="openRepo"
-        >
-          <span>{{ t('about.sourceCode') }}</span>
-        </M3Button>
-
+      <!-- Action button hierarchy: standalone primary Check for updates (M) > secondary Source code & Licenses (S) -->
+      <div class="flex flex-col items-center w-full mt-6">
         <M3Button
           variant="filled"
           size="m"
           icon="refresh"
+          class="max-w-full"
           :disabled="isCheckingUpdates"
           :loading="isCheckingUpdates"
           :aria-label="t('about.checkForUpdatesAria')"
@@ -327,33 +345,72 @@ function disableDevOptions() {
           <span>{{ isCheckingUpdates ? t('about.checking') : t('about.checkForUpdates') }}</span>
         </M3Button>
 
-        <M3Button
-          variant="tonal"
-          size="m"
-          icon="policy"
-          :aria-label="t('about.viewLicensesAria')"
-          @click="showLicensesModal = true"
-        >
-          <span>{{ t('about.openSourceLicenses') }}</span>
-        </M3Button>
+        <M3ButtonGroup class="mt-3 flex-wrap justify-center max-w-full">
+          <M3Button
+            variant="tonal"
+            size="s"
+            icon="auto_awesome"
+            :aria-label="t('about.whatsNewAria')"
+            @click="showWhatsNewModal = true"
+          >
+            <span>{{ t('about.whatsNew') }}</span>
+          </M3Button>
+
+          <M3Button
+            variant="tonal"
+            size="s"
+            icon="open_in_new"
+            :aria-label="t('about.viewSourceGithub')"
+            @click="openRepo"
+          >
+            <span>{{ t('about.sourceCode') }}</span>
+          </M3Button>
+
+          <M3Button
+            variant="tonal"
+            size="s"
+            icon="policy"
+            :aria-label="t('about.viewLicensesAria')"
+            @click="showLicensesModal = true"
+          >
+            <span>{{ t('about.openSourceLicenses') }}</span>
+          </M3Button>
+
+          <M3Button
+            variant="tonal"
+            size="s"
+            icon="monitor_heart"
+            :aria-label="t('about.selfDiagnosticsAria')"
+            data-testid="about-diagnostics-btn"
+            @click="showDiagnosticsModal = true"
+          >
+            <span>{{ t('about.selfDiagnostics') }}</span>
+          </M3Button>
+        </M3ButtonGroup>
       </div>
     </div>
 
-    <!-- Updates Group Card -->
-    <div class="flex flex-col gap-3 rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-5 shadow-xs">
-      <div class="flex items-center gap-2.5 px-1 text-[var(--md-sys-color-primary)]">
-        <M3Icon
-          name="update"
-          :size="20"
-        />
-        <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)]">
+    <!-- Updates Segmented Group -->
+    <div class="flex flex-col gap-2.5">
+      <div class="flex items-center gap-3 px-1">
+        <M3Shape
+          name="very-sunny"
+          :size="36"
+          tone="primary"
+        >
+          <M3Icon
+            name="update"
+            :size="18"
+          />
+        </M3Shape>
+        <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)]">
           {{ t('about.updates') }}
         </h2>
       </div>
 
-      <div class="flex flex-col gap-2">
-        <div class="flex items-center justify-between gap-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-4 transition-colors hover:bg-[var(--md-sys-color-surface-container-high)]/60">
-          <div class="flex flex-col min-w-0 pr-2">
+      <div class="flex flex-col gap-1">
+        <div class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] hover:bg-[var(--md-sys-color-surface-container-high)]">
+          <div class="flex flex-col min-w-0 flex-1 pr-2">
             <label
               for="auto-updates-toggle"
               class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -366,13 +423,14 @@ function disableDevOptions() {
           </div>
           <M3Switch
             id="auto-updates-toggle"
+            class="shrink-0"
             :model-value="preferencesState.autoCheckUpdates"
             :aria-label="t('about.autoUpdatesAria')"
             @update:model-value="handleAutoCheckUpdates"
           />
         </div>
 
-        <div class="flex items-center justify-between rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] px-4 py-3 m3-body-medium">
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] px-4 py-3.5 m3-body-medium">
           <span class="text-[var(--md-sys-color-on-surface)]">{{ t('about.lastChecked') }}</span>
           <span class="tabular-nums text-[var(--md-sys-color-on-surface)]">{{ lastCheckedFormatted }}</span>
         </div>
@@ -382,30 +440,36 @@ function disableDevOptions() {
     <!-- Developer Options Group (Shown when unlocked) -->
     <div
       v-if="devOptionsState.unlocked"
-      class="flex flex-col gap-3 rounded-[24px] border border-[var(--md-sys-color-primary)]/40 bg-[var(--md-sys-color-surface-container)] p-5 shadow-xs transition-all"
+      class="flex flex-col gap-2.5"
     >
       <div class="flex items-center justify-between px-1">
-        <div class="flex items-center gap-2.5 text-[var(--md-sys-color-primary)]">
-          <M3Icon
-            name="terminal"
-            :size="20"
-          />
-          <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)]">
+        <div class="flex items-center gap-3">
+          <M3Shape
+            name="pentagon"
+            :size="36"
+            tone="secondary"
+          >
+            <M3Icon
+              name="terminal"
+              :size="18"
+            />
+          </M3Shape>
+          <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)]">
             {{ t('about.devOptions') }}
           </h2>
         </div>
-        <span class="rounded-full bg-[var(--md-sys-color-primary-container)] px-2.5 py-0.5 m3-label-small text-[var(--md-sys-color-on-primary-container)]">
+        <span class="rounded-full bg-[var(--md-sys-color-tertiary-container)] px-2.5 py-0.5 m3-label-small text-[var(--md-sys-color-on-tertiary-container)]">
           {{ t('about.active') }}
         </span>
       </div>
 
-      <div class="flex flex-col gap-2">
+      <div class="flex flex-col gap-1">
         <!-- Mock Mode Toggle (Debug builds only) -->
         <div
           v-if="isDevMode()"
-          class="flex items-center justify-between gap-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-4 transition-colors hover:bg-[var(--md-sys-color-surface-container-high)]/60"
+          class="flex items-center justify-between gap-4 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] hover:bg-[var(--md-sys-color-surface-container-high)]"
         >
-          <div class="flex flex-col min-w-0 pr-2">
+          <div class="flex flex-col min-w-0 flex-1 pr-2">
             <label
               for="mock-mode-toggle"
               class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
@@ -418,6 +482,7 @@ function disableDevOptions() {
           </div>
           <M3Switch
             id="mock-mode-toggle"
+            class="shrink-0"
             :model-value="mockState.enabled"
             :aria-label="t('about.mockModeAria')"
             @update:model-value="toggleMockMode"
@@ -425,8 +490,8 @@ function disableDevOptions() {
         </div>
 
         <!-- Disable Developer Options Button -->
-        <div class="flex items-center justify-between rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-4">
-          <div class="flex flex-col min-w-0 pr-2">
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4">
+          <div class="flex flex-col min-w-0 flex-1 pr-2">
             <span class="m3-title-medium text-[var(--md-sys-color-on-surface)]">
               {{ t('about.lockDevOptions') }}
             </span>
@@ -438,6 +503,7 @@ function disableDevOptions() {
             variant="tonal"
             size="s"
             destructive
+            class="shrink-0"
             :aria-label="t('about.lockDevOptionsAria')"
             @click="disableDevOptions"
           >
@@ -447,24 +513,31 @@ function disableDevOptions() {
       </div>
     </div>
 
-    <!-- Credits Card -->
-    <div class="flex flex-col gap-3 rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-5 shadow-xs">
-      <div class="flex items-center gap-2.5 px-1 text-[var(--md-sys-color-primary)]">
-        <M3Icon
-          name="favorite"
-          :size="20"
-        />
-        <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)]">
+    <!-- Credits Segmented Group -->
+    <div class="flex flex-col gap-2.5">
+      <div class="flex items-center gap-3 px-1">
+        <M3Shape
+          name="heart"
+          :size="36"
+          tone="tertiary"
+        >
+          <M3Icon
+            name="favorite"
+            :size="18"
+            :filled="true"
+          />
+        </M3Shape>
+        <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)]">
           {{ t('about.credits') }}
         </h2>
       </div>
 
-      <div class="flex flex-col gap-2">
+      <div class="flex flex-col gap-1">
         <!-- Developer credit (Reiux) -->
-        <div class="flex items-center justify-between gap-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-4 transition-colors hover:bg-[var(--md-sys-color-surface-container-high)]/60">
-          <div class="flex items-center gap-3.5 min-w-0 pr-2">
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] hover:bg-[var(--md-sys-color-surface-container-high)]">
+          <div class="flex items-center gap-3.5 min-w-0 flex-1 pr-2">
             <!-- Round 40px avatar with fallback -->
-            <div class="relative size-10 shrink-0 overflow-hidden rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-high)] flex items-center justify-center">
+            <div class="relative size-10 shrink-0 overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container-high)] flex items-center justify-center">
               <img
                 v-if="!reiuxAvatarError"
                 :src="reiuxAvatar"
@@ -493,6 +566,7 @@ function disableDevOptions() {
             variant="tonal"
             size="s"
             icon="open_in_new"
+            class="shrink-0"
             :aria-label="t('about.reiuxGithubAria')"
             @click="openDevProfile"
           >
@@ -501,10 +575,10 @@ function disableDevOptions() {
         </div>
 
         <!-- Core protocol logic credit (xob0t / gotohp) -->
-        <div class="flex items-center justify-between gap-4 rounded-[18px] bg-[var(--md-sys-color-surface-container-low)] p-4 transition-colors hover:bg-[var(--md-sys-color-surface-container-high)]/60">
-          <div class="flex items-center gap-3.5 min-w-0 pr-2">
+        <div class="flex flex-wrap items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container)] p-4 transition-colors duration-[var(--md-sys-motion-duration-effects-fast)] ease-[var(--md-sys-motion-easing-fast-effects)] hover:bg-[var(--md-sys-color-surface-container-high)]">
+          <div class="flex items-center gap-3.5 min-w-0 flex-1 pr-2">
             <!-- Round 40px avatar with fallback -->
-            <div class="relative size-10 shrink-0 overflow-hidden rounded-full border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface-container-high)] flex items-center justify-center">
+            <div class="relative size-10 shrink-0 overflow-hidden rounded-full bg-[var(--md-sys-color-surface-container-high)] flex items-center justify-center">
               <img
                 v-if="!xob0tAvatarError"
                 :src="xob0tAvatar"
@@ -533,6 +607,7 @@ function disableDevOptions() {
             variant="tonal"
             size="s"
             icon="open_in_new"
+            class="shrink-0"
             :aria-label="t('about.gotohpRepoAria')"
             @click="openGotohpRepo"
           >
@@ -541,7 +616,7 @@ function disableDevOptions() {
         </div>
       </div>
 
-      <p class="m3-body-medium text-[var(--md-sys-color-on-surface-variant)]/80 leading-relaxed border-t border-[var(--md-sys-color-outline-variant)]/20 pt-2.5 px-1">
+      <p class="m3-body-medium text-[var(--md-sys-color-on-surface-variant)] leading-relaxed pt-1 px-1">
         {{ t('about.disclaimer') }}
       </p>
     </div>
@@ -552,9 +627,26 @@ function disableDevOptions() {
       :update-info="updateResult"
     />
 
+    <!-- What's New Modal -->
+    <WhatsNewModal
+      v-model="showWhatsNewModal"
+      :version="appVersion"
+    />
+
     <!-- Open Source Licenses Modal -->
     <LicensesModal
       v-model:open="showLicensesModal"
     />
+
+    <!-- Self-Diagnostics Modal -->
+    <DiagnosticsModal
+      v-model="showDiagnosticsModal"
+    />
   </div>
 </template>
+
+<style scoped>
+.m3-wordmark-btn {
+  transition: none;
+}
+</style>

@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { resolvedIsDark } from './theme'
 
 export const nameUpdateCounter = ref(0)
 export const avatarUpdateCounter = ref(0)
@@ -56,15 +57,24 @@ export function getAvatarColor(email: string): { bg: string; text: string } {
     }
   }
 
-  // Pre-selected M3 tonal color pairs (bg, text) in dark theme
-  const palettes = [
-    { bg: 'oklch(0.34 0.11 245)', text: 'oklch(0.92 0.06 245)' }, // Blue
-    { bg: 'oklch(0.32 0.10 160)', text: 'oklch(0.92 0.06 160)' }, // Mint / Green
+  // Pre-selected M3 tonal color pairs (bg, text) adapted for active light/dark scheme (contrast >= 7:1)
+  const darkPalettes = [
+    { bg: 'oklch(0.33 0.11 245)', text: 'oklch(0.92 0.06 245)' }, // Blue
+    { bg: 'oklch(0.33 0.11 160)', text: 'oklch(0.92 0.06 160)' }, // Mint / Green
     { bg: 'oklch(0.33 0.11 290)', text: 'oklch(0.92 0.06 290)' }, // Purple
-    { bg: 'oklch(0.34 0.11 40)', text: 'oklch(0.92 0.06 40)' },   // Amber / Orange
-    { bg: 'oklch(0.32 0.10 200)', text: 'oklch(0.92 0.06 200)' }, // Cyan
-    { bg: 'oklch(0.34 0.12 340)', text: 'oklch(0.92 0.06 340)' }, // Rose
+    { bg: 'oklch(0.33 0.11 40)', text: 'oklch(0.92 0.06 40)' },   // Amber / Orange
+    { bg: 'oklch(0.33 0.11 200)', text: 'oklch(0.92 0.06 200)' }, // Cyan
+    { bg: 'oklch(0.33 0.11 340)', text: 'oklch(0.92 0.06 340)' }, // Rose
   ]
+  const lightPalettes = [
+    { bg: 'oklch(0.90 0.06 245)', text: 'oklch(0.24 0.09 245)' }, // Blue
+    { bg: 'oklch(0.90 0.06 160)', text: 'oklch(0.24 0.09 160)' }, // Mint / Green
+    { bg: 'oklch(0.90 0.06 290)', text: 'oklch(0.24 0.09 290)' }, // Purple
+    { bg: 'oklch(0.90 0.06 40)', text: 'oklch(0.24 0.09 40)' },   // Amber / Orange
+    { bg: 'oklch(0.90 0.06 200)', text: 'oklch(0.24 0.09 200)' }, // Cyan
+    { bg: 'oklch(0.90 0.06 340)', text: 'oklch(0.24 0.09 340)' }, // Rose
+  ]
+  const palettes = resolvedIsDark.value ? darkPalettes : lightPalettes
 
   let hash = 0
   for (let i = 0; i < email.length; i++) {

@@ -2,7 +2,9 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import M3Button from './ui/M3Button.vue'
+import M3ButtonGroup from './ui/M3ButtonGroup.vue'
 import M3Icon from './ui/M3Icon.vue'
+import M3Shape from './ui/M3Shape.vue'
 import { useDialogFocusTrap } from '../utils/useDialogFocusTrap'
 
 const { t } = useI18n()
@@ -36,7 +38,7 @@ useDialogFocusTrap(() => Boolean(props.pendingBacklog), dialogCardRef, {
         <div
           ref="dialogCardRef"
           tabindex="-1"
-          class="m3-dialog-card relative flex flex-col gap-5 w-full max-w-[460px] rounded-[28px] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
+          class="m3-dialog-card relative flex flex-col gap-5 w-full max-w-[460px] rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="backlog-confirm-title"
@@ -44,13 +46,17 @@ useDialogFocusTrap(() => Boolean(props.pendingBacklog), dialogCardRef, {
         >
           <!-- M3E Centered Hero Icon + Headline -->
           <div class="flex flex-col items-center text-center gap-3">
-            <div class="flex size-14 items-center justify-center rounded-[20px] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+            <M3Shape
+              name="arch"
+              :size="56"
+              tone="primary"
+            >
               <M3Icon
                 name="folder_copy"
                 :filled="true"
                 :size="28"
               />
-            </div>
+            </M3Shape>
             <div class="flex flex-col gap-1.5">
               <h3
                 id="backlog-confirm-title"
@@ -67,9 +73,9 @@ useDialogFocusTrap(() => Boolean(props.pendingBacklog), dialogCardRef, {
             </div>
           </div>
 
-          <!-- Tonal Folder Path Surface -->
-          <div class="flex items-start gap-3 rounded-[16px] bg-[var(--md-sys-color-surface-container)] px-4 py-3.5 text-[var(--md-sys-color-on-surface)]">
-            <div class="flex size-9 shrink-0 items-center justify-center rounded-[12px] bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]">
+          <!-- Tonal Folder Path Surface (outer 28 - p-6 24 -> 12px medium; inner 36px icon -> 8px small) -->
+          <div class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container)] px-4 py-3.5 text-[var(--md-sys-color-on-surface)]">
+            <div class="flex size-9 shrink-0 items-center justify-center rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]">
               <M3Icon
                 name="folder_open"
                 :filled="true"
@@ -86,35 +92,34 @@ useDialogFocusTrap(() => Boolean(props.pendingBacklog), dialogCardRef, {
           </p>
 
           <!-- M3E Action Row -->
-          <div class="flex flex-col sm:flex-row items-center justify-end gap-2 pt-1">
-            <M3Button
-              variant="text"
-              size="s"
-              class="w-full sm:w-auto"
-              :disabled="loading"
-              @click="emit('cancel')"
-            >
-              {{ t('dialogs.backlog.cancel') }}
-            </M3Button>
-            <M3Button
-              variant="tonal"
-              size="s"
-              class="w-full sm:w-auto"
-              :disabled="loading"
-              @click="emit('confirm', false)"
-            >
-              {{ t('dialogs.backlog.watchOnly') }}
-            </M3Button>
-            <M3Button
-              variant="filled"
-              size="m"
-              class="w-full sm:w-auto"
-              :disabled="loading"
-              :loading="loading"
-              @click="emit('confirm', true)"
-            >
-              {{ t('dialogs.backlog.backupAndWatch') }}
-            </M3Button>
+          <div class="flex justify-end pt-1">
+            <M3ButtonGroup class="flex-wrap justify-end">
+              <M3Button
+                variant="text"
+                size="s"
+                :disabled="loading"
+                @click="emit('cancel')"
+              >
+                {{ t('dialogs.backlog.cancel') }}
+              </M3Button>
+              <M3Button
+                variant="tonal"
+                size="s"
+                :disabled="loading"
+                @click="emit('confirm', false)"
+              >
+                {{ t('dialogs.backlog.watchOnly') }}
+              </M3Button>
+              <M3Button
+                variant="filled"
+                size="s"
+                :disabled="loading"
+                :loading="loading"
+                @click="emit('confirm', true)"
+              >
+                {{ t('dialogs.backlog.backupAndWatch') }}
+              </M3Button>
+            </M3ButtonGroup>
           </div>
         </div>
       </div>

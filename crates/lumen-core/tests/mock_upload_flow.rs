@@ -1410,3 +1410,141 @@ async fn test_scenario_13_auth_singleflight_and_force_upload_retry_session() {
     assert!(!results[0].is_error, "expected retry upload to succeed: {}", results[0].error_message);
     assert_eq!(results[0].media_key, "force_retry_key");
 }
+
+#[tokio::test]
+async fn test_upload_records_file_path_and_trash_safety_guards() {
+    let server = MockServer::start().await;
+    let base_url = server.uri();
+
+    let dir = tempdir().unwrap();
+    let photo_path_recorded = create_test_file(dir.path(), "recorded.jpg", b"recorded payload");
+    let photo_dry_run = create_test_file(dir.path(), "dryrun.jpg", b"dry run payload");
+    let photo_album_fail = create_test_file(dir.path(), "album_fail.jpg", b"album fail payload");
+
+    let cfg_mgr = Arc::new(ConfigManager::new_with_mock_keyring(dir.path().join("lumen.config")));
+    cfg_mgr
+        .save_credential("user@example.com", "androidId=1&Email=user@example.com&Token=tok")
+        .unwrap();
+
+    let hash_cache = HashCache::open(&dir.path().join("hashes.db")).unwrap();
+    let album_registry = AlbumRegistry::new(dir.path().join("albums.json")).unwrap();
+
+    Mock::given(method("POST"))
+        .and(path("/auth"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Auth=bearer_ok\nExpiry=3600\n"))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/5084965799730810217"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_empty_remote_matches_bytes()))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/data/upload/uploadmedia/interactive"))
+        .respond_with(ResponseTemplate::new(200).insert_header("X-GUploader-UploadID", "up_guard_1"))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("PUT"))
+        .and(path("/data/upload/uploadmedia/interactive"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_commit_token_bytes()))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/16538846908252377752"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_commit_response_bytes("guard_key")))
+        .mount(&server)
+        .await;
+
+    // Fail album creation (HTTP 500)
+    Mock::given(method("POST"))
+        .and(path("/8386163679468898444"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("album failure"))
+        .mount(&server)
+        .await;
+
+    let engine = UploadEngine::new(cfg_mgr, Some(hash_cache.clone()), album_registry);
+
+    // 1. Normal upload records real file_path in HashCache
+    let (tx1, mut rx1) = tokio::sync::mpsc::channel(100);
+    let d1 = tokio::spawn(async move { while rx1.recv().await.is_some() {} });
+    let r1 = engine
+        .run_upload(
+            vec![UploadWorkItem::Single {
+                path: photo_path_recorded.clone(),
+                account_email: "user@example.com".to_string(),
+            }],
+            UploadOptions {
+                threads: 1,
+                custom_endpoint_base: Some(base_url.clone()),
+                ..Default::default()
+            },
+            tx1,
+        )
+        .await
+        .unwrap();
+    let _ = d1.await;
+    assert!(!r1[0].is_error);
+
+    let search_res = hash_cache
+        .search_hash_entries(Some("user@example.com"), "recorded.jpg", 10, 0)
+        .unwrap();
+    assert_eq!(search_res.total_count, 1);
+    assert_eq!(search_res.entries[0].file_path, photo_path_recorded.to_string_lossy());
+
+    // 2. dry_run + trash_on_delete + delete_from_host NEVER deletes/trashes
+    let (tx2, mut rx2) = tokio::sync::mpsc::channel(100);
+    let d2 = tokio::spawn(async move { while rx2.recv().await.is_some() {} });
+    let r2 = engine
+        .run_upload(
+            vec![UploadWorkItem::Single {
+                path: photo_dry_run.clone(),
+                account_email: "user@example.com".to_string(),
+            }],
+            UploadOptions {
+                threads: 1,
+                dry_run: true,
+                delete_from_host: true,
+                trash_on_delete: true,
+                custom_endpoint_base: Some(base_url.clone()),
+                ..Default::default()
+            },
+            tx2,
+        )
+        .await
+        .unwrap();
+    let _ = d2.await;
+    assert_eq!(r2[0].skip_code, "dry-run");
+    assert!(photo_dry_run.exists(), "dry_run must NEVER delete or trash local file");
+
+    // 3. album attach failure + trash_on_delete + delete_from_host NEVER deletes/trashes
+    let (tx3, mut rx3) = tokio::sync::mpsc::channel(100);
+    let d3 = tokio::spawn(async move { while rx3.recv().await.is_some() {} });
+    let r3 = engine
+        .run_upload(
+            vec![UploadWorkItem::Single {
+                path: photo_album_fail.clone(),
+                account_email: "user@example.com".to_string(),
+            }],
+            UploadOptions {
+                threads: 1,
+                delete_from_host: true,
+                trash_on_delete: true,
+                album_name: "FailAlbum".to_string(),
+                custom_endpoint_base: Some(base_url),
+                ..Default::default()
+            },
+            tx3,
+        )
+        .await
+        .unwrap();
+    let _ = d3.await;
+    assert!(r3[0].is_error, "album failure should mark item as error");
+    assert!(
+        photo_album_fail.exists(),
+        "failed album attach must NEVER delete or trash local file"
+    );
+}

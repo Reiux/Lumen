@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import M3Icon from './M3Icon.vue'
+import M3LoadingIndicator from './M3LoadingIndicator.vue'
 
 interface Props {
   variant?: 'filled' | 'elevated' | 'tonal' | 'outlined' | 'text'
   size?: 'xs' | 's' | 'm' | 'l' | 'xl'
+  shape?: 'round' | 'square'
   color?: 'primary' | 'error' | 'secondary'
   destructive?: boolean
   selected?: boolean
@@ -20,8 +22,9 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  variant: 'filled',
+  variant: undefined,
   size: 's',
+  shape: 'round',
   color: 'primary',
   destructive: false,
   selected: undefined,
@@ -49,9 +52,25 @@ const isSelected = computed(() => {
 
 const effectiveVariant = computed(() => {
   if (props.toggle && isSelected.value) {
-    return 'tonal'
+    return props.variant === 'filled' ? 'filled' : 'tonal'
   }
-  return props.variant
+  return props.variant ?? 'filled'
+})
+
+const iconSize = computed(() => {
+  switch (props.size) {
+    case 'xs':
+    case 's':
+      return 20
+    case 'm':
+      return 24
+    case 'l':
+      return 32
+    case 'xl':
+      return 40
+    default:
+      return 20
+  }
 })
 
 let pressTimeout: ReturnType<typeof setTimeout> | null = null
@@ -98,10 +117,11 @@ function onPointerLeave() {
     :aria-label="ariaLabel"
     :aria-pressed="toggle ? isSelected : undefined"
     :title="title"
-    class="m3e-btn select-none cursor-pointer"
+    class="m3e-btn no-state-layer select-none cursor-pointer"
     :class="[
       `m3e-btn--${effectiveVariant}`,
       `m3e-btn--${size}`,
+      shape === 'square' && 'm3e-btn--square',
       (destructive || color === 'error') && 'm3e-btn--destructive',
       color === 'secondary' && 'm3e-btn--secondary',
       toggle && 'm3e-btn--toggle',
@@ -118,7 +138,10 @@ function onPointerLeave() {
     @pointercancel="onPointerLeave"
   >
     <!-- State Layer overlay -->
-    <span class="m3e-state-layer" aria-hidden="true" />
+    <span
+      class="m3e-state-layer"
+      aria-hidden="true"
+    />
 
     <!-- Leading Icon / Spinner -->
     <span
@@ -126,22 +149,23 @@ function onPointerLeave() {
       class="m3e-btn__icon leading-none flex items-center justify-center shrink-0"
     >
       <slot name="icon">
-        <M3Icon
+        <M3LoadingIndicator
           v-if="loading"
-          name="progress_activity"
-          :size="18"
-          class="animate-spin"
+          size="xs"
         />
         <M3Icon
           v-else-if="icon"
           :name="icon"
-          :size="18"
+          :size="iconSize"
         />
       </slot>
     </span>
 
     <!-- Label -->
-    <span v-if="$slots.default" class="m3e-btn__label truncate">
+    <span
+      v-if="$slots.default"
+      class="m3e-btn__label truncate"
+    >
       <slot />
     </span>
 
@@ -153,7 +177,7 @@ function onPointerLeave() {
       <slot name="trailingIcon">
         <M3Icon
           :name="trailingIcon!"
-          :size="18"
+          :size="iconSize"
         />
       </slot>
     </span>
@@ -170,7 +194,12 @@ function onPointerLeave() {
   white-space: nowrap;
   flex-shrink: 0;
   gap: 8px;
-  border-radius: 28px;
+  /* Exact half-height pill radius prevents overshooting spatial springs from underflowing border-radius to 0px */
+  --m3e-btn-round-radius: 20px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-medium, 12px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-small, 8px);
+  --m3e-btn-pad-x: 16px;
+  border-radius: var(--m3e-btn-round-radius);
   border: 1px solid transparent;
   outline: none;
   font-family: inherit;
@@ -178,90 +207,157 @@ function onPointerLeave() {
   line-height: var(--m3-type-label-large-line-height);
   font-weight: var(--m3-type-label-large-weight);
   letter-spacing: var(--m3-type-label-large-letter-spacing);
-  overflow: hidden;
+  font-variation-settings: 'ROND' 85, 'GRAD' 0;
+  font-optical-sizing: auto;
+  overflow: visible;
   box-sizing: border-box;
   text-decoration: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    border-radius 180ms cubic-bezier(0.2, 0, 0, 1),
-    transform 200ms cubic-bezier(0.38, 1.21, 0.22, 1),
-    background-color 150ms ease,
-    border-color 150ms ease,
-    color 150ms ease,
-    box-shadow 150ms ease;
+    border-radius var(--md-sys-motion-spatial-fast),
+    transform var(--md-sys-motion-spatial-fast),
+    font-variation-settings var(--md-sys-motion-effects-fast),
+    background-color var(--md-sys-motion-effects-fast),
+    border-color var(--md-sys-motion-effects-fast),
+    color var(--md-sys-motion-effects-fast),
+    box-shadow var(--md-sys-motion-effects-fast);
 }
 
-/* Morph on press: from full-round (28px) to squarer squircle (14px) and 0.97 scale with recoil */
-.m3e-btn:active:not(:disabled),
-.m3e-btn--pressed:not(:disabled) {
-  border-radius: 14px;
-  transform: scale(0.97);
+.m3e-btn:hover:not(:disabled),
+.m3e-btn--selected {
+  font-variation-settings: 'ROND' 85, 'GRAD' 60;
 }
 
-/* Toggle buttons: selected = rounded-square (~14px) with tonal/primary fill */
+/* Square shape & toggle selected shape: per-size M3E square corner (and reverse for square toggles) */
+.m3e-btn--square,
 .m3e-btn--toggle.m3e-btn--selected {
-  border-radius: 14px;
+  border-radius: var(--m3e-btn-square-radius);
+}
+
+.m3e-btn--square.m3e-btn--toggle.m3e-btn--selected {
+  border-radius: var(--m3e-btn-round-radius);
+}
+
+.m3e-btn--toggle.m3e-btn--selected:not(.m3e-btn--filled) {
   background-color: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
 }
 
-.m3e-btn--toggle:not(.m3e-btn--selected) {
-  border-radius: 28px;
+/* Morph on press: per-size M3E pressed corner and subtle recoil */
+.m3e-btn:active:not(:disabled),
+.m3e-btn.m3e-btn--pressed:not(:disabled) {
+  border-radius: var(--m3e-btn-pressed-radius);
+  transform: scale(0.97);
 }
 
-/* Sizes: S (40px), M (48px default for primary page actions), L (56px) */
+/* M3E Size Scale: XS (32), S (40), M (56), L (96), XL (136) */
 .m3e-btn--xs {
   height: 32px;
-  padding: 0 12px;
+  --m3e-btn-pad-x: 12px;
+  padding: 0 var(--m3e-btn-pad-x);
   font-size: var(--m3-type-label-small-size);
   line-height: var(--m3-type-label-small-line-height);
   font-weight: var(--m3-type-label-small-weight);
-  gap: 6px;
+  gap: 8px;
+  --m3e-btn-round-radius: 16px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-medium, 12px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-small, 8px);
 }
 
 .m3e-btn--s {
   height: 40px;
-  padding: 0 16px;
+  --m3e-btn-pad-x: 16px;
+  padding: 0 var(--m3e-btn-pad-x);
   font-size: var(--m3-type-label-large-size);
   line-height: var(--m3-type-label-large-line-height);
   font-weight: var(--m3-type-label-large-weight);
   letter-spacing: var(--m3-type-label-large-letter-spacing);
   gap: 8px;
+  --m3e-btn-round-radius: 20px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-medium, 12px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-small, 8px);
+}
+
+/* Ensure >= 48x48 hit target for XS (32px) and S (40px) buttons */
+.m3e-btn--xs::after,
+.m3e-btn--s::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  min-width: 48px;
+  min-height: 48px;
+  width: 100%;
+  height: 100%;
+  background: transparent;
 }
 
 .m3e-btn--m {
-  height: 48px;
-  padding: 0 24px;
+  height: 56px;
+  --m3e-btn-pad-x: 24px;
+  padding: 0 var(--m3e-btn-pad-x);
   font-size: var(--m3-type-label-large-size);
   line-height: var(--m3-type-label-large-line-height);
   font-weight: var(--m3-type-label-large-weight);
   letter-spacing: var(--m3-type-label-large-letter-spacing);
   gap: 8px;
+  --m3e-btn-round-radius: 28px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-large, 16px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-medium, 12px);
 }
 
 .m3e-btn--l {
-  height: 56px;
-  padding: 0 32px;
+  height: 96px;
+  --m3e-btn-pad-x: 48px;
+  padding: 0 var(--m3e-btn-pad-x);
   font-size: var(--m3-type-title-medium-size);
   line-height: var(--m3-type-title-medium-line-height);
   font-weight: var(--m3-type-title-medium-weight);
-  gap: 10px;
+  gap: 12px;
+  --m3e-btn-round-radius: 48px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-extra-large, 28px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-large, 16px);
 }
 
 .m3e-btn--xl {
-  height: 64px;
-  padding: 0 36px;
+  height: 136px;
+  --m3e-btn-pad-x: 64px;
+  padding: 0 var(--m3e-btn-pad-x);
   font-size: var(--m3-type-headline-small-size);
   line-height: var(--m3-type-headline-small-line-height);
   font-weight: var(--m3-type-headline-small-weight);
-  gap: 12px;
+  gap: 16px;
+  --m3e-btn-round-radius: 68px;
+  --m3e-btn-square-radius: var(--md-sys-shape-corner-extra-large, 28px);
+  --m3e-btn-pressed-radius: var(--md-sys-shape-corner-large, 16px);
 }
 
-/* Icon 18px */
-.m3e-btn__icon :deep(svg),
-.m3e-btn__trailing-icon :deep(svg) {
-  width: 18px;
-  height: 18px;
+/* Slotted SVG icon sizing per M3E size token */
+.m3e-btn--xs .m3e-btn__icon :deep(svg),
+.m3e-btn--xs .m3e-btn__trailing-icon :deep(svg),
+.m3e-btn--s .m3e-btn__icon :deep(svg),
+.m3e-btn--s .m3e-btn__trailing-icon :deep(svg) {
+  width: 20px;
+  height: 20px;
+}
+
+.m3e-btn--m .m3e-btn__icon :deep(svg),
+.m3e-btn--m .m3e-btn__trailing-icon :deep(svg) {
+  width: 24px;
+  height: 24px;
+}
+
+.m3e-btn--l .m3e-btn__icon :deep(svg),
+.m3e-btn--l .m3e-btn__trailing-icon :deep(svg) {
+  width: 32px;
+  height: 32px;
+}
+
+.m3e-btn--xl .m3e-btn__icon :deep(svg),
+.m3e-btn--xl .m3e-btn__trailing-icon :deep(svg) {
+  width: 40px;
+  height: 40px;
 }
 
 /* State layers: hover 8%, focus 10%, pressed 10% overlay of content color */
@@ -272,7 +368,7 @@ function onPointerLeave() {
   background-color: currentColor;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 150ms ease;
+  transition: opacity var(--md-sys-motion-effects-fast);
 }
 
 .m3e-btn:hover:not(:disabled) > .m3e-state-layer {
@@ -299,7 +395,7 @@ function onPointerLeave() {
   background-color: var(--md-sys-color-primary);
   color: var(--md-sys-color-on-primary);
   border-color: transparent;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--md-sys-elevation-level0);
 }
 
 .m3e-btn--tonal {
@@ -312,11 +408,11 @@ function onPointerLeave() {
   background-color: var(--md-sys-color-surface-container-low);
   color: var(--md-sys-color-primary);
   border-color: transparent;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--md-sys-elevation-level1);
 }
 
 .m3e-btn--elevated:hover:not(:disabled) {
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16), 0 1px 2px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--md-sys-elevation-level2);
 }
 
 .m3e-btn--outlined {
@@ -325,12 +421,21 @@ function onPointerLeave() {
   border-color: var(--md-sys-color-outline);
 }
 
+.m3e-btn--l.m3e-btn--outlined {
+  border-width: 2px;
+}
+
+.m3e-btn--xl.m3e-btn--outlined {
+  border-width: 3px;
+}
+
 .m3e-btn--text {
   background-color: transparent;
   color: var(--md-sys-color-primary);
   border-color: transparent;
-  padding-left: 12px;
-  padding-right: 12px;
+  --m3e-btn-pad-x: 12px;
+  padding-left: var(--m3e-btn-pad-x);
+  padding-right: var(--m3e-btn-pad-x);
 }
 
 /* Secondary color variants */
@@ -407,20 +512,25 @@ function onPointerLeave() {
   opacity: 0.85;
 }
 
-/* Reduced motion preference: no morph, just color change */
+/* Reduced motion preference: no morph, preserve resting shape on press */
 @media (prefers-reduced-motion: reduce) {
   .m3e-btn {
+    --m3e-btn-pressed-radius: var(--m3e-btn-round-radius);
     transition:
-      background-color 150ms ease,
-      border-color 150ms ease,
-      color 150ms ease !important;
+      background-color var(--md-sys-motion-effects-fast),
+      border-color var(--md-sys-motion-effects-fast),
+      color var(--md-sys-motion-effects-fast) !important;
+  }
+  .m3e-btn--square,
+  .m3e-btn--toggle.m3e-btn--selected {
+    --m3e-btn-pressed-radius: var(--m3e-btn-square-radius);
+  }
+  .m3e-btn--square.m3e-btn--toggle.m3e-btn--selected {
+    --m3e-btn-pressed-radius: var(--m3e-btn-round-radius);
   }
   .m3e-btn:active:not(:disabled),
   .m3e-btn--pressed:not(:disabled) {
-    border-radius: 9999px !important;
-  }
-  .m3e-btn--toggle.m3e-btn--selected {
-    border-radius: 14px !important;
+    transform: none !important;
   }
 }
 </style>

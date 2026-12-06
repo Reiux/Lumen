@@ -1,7 +1,6 @@
 export const FLICKER_FLAGS = [
   'noanim',
   'nobackdrop',
-  'noripple',
   'nostate',
   'nolaunch',
   'nowave',

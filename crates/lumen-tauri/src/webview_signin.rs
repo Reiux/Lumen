@@ -34,6 +34,25 @@ static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 static SIGNIN_RUN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static ACTIVE_SIGNIN_SESSION: Mutex<Option<ActiveWebviewSession>> = Mutex::new(None);
 
+struct SigninSessionCleanupGuard {
+    app: AppHandle,
+    label: String,
+}
+
+impl Drop for SigninSessionCleanupGuard {
+    fn drop(&mut self) {
+        {
+            let mut active = ACTIVE_SIGNIN_SESSION
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if active.as_ref().map(|s| s.label.as_str()) == Some(self.label.as_str()) {
+                *active = None;
+            }
+        }
+        close_signin_window(&self.app, &self.label);
+    }
+}
+
 fn close_signin_window(app: &AppHandle, label: &str) {
     if let Some(win) = app.get_webview_window(label) {
         if win.close().is_err() {
@@ -217,6 +236,10 @@ pub async fn run_webview_sign_in(app: &AppHandle, proxy: Option<&str>) -> Result
         label: label.clone(),
         cancel_token: Arc::clone(&cancel_token),
     });
+    let _cleanup_guard = SigninSessionCleanupGuard {
+        app: app.clone(),
+        label: label.clone(),
+    };
 
     let window_closed = Arc::new(AtomicBool::new(false));
     let window_closed_cb = Arc::clone(&window_closed);
@@ -229,6 +252,8 @@ pub async fn run_webview_sign_in(app: &AppHandle, proxy: Option<&str>) -> Result
     let _ = window.set_focus();
 
     let deadline = Instant::now() + SIGNIN_TIMEOUT;
+    const MAX_CONSECUTIVE_POLL_TIMEOUTS: usize = 3;
+    let mut consecutive_poll_timeouts: usize = 0;
     let result: Result<String> = loop {
         if cancel_token.load(Ordering::SeqCst) {
             break Err(anyhow::anyhow!("Sign-in cancelled by user."));
@@ -264,33 +289,37 @@ pub async fn run_webview_sign_in(app: &AppHandle, proxy: Option<&str>) -> Result
         .await
         {
             Ok(Ok(Ok(cookies))) => {
+                consecutive_poll_timeouts = 0;
                 if let Some(tok) = extract_oauth_token_from_cookies(&cookies) {
                     break Ok(tok);
                 }
             }
             Ok(Ok(Err(err))) => {
+                consecutive_poll_timeouts = 0;
                 tracing::debug!("WebView cookie poll error (will retry): {}", err);
             }
             Ok(Err(join_err)) => {
+                consecutive_poll_timeouts = 0;
                 tracing::debug!("WebView cookie poll join error (will retry): {}", join_err);
             }
             Err(_) => {
-                tracing::warn!("WebView cookie poll timed out after 5s (will retry)");
+                consecutive_poll_timeouts += 1;
+                tracing::warn!(
+                    "WebView cookie poll timed out after 5s ({}/{})",
+                    consecutive_poll_timeouts,
+                    MAX_CONSECUTIVE_POLL_TIMEOUTS
+                );
+                if consecutive_poll_timeouts >= MAX_CONSECUTIVE_POLL_TIMEOUTS {
+                    break Err(anyhow::anyhow!(
+                        "WebView cookie polling timed out repeatedly ({} consecutive timeouts).",
+                        MAX_CONSECUTIVE_POLL_TIMEOUTS
+                    ));
+                }
             }
         }
 
         sleep(POLL_INTERVAL).await;
     };
-
-    {
-        let mut active = ACTIVE_SIGNIN_SESSION
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if active.as_ref().map(|s| s.label.as_str()) == Some(label.as_str()) {
-            *active = None;
-        }
-    }
-    close_signin_window(app, &label);
 
     result
 }

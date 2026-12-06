@@ -44,12 +44,23 @@ describe('GoogleAuthSetup', () => {
       await understandBtn.click()
     }
 
+    // Verify & Connect button is hidden while automated sign-in view is active (!showManualFallback)
+    const initialVerifyBtn = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('Verify') || b.textContent?.includes('Verificar')
+    )
+    expect(initialVerifyBtn).toBeUndefined()
+
     const manualToggleBtn = Array.from(document.querySelectorAll('button')).find(
       (b) => b.textContent?.includes('manually') || b.textContent?.includes('manualmente')
     )
     if (manualToggleBtn) {
       await manualToggleBtn.click()
     }
+
+    const revealedVerifyBtn = Array.from(document.querySelectorAll('button')).find(
+      (b) => b.textContent?.includes('Verify') || b.textContent?.includes('Verificar')
+    )
+    expect(revealedVerifyBtn).toBeDefined()
 
     const directBtn = Array.from(document.querySelectorAll('button')).find(
       (b) => b.textContent?.includes('Direct') || b.textContent?.includes('directo')

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+#[cfg(test)]
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -90,7 +91,18 @@ pub fn read_photo_content_identifier(path: &Path) -> Result<String, LivePhotoErr
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err(LivePhotoError::Io("Not a regular file".to_string()));
     }
-    let mut file = File::open(path).map_err(|e| LivePhotoError::Io(e.to_string()))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(path).map_err(|e| LivePhotoError::Io(e.to_string()))?;
+    let fd_meta = file.metadata().map_err(|e| LivePhotoError::Io(e.to_string()))?;
+    if !fd_meta.is_file() {
+        return Err(LivePhotoError::Io("Not a regular file".to_string()));
+    }
     let mut buf = Vec::new();
     file.by_ref()
         .take(MAX_MAKER_NOTE_SCAN_SIZE as u64)
@@ -235,7 +247,18 @@ pub fn read_video_live_photo_metadata(path: &Path) -> Result<LivePhotoMetadata, 
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err(LivePhotoError::Io("Not a regular file".to_string()));
     }
-    let mut file = File::open(path).map_err(|e| LivePhotoError::Io(e.to_string()))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(path).map_err(|e| LivePhotoError::Io(e.to_string()))?;
+    let fd_meta = file.metadata().map_err(|e| LivePhotoError::Io(e.to_string()))?;
+    if !fd_meta.is_file() {
+        return Err(LivePhotoError::Io("Not a regular file".to_string()));
+    }
     let mut buf = Vec::new();
     // Read up to 2MB at the start (faststart moov), and scan the trailing 2MB when moov sits at EOF
     file.by_ref()
@@ -245,8 +268,8 @@ pub fn read_video_live_photo_metadata(path: &Path) -> Result<LivePhotoMetadata, 
 
     let (mut content_id, mut has_still) = scan_quicktime_buffer(&buf);
 
-    if (content_id.is_empty() || !has_still) && meta.len() > WINDOW_BYTES {
-        let tail_start = meta.len().saturating_sub(WINDOW_BYTES);
+    if (content_id.is_empty() || !has_still) && fd_meta.len() > WINDOW_BYTES {
+        let tail_start = fd_meta.len().saturating_sub(WINDOW_BYTES);
         if file.seek(SeekFrom::Start(tail_start)).is_ok() {
             let mut tail_buf = Vec::new();
             file.take(WINDOW_BYTES)

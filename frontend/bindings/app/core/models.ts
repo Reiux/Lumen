@@ -450,6 +450,7 @@ export class Preferences {
     "excludePattern": string;
     "minimizeToTray": boolean;
     "launchOnStartup"?: boolean;
+    "launchOnStartupMinimized"?: boolean;
     "notifyOnComplete": boolean;
     "useLocalHashCache": boolean;
     "uploadSpeedLimitKBps": number;
@@ -459,12 +460,16 @@ export class Preferences {
     "recentAlbums": string[];
     "autoCheckUpdates": boolean;
     "lastUpdateCheck": number;
+    "autoUpdateIntervalHours"?: number;
+    "lastSeenVersion"?: string;
     "scheduleEnabled"?: boolean;
     "scheduleStartHour"?: number;
     "scheduleEndHour"?: number;
     "pauseOnBattery"?: boolean;
     "dryRun"?: boolean;
     "locale"?: string;
+    "onboardingCompleted"?: boolean;
+    "timestampSource"?: 'auto_metadata' | 'filename_only' | 'file_mtime';
 
     /**
      * AlbumName and AlbumAutoMode are per-session choices and are never persisted.
@@ -537,8 +542,8 @@ export class Preferences {
         if (!("recentAlbums" in $$source)) {
             this["recentAlbums"] = [];
         }
-        if (!("auto_check_updates" in $$source)) {
-            this["auto_check_updates"] = false;
+        if (!("autoCheckUpdates" in $$source)) {
+            this["autoCheckUpdates"] = false;
         }
         if (!("lastUpdateCheck" in $$source)) {
             this["lastUpdateCheck"] = 0;
@@ -557,6 +562,12 @@ export class Preferences {
         }
         if (!("dryRun" in $$source)) {
             this["dryRun"] = false;
+        }
+        if (!("onboardingCompleted" in $$source)) {
+            this["onboardingCompleted"] = false;
+        }
+        if (!("timestampSource" in $$source) || !$$source["timestampSource"]) {
+            this["timestampSource"] = "auto_metadata";
         }
         if (!("albumName" in $$source)) {
             this["albumName"] = "";
@@ -861,6 +872,11 @@ export class WatchedFolderConfig {
      */
     "albumMode": string;
     "albumNameOrKey": string;
+    "mediaFilter"?: 'all' | 'photos_only' | 'videos_only' | 'skip_raw';
+    "excludePatterns"?: string[];
+    "minFileSizeBytes"?: number | null;
+    "maxFileSizeBytes"?: number | null;
+    "deleteAfterBackup"?: boolean;
 
     /** Creates a new WatchedFolderConfig instance. */
     constructor($$source: Partial<WatchedFolderConfig> = {}) {
@@ -882,6 +898,21 @@ export class WatchedFolderConfig {
         if (!("albumNameOrKey" in $$source)) {
             this["albumNameOrKey"] = "";
         }
+        if (!("mediaFilter" in $$source) || !$$source["mediaFilter"]) {
+            this["mediaFilter"] = "all";
+        }
+        if (!("excludePatterns" in $$source) || !Array.isArray($$source["excludePatterns"])) {
+            this["excludePatterns"] = [];
+        }
+        if (!("minFileSizeBytes" in $$source)) {
+            this["minFileSizeBytes"] = null;
+        }
+        if (!("maxFileSizeBytes" in $$source)) {
+            this["maxFileSizeBytes"] = null;
+        }
+        if (!("deleteAfterBackup" in $$source)) {
+            this["deleteAfterBackup"] = false;
+        }
 
         Object.assign(this, $$source);
     }
@@ -890,7 +921,11 @@ export class WatchedFolderConfig {
      * Creates a new WatchedFolderConfig instance from a string or object.
      */
     static createFrom($$source: any = {}): WatchedFolderConfig {
+        const $$createField6_0 = $$createType2;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        if ("excludePatterns" in $$parsedSource && Array.isArray($$parsedSource["excludePatterns"])) {
+            $$parsedSource["excludePatterns"] = $$createField6_0($$parsedSource["excludePatterns"]);
+        }
         return new WatchedFolderConfig($$parsedSource as Partial<WatchedFolderConfig>);
     }
 }

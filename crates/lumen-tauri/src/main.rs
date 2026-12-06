@@ -13,6 +13,7 @@ use lumen_core::config::{
     determine_album_registry_path, determine_config_path, determine_hash_cache_path, ConfigManager,
 };
 use lumen_core::dedup::HashCache;
+use lumen_core::history::BackupHistory;
 use lumen_core::keyring::KeyringStorage;
 
 mod cdp;
@@ -299,7 +300,8 @@ fn register_windows_notification_aumid(data_dir: &Path) {
     };
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    for target_aumid in [AUMID] {
+    {
+        let target_aumid = AUMID;
         let aumid_subkey = format!("Software\\Classes\\AppUserModelId\\{}", target_aumid);
         let notif_subkey = format!(
             "Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\{}",
@@ -320,13 +322,9 @@ fn register_windows_notification_aumid(data_dir: &Path) {
                     .get_value::<String, _>("DisplayName")
                     .map(|v| v != display_name)
                     .unwrap_or(true);
-                let icon_mismatch = existing
-                    .get_value::<String, _>("IconUri")
-                    .map(|v| v != icon_path_str)
-                    .unwrap_or(true);
-                vtype_mismatch || name_mismatch || icon_mismatch
+                vtype_mismatch || name_mismatch
             }
-            Err(_) => true,
+            Err(_) => false,
         };
 
         if needs_cache_reset {
@@ -374,6 +372,7 @@ fn main() {
     }));
 
     // Linux WebKit flicker workaround matching Go app
+    #[cfg(target_os = "linux")]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
@@ -392,14 +391,29 @@ fn main() {
 
     let db_path = determine_hash_cache_path(cache_dir);
     let hash_cache = HashCache::open(&db_path).ok();
+    let backup_history = BackupHistory::open(&db_path).ok();
+    if let Some(ref hist) = backup_history {
+        let _ = hist.cleanup_stale_running_runs();
+    }
 
     let album_reg_path = determine_album_registry_path(cache_dir);
     let album_registry = AlbumRegistry::new(album_reg_path)
         .unwrap_or_else(|_| AlbumRegistry::in_memory());
 
+    let raw_args: Vec<String> = std::env::args().collect();
+    let launch_files = commands::extract_launch_file_paths(
+        raw_args.get(1..).unwrap_or(&[]),
+        std::env::current_dir().ok().as_deref(),
+    );
+    let start_minimized = launch_files.is_empty()
+        && raw_args
+            .iter()
+            .any(|a| a == "--minimized" || a == "--silent");
+
     let app_state = AppState {
         config_manager: config_manager.clone(),
         hash_cache,
+        backup_history,
         album_registry,
         logs: Arc::new(std::sync::RwLock::new(Vec::new())),
         upload_cancel: Arc::new(AtomicBool::new(false)),
@@ -409,25 +423,39 @@ fn main() {
         is_uploading: Arc::new(AtomicBool::new(false)),
         account_blocked: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         pending_watch_files: Arc::new(std::sync::Mutex::new(Vec::new())),
+        pending_launch_files: Arc::new(std::sync::Mutex::new(launch_files)),
+        external_files_listener_ready: Arc::new(AtomicBool::new(false)),
         watcher: Arc::new(tokio::sync::Mutex::new(None)),
         inotify_error: Arc::new(std::sync::RwLock::new(String::new())),
         tray_available: Arc::new(AtomicBool::new(false)),
         initial_show_done: Arc::new(AtomicBool::new(false)),
+        start_minimized: Arc::new(AtomicBool::new(start_minimized)),
         update_checker: Arc::new(std::sync::Mutex::new((
             String::new(),
             lumen_core::updater::UpdateChecker::new(),
         ))),
+        album_sync_cancel: Arc::new(AtomicBool::new(false)),
+        is_album_syncing: Arc::new(AtomicBool::new(false)),
+        update_download_cancel: Arc::new(AtomicBool::new(false)),
+        is_update_downloading: Arc::new(AtomicBool::new(false)),
+        is_update_installing: Arc::new(AtomicBool::new(false)),
+        verified_update: Arc::new(std::sync::Mutex::new(None)),
         run_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         log_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
     };
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
+            let forwarded = commands::extract_launch_file_paths(
+                args.get(1..).unwrap_or(&[]),
+                Some(Path::new(&cwd)),
+            );
+            commands::forward_external_files(app, forwarded);
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -452,6 +480,12 @@ fn main() {
             commands::get_album_nicknames,
             commands::get_album_nickname,
             commands::set_album_nickname,
+            commands::get_tracked_albums,
+            commands::add_tracked_album,
+            commands::remove_tracked_album,
+            commands::relink_album,
+            commands::sync_folder_to_album,
+            commands::cancel_album_sync,
             commands::get_watched_folders,
             commands::get_watched_folder_configs,
             commands::add_watched_folder,
@@ -475,6 +509,7 @@ fn main() {
             commands::set_minimize_to_tray,
             commands::get_launch_on_startup,
             commands::set_launch_on_startup,
+            commands::set_launch_on_startup_minimized,
             commands::set_notify_on_complete,
             commands::set_use_local_hash_cache,
             commands::set_upload_speed_limit_kbps,
@@ -495,11 +530,15 @@ fn main() {
             commands::check_for_updates_with_redirect_url,
             commands::get_auto_check_updates,
             commands::set_auto_check_updates,
-            commands::get_auto_update_interval_hours,
-            commands::set_auto_update_interval_hours,
             commands::get_last_update_check,
             commands::set_last_update_check,
             commands::get_release_notes,
+            commands::get_last_seen_version,
+            commands::set_last_seen_version,
+            commands::get_update_release_info,
+            commands::download_update,
+            commands::cancel_update_download,
+            commands::install_downloaded_update,
             commands::get_app_version,
             commands::is_debug_build,
             commands::is_tray_available,
@@ -528,6 +567,7 @@ fn main() {
             commands::set_dry_run,
             commands::scan_for_review,
             commands::cancel_scan,
+            commands::is_started_minimized,
             commands::app_ready,
             commands::test_notification,
             commands::open_url,
@@ -546,10 +586,30 @@ fn main() {
             commands::reload_matugen_colors,
             commands::open_devtools,
             commands::toggle_devtools,
+            commands::take_pending_launch_files,
+            commands::is_context_menu_supported,
+            commands::get_context_menu_enabled,
+            commands::set_context_menu_enabled,
+            commands::get_backup_history,
+            commands::get_backup_run_items,
+            commands::delete_backup_run,
+            commands::clear_backup_history,
+            commands::reveal_in_folder,
+            commands::retry_run_failures,
+            commands::retry_history_item,
+            commands::scan_reclaimable_space,
+            commands::free_up_space,
+            commands::search_hash_entries,
+            commands::delete_hash_entries,
+            commands::run_diagnostics,
+            commands::format_diagnostics_report,
+            commands::set_onboarding_completed,
+            commands::set_timestamp_source,
         ])
         .setup(|app| {
-            let tray_ok = if let Ok(tray) = tray::setup_tray(app.handle()) {
-                app.manage(tray);
+            let tray_ok = if let Ok(tray_ctrl) = tray::setup_tray(app.handle()) {
+                app.manage(tray_ctrl);
+                tray::refresh_tray_state(app.handle());
                 true
             } else {
                 false
@@ -595,21 +655,39 @@ fn main() {
 
                 // Fallback show after 1500ms only if app_ready hasn't run yet
                 let w_show = window.clone();
+                let ah_fallback = app_handle.clone();
                 let initial_show_done = app
                     .state::<AppState>()
                     .initial_show_done
                     .clone();
+                let start_minimized_flag = app
+                    .state::<AppState>()
+                    .start_minimized
+                    .clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(1500)).await;
                     if !initial_show_done.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                        let _ = w_show.show();
+                        if start_minimized_flag.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            let minimize_to_tray = ah_fallback
+                                .state::<AppState>()
+                                .config_manager
+                                .get_config()
+                                .preferences
+                                .minimize_to_tray;
+                            if !(tray_ok && minimize_to_tray) {
+                                let _ = w_show.show();
+                                let _ = w_show.minimize();
+                            }
+                        } else {
+                            let _ = w_show.show();
+                        }
                     }
                 });
             }
 
             // Startup & periodic background update checker:
             // 1. Always checks once shortly after launch when auto_check_updates is enabled.
-            // 2. While running, re-checks every `auto_update_interval_hours` (default 6h).
+            // 2. While running, re-checks at the configured auto_update_interval_hours interval.
             // 3. Emits `app:update-available` to the UI and sends an OS desktop notification.
             let ah_update = app_handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -651,13 +729,16 @@ fn main() {
                         continue;
                     }
 
-                    let interval_secs = (prefs.auto_update_interval_hours.clamp(1, 168) as i64) * 3600;
                     let now_sec = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_secs() as i64;
 
-                    if prefs.last_update_check > 0 && (now_sec - prefs.last_update_check) < interval_secs {
+                    let auto_update_interval_secs =
+                        (prefs.auto_update_interval_hours.clamp(1, 168) as i64) * 3600;
+                    if prefs.last_update_check > 0
+                        && (now_sec - prefs.last_update_check) < auto_update_interval_secs
+                    {
                         continue;
                     }
 
@@ -689,15 +770,8 @@ fn main() {
                     !cfg.preferences.disable_unsupported_files_filter,
                     cfg.preferences.exclude_pattern.clone(),
                 );
-                let mut initial_folders = std::collections::HashMap::new();
-                if cfg.preferences.watch_folders_enabled {
-                    for c in &cfg.preferences.watched_folder_configs {
-                        if c.enabled {
-                            initial_folders.insert(std::path::PathBuf::from(&c.path), c.include_subfolders);
-                        }
-                    }
-                }
-                match fw.set_folders(initial_folders) {
+                let initial_folders = commands::build_watcher_folders_with_rules(&cfg);
+                match fw.set_folders_with_rules(initial_folders) {
                     Ok(()) => {
                         *state.inotify_error.write().unwrap_or_else(|e| e.into_inner()) =
                             String::new();
@@ -730,26 +804,36 @@ fn main() {
                         )
                     {
                         tracing::info!("Folder watcher: holding {} files outside scheduled quiet hours", string_paths.len());
-                        let mut pending = state.pending_watch_files.lock().unwrap();
+                        let mut pending = state
+                            .pending_watch_files
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         pending.push(commands::PendingUploadBatch {
                             files: string_paths,
                             is_watched: true,
                             notify_watch_detected: true,
                             dry_run_override: None,
                             recursive_override: None,
+                            source: "watched",
+                            account_override: None,
                         });
                         return;
                     }
 
                     if cfg.preferences.pause_on_battery && lumen_core::safety::is_running_on_battery() {
                         tracing::info!("Folder watcher: holding {} files while on battery", string_paths.len());
-                        let mut pending = state.pending_watch_files.lock().unwrap();
+                        let mut pending = state
+                            .pending_watch_files
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         pending.push(commands::PendingUploadBatch {
                             files: string_paths,
                             is_watched: true,
                             notify_watch_detected: true,
                             dry_run_override: None,
                             recursive_override: None,
+                            source: "watched",
+                            account_override: None,
                         });
                         return;
                     }
@@ -778,7 +862,11 @@ fn main() {
                     loop {
                         ticker.tick().await;
                         let st = ah_drain.state::<AppState>();
-                        let has_pending = !st.pending_watch_files.lock().unwrap().is_empty();
+                        let has_pending = !st
+                            .pending_watch_files
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .is_empty();
                         if has_pending {
                             commands::drain_ready_pending_batches(&ah_drain, &st);
                         }
@@ -793,6 +881,36 @@ fn main() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Lumen application");
+        .build(tauri::generate_context!())
+        .expect("error while building Lumen application");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        match event {
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => {
+                if let Some(w) = app_handle.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+            tauri::RunEvent::Opened { urls } => {
+                let raw_paths: Vec<String> = urls
+                    .into_iter()
+                    .filter_map(|u| u.to_file_path().ok())
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect();
+                let valid = commands::extract_launch_file_paths(&raw_paths, None);
+                commands::forward_external_files(app_handle, valid);
+            }
+            _ => {}
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app_handle, event);
+        }
+    });
 }

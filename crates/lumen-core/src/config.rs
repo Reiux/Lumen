@@ -8,6 +8,143 @@ use crate::keyring::{KeyringStorage, MockKeyringProvider};
 
 static CONFIG_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if let Some(unc) = raw
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw.strip_prefix("//?/UNC/"))
+    {
+        return format!(r"\\{}", unc);
+    }
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+    {
+        return rest.to_string();
+    }
+    raw.to_string()
+}
+
+pub fn paths_equal(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let a_str = strip_windows_verbatim_prefix(&a.to_string_lossy())
+            .to_lowercase()
+            .replace('/', "\\");
+        let b_str = strip_windows_verbatim_prefix(&b.to_string_lossy())
+            .to_lowercase()
+            .replace('/', "\\");
+        let a_trim = a_str.trim_end_matches('\\');
+        let b_trim = b_str.trim_end_matches('\\');
+        if a_trim.is_empty() && b_trim.is_empty() {
+            a_str == b_str
+        } else {
+            a_trim == b_trim
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let a_str = a.to_string_lossy().to_lowercase();
+        let b_str = b.to_string_lossy().to_lowercase();
+        let a_trim = a_str.trim_end_matches('/');
+        let b_trim = b_str.trim_end_matches('/');
+        if a_trim.is_empty() && b_trim.is_empty() {
+            a_str == b_str
+        } else {
+            a_trim == b_trim
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let a_str = a.to_string_lossy();
+        let b_str = b.to_string_lossy();
+        let a_trim = a_str.trim_end_matches('/');
+        let b_trim = b_str.trim_end_matches('/');
+        if a_trim.is_empty() && b_trim.is_empty() {
+            a_str == b_str
+        } else {
+            a_trim == b_trim
+        }
+    }
+}
+
+pub fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let p_str = strip_windows_verbatim_prefix(&path.to_string_lossy())
+            .to_lowercase()
+            .replace('/', "\\");
+        let pref_str = strip_windows_verbatim_prefix(&prefix.to_string_lossy())
+            .to_lowercase()
+            .replace('/', "\\");
+        let p_trimmed = p_str.trim_end_matches('\\');
+        let pref_trimmed = pref_str.trim_end_matches('\\');
+        if pref_trimmed.is_empty() {
+            return false;
+        }
+        if p_trimmed == pref_trimmed {
+            return true;
+        }
+        if let Some(rem) = p_str.strip_prefix(pref_trimmed) {
+            return rem.starts_with('\\');
+        }
+        false
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let p_str = path.to_string_lossy().to_lowercase();
+        let pref_str = prefix.to_string_lossy().to_lowercase();
+        let p_trimmed = p_str.trim_end_matches('/');
+        let pref_trimmed = pref_str.trim_end_matches('/');
+        if pref_trimmed.is_empty() {
+            return pref_str == "/" && p_str.starts_with('/');
+        }
+        if p_trimmed == pref_trimmed {
+            return true;
+        }
+        if let Some(rem) = p_str.strip_prefix(pref_trimmed) {
+            return rem.starts_with('/');
+        }
+        false
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        path.starts_with(prefix)
+    }
+}
+
+pub(crate) fn atomic_rename_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        const DELAYS_MS: [u64; 5] = [15, 30, 60, 100, 150];
+        let mut last_err = None;
+        for (idx, delay) in std::iter::once(0u64)
+            .chain(DELAYS_MS.iter().copied())
+            .enumerate()
+        {
+            if delay > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+            }
+            match fs::rename(src, dst) {
+                Ok(()) => return Ok(()),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::PermissionDenied
+                        && idx < DELAYS_MS.len() =>
+                {
+                    last_err = Some(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "rename failed")
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst)
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn restrict_file_permissions_windows(path: &Path) {
     use std::os::windows::process::CommandExt;
@@ -69,6 +206,12 @@ fn secure_copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
             "Source path is not a regular file",
         ));
     }
+    if meta.len() > 5 * 1024 * 1024 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Source file exceeds maximum allowed size (5 MB)",
+        ));
+    }
     let bytes = fs::read(src)?;
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -97,6 +240,28 @@ fn secure_copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaFilter {
+    #[default]
+    All,
+    PhotosOnly,
+    VideosOnly,
+    SkipRaw,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TimestampSource {
+    #[default]
+    AutoMetadata,
+    FilenameOnly,
+    FileMtime,
+}
+
+pub const MAX_FOLDER_EXCLUDE_PATTERNS: usize = 32;
+pub const MAX_FOLDER_EXCLUDE_PATTERN_LEN: usize = 256;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct WatchedFolderConfig {
     #[serde(default)]
@@ -111,6 +276,54 @@ pub struct WatchedFolderConfig {
     pub album_mode: String, // "none", "auto", "custom"
     #[serde(default, rename = "album_name_or_key")]
     pub album_name_or_key: String,
+    #[serde(default, rename = "media_filter")]
+    pub media_filter: MediaFilter,
+    #[serde(default, rename = "exclude_patterns")]
+    pub exclude_patterns: Vec<String>,
+    #[serde(default, rename = "min_file_size_bytes")]
+    pub min_file_size_bytes: Option<u64>,
+    #[serde(default, rename = "max_file_size_bytes")]
+    pub max_file_size_bytes: Option<u64>,
+    #[serde(default, rename = "delete_after_backup")]
+    pub delete_after_backup: bool,
+}
+
+pub fn validate_folder_rules(cfg: &WatchedFolderConfig) -> Result<(), String> {
+    if cfg.exclude_patterns.len() > MAX_FOLDER_EXCLUDE_PATTERNS {
+        return Err(format!(
+            "Too many exclude patterns ({}); maximum allowed is {}",
+            cfg.exclude_patterns.len(),
+            MAX_FOLDER_EXCLUDE_PATTERNS
+        ));
+    }
+    for (idx, raw) in cfg.exclude_patterns.iter().enumerate() {
+        if raw.contains('\0') {
+            return Err(format!(
+                "Exclude pattern #{} contains an invalid NUL byte",
+                idx + 1
+            ));
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(format!("Exclude pattern #{} must not be empty", idx + 1));
+        }
+        if trimmed.chars().count() > MAX_FOLDER_EXCLUDE_PATTERN_LEN {
+            return Err(format!(
+                "Exclude pattern #{} exceeds maximum length of {} characters",
+                idx + 1,
+                MAX_FOLDER_EXCLUDE_PATTERN_LEN
+            ));
+        }
+    }
+    if let (Some(min), Some(max)) = (cfg.min_file_size_bytes, cfg.max_file_size_bytes) {
+        if min > max {
+            return Err(format!(
+                "Minimum file size ({}) cannot exceed maximum file size ({})",
+                min, max
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -145,6 +358,8 @@ pub struct Preferences {
     pub minimize_to_tray: bool,
     #[serde(default, rename = "launch_on_startup")]
     pub launch_on_startup: bool,
+    #[serde(default, rename = "launch_on_startup_minimized")]
+    pub launch_on_startup_minimized: bool,
     #[serde(default = "default_true", rename = "notify_on_complete")]
     pub notify_on_complete: bool,
     #[serde(default = "default_true", rename = "use_local_hash_cache")]
@@ -165,6 +380,8 @@ pub struct Preferences {
     pub auto_update_interval_hours: u32,
     #[serde(default, rename = "last_update_check", deserialize_with = "deserialize_last_update_check")]
     pub last_update_check: i64,
+    #[serde(default, rename = "last_seen_version")]
+    pub last_seen_version: String,
     #[serde(default, rename = "schedule_enabled")]
     pub schedule_enabled: bool,
     #[serde(default = "default_schedule_start", rename = "schedule_start_hour")]
@@ -177,10 +394,24 @@ pub struct Preferences {
     pub dry_run: bool,
     #[serde(default = "default_locale", rename = "locale")]
     pub locale: String,
+    #[serde(default, rename = "onboarding_completed")]
+    pub onboarding_completed: bool,
+    #[serde(default, rename = "timestamp_source")]
+    pub timestamp_source: TimestampSource,
     #[serde(default, skip_serializing)]
     pub album_name: String,
     #[serde(default, skip_serializing)]
     pub album_auto_mode: bool,
+}
+
+impl Preferences {
+    pub fn effective_timestamp_source(&self) -> TimestampSource {
+        if self.timestamp_source == TimestampSource::AutoMetadata && self.set_date_from_filename {
+            TimestampSource::FilenameOnly
+        } else {
+            self.timestamp_source
+        }
+    }
 }
 
 fn default_locale() -> String {
@@ -284,6 +515,7 @@ impl Default for Preferences {
             exclude_pattern: String::new(),
             minimize_to_tray: false,
             launch_on_startup: false,
+            launch_on_startup_minimized: false,
             notify_on_complete: true,
             use_local_hash_cache: true,
             upload_speed_limit_kbps: 0,
@@ -294,12 +526,15 @@ impl Default for Preferences {
             auto_check_updates: true,
             auto_update_interval_hours: default_auto_update_interval_hours(),
             last_update_check: 0,
+            last_seen_version: String::new(),
             schedule_enabled: false,
             schedule_start_hour: 1,
             schedule_end_hour: 7,
             pause_on_battery: false,
             dry_run: false,
             locale: default_locale(),
+            onboarding_completed: false,
+            timestamp_source: TimestampSource::default(),
             album_name: String::new(),
             album_auto_mode: false,
         }
@@ -378,6 +613,11 @@ impl LegacyFlatConfig {
                 delete_from_host: self.delete_from_host,
                 disable_unsupported_files_filter: self.disable_unsupported_files_filter,
                 set_date_from_filename: self.set_date_from_filename,
+                timestamp_source: if self.set_date_from_filename {
+                    TimestampSource::FilenameOnly
+                } else {
+                    TimestampSource::AutoMetadata
+                },
                 exclude_pattern: self.exclude_pattern,
                 ..Default::default()
             },
@@ -446,6 +686,10 @@ impl ConfigManager {
         self.config_path.read().unwrap().clone()
     }
 
+    pub fn keyring(&self) -> &Arc<KeyringStorage> {
+        &self.keyring
+    }
+
     pub fn update<F>(&self, f: F) -> Result<(), String>
     where
         F: FnOnce(&mut Config),
@@ -507,9 +751,22 @@ impl ConfigManager {
                     let has_preferences = map.contains_key(&preferences_key);
 
                     if has_account || has_preferences {
-                        return serde_yaml::from_value::<Config>(val).map_err(|e| {
+                        let has_explicit_timestamp_source = map
+                            .get(&preferences_key)
+                            .and_then(|v| v.as_mapping())
+                            .map(|prefs_map| {
+                                prefs_map.contains_key(serde_yaml::Value::String(
+                                    "timestamp_source".to_string(),
+                                ))
+                            })
+                            .unwrap_or(false);
+                        let mut cfg = serde_yaml::from_value::<Config>(val).map_err(|e| {
                             format!("Configuration file is corrupted: {}", e)
-                        });
+                        })?;
+                        if !has_explicit_timestamp_source && cfg.preferences.set_date_from_filename {
+                            cfg.preferences.timestamp_source = TimestampSource::FilenameOnly;
+                        }
+                        return Ok(cfg);
                     }
 
                     let has_legacy_key = LEGACY_FLAT_KEYS.iter().any(|k| {
@@ -537,9 +794,18 @@ impl ConfigManager {
                     return Ok(Config::default());
                 }
                 if obj.contains_key("account") || obj.contains_key("preferences") {
-                    return serde_json::from_value::<Config>(val).map_err(|e| {
+                    let has_explicit_timestamp_source = obj
+                        .get("preferences")
+                        .and_then(|v| v.as_object())
+                        .map(|prefs_obj| prefs_obj.contains_key("timestamp_source"))
+                        .unwrap_or(false);
+                    let mut cfg = serde_json::from_value::<Config>(val).map_err(|e| {
                         format!("Configuration JSON is corrupted: {}", e)
-                    });
+                    })?;
+                    if !has_explicit_timestamp_source && cfg.preferences.set_date_from_filename {
+                        cfg.preferences.timestamp_source = TimestampSource::FilenameOnly;
+                    }
+                    return Ok(cfg);
                 }
                 let has_legacy_key = LEGACY_FLAT_KEYS.iter().any(|k| obj.contains_key(*k));
                 if has_legacy_key {
@@ -590,7 +856,7 @@ impl ConfigManager {
         #[cfg(windows)]
         restrict_file_permissions_windows(&temp_path);
 
-        if let Err(e) = fs::rename(&temp_path, path) {
+        if let Err(e) = atomic_rename_with_retry(&temp_path, path) {
             let _ = fs::remove_file(&temp_path);
             return Err(e.to_string());
         }
@@ -1048,5 +1314,131 @@ preferences:
             "unexpected error: {}",
             err
         );
+    }
+
+    #[test]
+    fn test_backward_compatible_config_extensions_yaml_and_json() {
+        let legacy_yaml = r#"
+account:
+  selected: "user@example.com"
+preferences:
+  saver: true
+  set_date_from_filename: true
+  watched_folder_configs:
+    - path: "/tmp/photos"
+      account_email: "user@example.com"
+      enabled: true
+      include_subfolders: true
+      album_mode: "none"
+      album_name_or_key: ""
+"#;
+        let dir = tempdir().unwrap();
+        let yaml_path = dir.path().join("legacy.yaml");
+        fs::write(&yaml_path, legacy_yaml).unwrap();
+        let loaded = ConfigManager::load_from_path(&yaml_path).unwrap();
+        assert!(!loaded.preferences.onboarding_completed);
+        assert_eq!(loaded.preferences.timestamp_source, TimestampSource::FilenameOnly);
+        assert_eq!(loaded.preferences.effective_timestamp_source(), TimestampSource::FilenameOnly);
+        assert_eq!(loaded.preferences.watched_folder_configs.len(), 1);
+        let wf = &loaded.preferences.watched_folder_configs[0];
+        assert_eq!(wf.media_filter, MediaFilter::All);
+        assert!(wf.exclude_patterns.is_empty());
+        assert_eq!(wf.min_file_size_bytes, None);
+        assert_eq!(wf.max_file_size_bytes, None);
+        assert!(!wf.delete_after_backup);
+
+        // JSON with explicit new fields
+        let json_cfg = r#"{
+            "account": { "selected": "user@example.com" },
+            "preferences": {
+                "onboarding_completed": true,
+                "timestamp_source": "file_mtime",
+                "set_date_from_filename": true,
+                "watched_folder_configs": [
+                    {
+                        "path": "/tmp/vids",
+                        "media_filter": "videos_only",
+                        "exclude_patterns": ["*.tmp", "*/screenshots/*"],
+                        "min_file_size_bytes": 1024,
+                        "max_file_size_bytes": 1048576,
+                        "delete_after_backup": true
+                    }
+                ]
+            }
+        }"#;
+        let json_path = dir.path().join("modern.json");
+        fs::write(&json_path, json_cfg).unwrap();
+        let loaded_json = ConfigManager::load_from_path(&json_path).unwrap();
+        assert!(loaded_json.preferences.onboarding_completed);
+        assert_eq!(loaded_json.preferences.timestamp_source, TimestampSource::FileMtime);
+        assert_eq!(loaded_json.preferences.effective_timestamp_source(), TimestampSource::FileMtime);
+        let wf2 = &loaded_json.preferences.watched_folder_configs[0];
+        assert_eq!(wf2.media_filter, MediaFilter::VideosOnly);
+        assert_eq!(wf2.exclude_patterns, vec!["*.tmp", "*/screenshots/*"]);
+        assert_eq!(wf2.min_file_size_bytes, Some(1024));
+        assert_eq!(wf2.max_file_size_bytes, Some(1048576));
+        assert!(wf2.delete_after_backup);
+
+        // Direct serde_yaml deserialization without load_from_path still honors effective_timestamp_source
+        let direct: Config = serde_yaml::from_str(legacy_yaml).unwrap();
+        assert_eq!(direct.preferences.effective_timestamp_source(), TimestampSource::FilenameOnly);
+    }
+
+    #[test]
+    fn test_validate_folder_rules_edge_cases() {
+        let mut cfg = WatchedFolderConfig::default();
+        assert!(validate_folder_rules(&cfg).is_ok());
+
+        // Valid rules
+        cfg.exclude_patterns = vec!["*.tmp".to_string(), "*/screenshots/*".to_string()];
+        cfg.min_file_size_bytes = Some(100);
+        cfg.max_file_size_bytes = Some(100);
+        assert!(validate_folder_rules(&cfg).is_ok());
+
+        // Min > Max rejected
+        cfg.min_file_size_bytes = Some(200);
+        cfg.max_file_size_bytes = Some(100);
+        assert!(validate_folder_rules(&cfg).is_err());
+        cfg.min_file_size_bytes = None;
+        cfg.max_file_size_bytes = None;
+
+        // Empty / whitespace pattern rejected
+        cfg.exclude_patterns = vec!["   ".to_string()];
+        assert!(validate_folder_rules(&cfg).is_err());
+
+        // NUL byte rejected
+        cfg.exclude_patterns = vec!["foo\0bar".to_string()];
+        assert!(validate_folder_rules(&cfg).is_err());
+
+        // Oversized pattern (> 256 chars) rejected
+        cfg.exclude_patterns = vec!["a".repeat(MAX_FOLDER_EXCLUDE_PATTERN_LEN + 1)];
+        assert!(validate_folder_rules(&cfg).is_err());
+
+        // Max length (256 chars) accepted
+        cfg.exclude_patterns = vec!["a".repeat(MAX_FOLDER_EXCLUDE_PATTERN_LEN)];
+        assert!(validate_folder_rules(&cfg).is_ok());
+
+        // Too many patterns (> 32) rejected
+        cfg.exclude_patterns = (0..=MAX_FOLDER_EXCLUDE_PATTERNS)
+            .map(|i| format!("pat_{}.tmp", i))
+            .collect();
+        assert!(validate_folder_rules(&cfg).is_err());
+
+        // Exactly 32 accepted
+        cfg.exclude_patterns.pop();
+        assert!(validate_folder_rules(&cfg).is_ok());
+    }
+
+    #[test]
+    fn test_secure_copy_file_rejects_oversized_file() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("huge.bin");
+        let dst = dir.path().join("huge.copy");
+        let f = fs::File::create(&src).unwrap();
+        f.set_len(5 * 1024 * 1024 + 1).unwrap();
+
+        let err = secure_copy_file(&src, &dst).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!dst.exists());
     }
 }

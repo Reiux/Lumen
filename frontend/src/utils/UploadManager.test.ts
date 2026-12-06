@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-type Handler = (event: { data: any }) => void
+type Handler = (event: { data: unknown }) => void
 const handlers = new Map<string, Handler[]>()
 
 vi.mock('@wailsio/runtime', () => ({
@@ -22,7 +22,7 @@ vi.mock('../../bindings/app/core', () => ({
   },
 }))
 
-function emitBackend(event: string, data: any) {
+function emitBackend(event: string, data: unknown) {
   for (const cb of handlers.get(event) ?? []) {
     cb({ data })
   }

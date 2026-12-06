@@ -8,6 +8,27 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
+import type {
+    BackupHistoryQueryOptions,
+    BackupHistoryResponse,
+    BackupRunItemsQueryOptions,
+    BackupRunItemsResponse,
+} from "../../../src/types/history.js";
+import type {
+    AlbumSyncResult,
+    TrackedAlbum,
+} from "../../../src/types/albums.js";
+import type {
+    DownloadedUpdateInfo,
+    UpdateInstallResult,
+    UpdateReleaseInfo,
+} from "../../../src/types/updater.js";
+import type {
+    FreeUpSpaceResult,
+    HashCacheSearchResult,
+    ReclaimableSpaceScan,
+} from "../../../src/types/cache.js";
+import type { DiagnosticsReport } from "../../../src/types/diagnostics.js";
 
 export function AddCredentials(newAuthString: string): $CancellablePromise<void> {
     return $Call.ByID(3761332626, newAuthString);
@@ -331,6 +352,10 @@ export function SetLaunchOnStartup(v: boolean): $CancellablePromise<void> {
     return $Call.ByID(929239971, v);
 }
 
+export function SetLaunchOnStartupMinimized(v: boolean): $CancellablePromise<void> {
+    return $Call.ByID(929239972, v);
+}
+
 export function SetNotifyOnComplete(v: boolean): $CancellablePromise<void> {
     return $Call.ByID(538645092, v);
 }
@@ -480,6 +505,130 @@ export function GetAccountBlockedState(email: string): $CancellablePromise<$mode
 
 export function StartWatchedFolderUpload(folderPath: string): $CancellablePromise<void> {
     return $Call.ByID(9999999911, folderPath);
+}
+
+export function TakePendingLaunchFiles(): $CancellablePromise<string[]> {
+    return $Call.ByID(9999999912);
+}
+
+export function IsContextMenuSupported(): $CancellablePromise<boolean> {
+    return $Call.ByID(9999999913);
+}
+
+export function GetContextMenuEnabled(): $CancellablePromise<boolean> {
+    return $Call.ByID(9999999914);
+}
+
+export function SetContextMenuEnabled(enabled: boolean): $CancellablePromise<void> {
+    return $Call.ByID(9999999915, enabled);
+}
+
+export function GetBackupHistory(opts?: BackupHistoryQueryOptions): $CancellablePromise<BackupHistoryResponse> {
+    return $Call.ByID(9999999916, opts);
+}
+
+export function GetBackupRunItems(runId: string, opts?: BackupRunItemsQueryOptions): $CancellablePromise<BackupRunItemsResponse> {
+    return $Call.ByID(9999999917, runId, opts);
+}
+
+export function DeleteBackupRun(runId: string): $CancellablePromise<boolean> {
+    return $Call.ByID(9999999918, runId);
+}
+
+export function ClearBackupHistory(): $CancellablePromise<number> {
+    return $Call.ByID(9999999919);
+}
+
+export function RevealInFolder(filePath: string): $CancellablePromise<void> {
+    return $Call.ByID(9999999920, filePath);
+}
+
+export function RetryRunFailures(runId: string): $CancellablePromise<number> {
+    return $Call.ByID(9999999921, runId);
+}
+
+export function RetryHistoryItem(filePath: string): $CancellablePromise<void> {
+    return $Call.ByID(9999999922, filePath);
+}
+
+export function GetTrackedAlbums(account?: string): $CancellablePromise<TrackedAlbum[]> {
+    return $Call.ByID(9999999923, account);
+}
+
+export function AddTrackedAlbum(account: string, nameOrKey: string, nickname?: string): $CancellablePromise<TrackedAlbum> {
+    return $Call.ByID(9999999925, account, nameOrKey, nickname);
+}
+
+export function RemoveTrackedAlbum(account: string, keyOrName: string): $CancellablePromise<boolean> {
+    return $Call.ByID(9999999926, account, keyOrName);
+}
+
+export function RelinkAlbum(account: string, oldKeyOrName: string, newKeyOrLink: string, newNickname?: string): $CancellablePromise<TrackedAlbum> {
+    return $Call.ByID(9999999927, account, oldKeyOrName, newKeyOrLink, newNickname);
+}
+
+export function SyncFolderToAlbum(folderPath: string, albumNameOrKey: string, accountEmail?: string, includeSubfolders?: boolean): $CancellablePromise<AlbumSyncResult> {
+    return $Call.ByID(9999999928, folderPath, albumNameOrKey, accountEmail, includeSubfolders);
+}
+
+export function CancelAlbumSync(): $CancellablePromise<void> {
+    return $Call.ByID(9999999929);
+}
+
+export function GetLastSeenVersion(): $CancellablePromise<string> {
+    return $Call.ByID(9999999930);
+}
+
+export function SetLastSeenVersion(version: string): $CancellablePromise<void> {
+    return $Call.ByID(9999999931, version);
+}
+
+export function GetUpdateReleaseInfo(tag: string): $CancellablePromise<UpdateReleaseInfo> {
+    return $Call.ByID(9999999932, tag);
+}
+
+export function DownloadUpdate(tag: string): $CancellablePromise<DownloadedUpdateInfo> {
+    return $Call.ByID(9999999933, tag);
+}
+
+export function CancelUpdateDownload(): $CancellablePromise<void> {
+    return $Call.ByID(9999999934);
+}
+
+export function InstallDownloadedUpdate(): $CancellablePromise<UpdateInstallResult> {
+    return $Call.ByID(9999999935);
+}
+
+export function ScanReclaimableSpace(folderPath: string, accountEmail: string, includeSubfolders: boolean): $CancellablePromise<ReclaimableSpaceScan> {
+    return $Call.ByID(9999999936, folderPath, accountEmail, includeSubfolders);
+}
+
+export function FreeUpSpace(paths: string[], accountEmail: string, folderPath?: string): $CancellablePromise<FreeUpSpaceResult> {
+    return $Call.ByID(9999999937, paths, accountEmail, folderPath);
+}
+
+export function SearchHashEntries(accountEmail: string, query: string, limit: number, offset: number): $CancellablePromise<HashCacheSearchResult> {
+    return $Call.ByID(9999999938, accountEmail, query, limit, offset);
+}
+
+export function DeleteHashEntries(accountEmail: string, targets: string[]): $CancellablePromise<number> {
+    return $Call.ByID(9999999939, accountEmail, targets);
+}
+
+export function RunDiagnostics(): $CancellablePromise<DiagnosticsReport> {
+    return $Call.ByID(9999999940);
+}
+
+export function FormatDiagnosticsReport(report: DiagnosticsReport): $CancellablePromise<string> {
+    return $Call.ByID(9999999941, report);
+}
+
+export function SetOnboardingCompleted(completed: boolean): $CancellablePromise<void> {
+    return $Call.ByID(9999999942, completed);
+}
+
+export function SetTimestampSource(source: 'auto_metadata' | 'filename_only' | 'file_mtime'): $CancellablePromise<void> {
+    return $Call.ByID(9999999943, source);
 }
 
 // Private type creation functions

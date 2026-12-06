@@ -1,12 +1,13 @@
 import { i18n } from '../i18n'
 
-export type TranslateFn = (key: string, args?: any) => string
+export type TranslateFn = (key: string, args?: Record<string, unknown>) => string
 
 function getT(customT?: TranslateFn): TranslateFn {
   if (customT) return customT
-  return (key: string, args?: any) => {
+  return (key: string, args?: Record<string, unknown>) => {
     try {
-      return (i18n.global as any).t(key, args)
+      const translate = i18n.global.t as (k: string, a?: Record<string, unknown>) => string
+      return translate(key, args)
     } catch {
       return key
     }

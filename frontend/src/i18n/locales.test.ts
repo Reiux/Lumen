@@ -49,4 +49,14 @@ describe('i18n locale bundles', () => {
       expect(rendered).toContain('\\.tmp$|@eaDir')
     }
   })
+
+  it('has identical key sets across all locales', () => {
+    const enKeys = collectMessageKeys(locales.en as Record<string, unknown>).map(([k]) => k).sort()
+
+    for (const [locale, messages] of Object.entries(locales)) {
+      if (locale === 'en') continue
+      const localeKeys = collectMessageKeys(messages as Record<string, unknown>).map(([k]) => k).sort()
+      expect(localeKeys, `Key mismatch in locale '${locale}'`).toEqual(enKeys)
+    }
+  })
 })

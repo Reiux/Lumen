@@ -28,6 +28,15 @@ describe('AccountPickerMenu', () => {
     expect(menu?.textContent).toContain('Manage accounts')
     expect(menu?.textContent).toContain('Cycle theme palette')
 
+    const buttons = document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')
+    const firstAccountBtn = Array.from(buttons).find((b) => b.textContent?.includes('test@example.com') && b.getAttribute('role') === 'menuitem')
+    expect(firstAccountBtn?.getAttribute('aria-selected')).toBe('true')
+    expect(firstAccountBtn?.getAttribute('data-selected')).toBe('true')
+
+    const secondAccountBtn = Array.from(buttons).find((b) => b.textContent?.includes('second@example.com'))
+    expect(secondAccountBtn?.getAttribute('aria-selected')).toBeNull()
+    expect(secondAccountBtn?.getAttribute('data-selected')).toBeNull()
+
     wrapper.unmount()
     anchor.remove()
   })

@@ -5,7 +5,10 @@ import type { Ref } from 'vue'
 import type { UploadResults } from '../utils/uploadResults'
 import { formatErrorMessage, formatSkipReason } from '../utils/statusTranslation'
 import M3Button from './ui/M3Button.vue'
+import M3ButtonGroup from './ui/M3ButtonGroup.vue'
 import M3Icon from './ui/M3Icon.vue'
+import M3IconButton from './ui/M3IconButton.vue'
+import M3Shape from './ui/M3Shape.vue'
 
 const { t } = useI18n()
 
@@ -113,11 +116,11 @@ function onCopyClick() {
 </script>
 
 <template>
-  <div class="flex w-full flex-col gap-5 rounded-[32px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] p-6 shadow-sm select-none">
+  <div class="flex w-full flex-col gap-5 rounded-[var(--md-sys-shape-corner-extra-large-increased)] bg-[var(--md-sys-color-surface-container)] p-6 shadow-[var(--md-sys-elevation-level1)] select-none">
     <!-- Header: responsive wrap for compact windows -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 flex-wrap">
       <div class="flex flex-col min-w-0">
-        <h2 class="m3-headline-small text-[var(--md-sys-color-on-surface)] truncate">
+        <h2 class="m3-headline-small-emphasized text-[var(--md-sys-color-on-surface)] truncate">
           {{ isDryRun ? t('results.dryRunTitle') : t('results.backedUpTitle') }}
         </h2>
         <span class="m3-body-medium">
@@ -126,12 +129,12 @@ function onCopyClick() {
       </div>
 
       <!-- Action Button Group -->
-      <div class="flex items-center gap-2 shrink-0 self-start sm:self-auto flex-wrap">
+      <M3ButtonGroup class="shrink-0 self-start sm:self-auto flex-wrap">
         <!-- In Dry Run: Primary Start Backup Button -->
         <M3Button
           v-if="isDryRun && results.success.length > 0"
           variant="filled"
-          size="s"
+          size="m"
           icon="cloud_upload"
           :aria-label="t('results.startBackupAria')"
           @click="emit('startUpload')"
@@ -160,29 +163,34 @@ function onCopyClick() {
         >
           <span>{{ isDryRun ? t('results.cancel') : t('results.backUpMore') }}</span>
         </M3Button>
-      </div>
+      </M3ButtonGroup>
     </div>
 
-    <!-- Stat Cards Side by Side (Tonal Containers) -->
+    <!-- Stat Cards Side by Side (Tonal Containers: outer 32px - p-6 24px -> 12px/16px inner) -->
     <div
       class="grid gap-4"
       :class="results.skipped.length > 0 ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3' : 'grid-cols-1 sm:grid-cols-2'"
     >
       <!-- Successful in Tertiary Container -->
-      <div class="m3-stat-card-1 flex items-center gap-4 rounded-[24px] border border-[var(--md-sys-color-tertiary)]/30 bg-[var(--md-sys-color-tertiary-container)] p-5 text-[var(--md-sys-color-on-tertiary-container)] shadow-xs">
-        <div class="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--md-sys-color-on-tertiary-container)]/15">
+      <div class="m3-stat-card-1 flex items-center gap-4 rounded-[var(--md-sys-shape-corner-large)] bg-[var(--md-sys-color-tertiary-container)] p-5 text-[var(--md-sys-color-on-tertiary-container)]">
+        <M3Shape
+          name="9-sided-cookie"
+          :size="48"
+          tone="custom"
+          color="color-mix(in srgb, currentColor 14%, transparent)"
+          content-color="var(--md-sys-color-on-tertiary-container)"
+        >
           <M3Icon
             :name="isDryRun ? 'cloud_upload' : 'check_circle'"
             :filled="true"
             :size="24"
-            class="text-[var(--md-sys-color-on-tertiary-container)]"
           />
-        </div>
+        </M3Shape>
         <div class="flex flex-col min-w-0">
           <span class="m3-display tabular-nums">
             {{ displaySuccess }}
           </span>
-          <span class="m3-label-large opacity-90 leading-tight">
+          <span class="m3-label-large leading-tight">
             {{ isDryRun ? t('results.readyToUpload') : t('results.completed') }}
           </span>
         </div>
@@ -191,21 +199,26 @@ function onCopyClick() {
       <!-- Skipped / Already in Google Photos in Secondary Container -->
       <div
         v-if="results.skipped.length > 0"
-        class="m3-stat-card-skipped flex items-center gap-4 rounded-[24px] border border-[var(--md-sys-color-secondary)]/30 bg-[var(--md-sys-color-secondary-container)] p-5 text-[var(--md-sys-color-on-secondary-container)] shadow-xs"
+        class="m3-stat-card-skipped flex items-center gap-4 rounded-[var(--md-sys-shape-corner-large)] bg-[var(--md-sys-color-secondary-container)] p-5 text-[var(--md-sys-color-on-secondary-container)]"
       >
-        <div class="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--md-sys-color-on-secondary-container)]/15">
+        <M3Shape
+          name="clam-shell"
+          :size="48"
+          tone="custom"
+          color="color-mix(in srgb, currentColor 14%, transparent)"
+          content-color="var(--md-sys-color-on-secondary-container)"
+        >
           <M3Icon
             name="cloud_done"
             :filled="true"
             :size="24"
-            class="text-[var(--md-sys-color-on-secondary-container)]"
           />
-        </div>
+        </M3Shape>
         <div class="flex flex-col min-w-0">
           <span class="m3-display tabular-nums">
             {{ displaySkipped }}
           </span>
-          <span class="m3-label-large opacity-90 leading-tight">
+          <span class="m3-label-large leading-tight">
             {{ t('results.alreadyInPhotos') }}
           </span>
         </div>
@@ -213,23 +226,28 @@ function onCopyClick() {
 
       <!-- Failed: Error Container when failed > 0, Neutral Container when failed === 0 -->
       <div
-        class="m3-stat-card-2 flex items-center gap-4 rounded-[24px] p-5 shadow-xs transition-colors duration-200"
+        class="m3-stat-card-2 m3-results-surface flex items-center gap-4 rounded-[var(--md-sys-shape-corner-large)] p-5"
         :class="results.fail.length > 0
-          ? 'border border-[var(--md-sys-color-error)]/30 bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]'
-          : 'border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)]'"
+          ? 'bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]'
+          : 'bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-on-surface-variant)]'"
       >
-        <div
-          class="flex size-12 shrink-0 items-center justify-center rounded-2xl"
-          :class="results.fail.length > 0
-            ? 'bg-[var(--md-sys-color-on-error-container)]/15 text-[var(--md-sys-color-on-error-container)]'
-            : 'bg-[var(--md-sys-color-surface-container-highest)] text-[var(--md-sys-color-on-surface-variant)]'"
+        <M3Shape
+          name="soft-boom"
+          :size="48"
+          tone="custom"
+          :color="results.fail.length > 0
+            ? 'color-mix(in srgb, currentColor 14%, transparent)'
+            : 'var(--md-sys-color-surface-container-highest)'"
+          :content-color="results.fail.length > 0
+            ? 'var(--md-sys-color-on-error-container)'
+            : 'var(--md-sys-color-on-surface-variant)'"
         >
           <M3Icon
             :name="results.fail.length > 0 ? 'cancel' : 'task_alt'"
             :filled="true"
             :size="24"
           />
-        </div>
+        </M3Shape>
         <div class="flex flex-col min-w-0">
           <span
             class="m3-display tabular-nums"
@@ -237,7 +255,7 @@ function onCopyClick() {
           >
             {{ displayFail }}
           </span>
-          <span class="m3-label-large opacity-90 leading-tight">
+          <span class="m3-label-large leading-tight">
             {{ results.fail.length > 0 ? t('results.failed') : t('results.noFailures') }}
           </span>
         </div>
@@ -254,15 +272,15 @@ function onCopyClick() {
       </span>
     </div>
 
-    <!-- Expandable Candidate / Ready to Upload List (Dry Run) -->
+    <!-- Expandable Candidate / Ready to Upload List (Dry Run: outer 20px - p-2 8px = 12px medium inner) -->
     <div
       v-if="isDryRun && results.success.length > 0"
-      class="flex flex-col rounded-[24px] border border-[var(--md-sys-color-primary)]/30 bg-[var(--md-sys-color-surface-container-low)] overflow-hidden"
+      class="flex flex-col rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container-low)] overflow-hidden"
     >
-      <div class="flex items-center justify-between p-4 bg-[var(--md-sys-color-primary-container)]/20">
+      <div class="flex items-center justify-between p-4 bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
         <button
           type="button"
-          class="flex flex-1 cursor-pointer items-center justify-between m3-title-medium text-[var(--md-sys-color-on-surface)] transition-colors pr-2"
+          class="m3-results-surface flex flex-1 min-h-12 cursor-pointer items-center justify-between m3-title-medium text-[var(--md-sys-color-on-primary-container)] pr-2"
           :aria-label="t('results.toggleCandidatesAria')"
           @click="showCandidateList = !showCandidateList"
         >
@@ -270,15 +288,15 @@ function onCopyClick() {
             <M3Icon
               name="cloud_upload"
               :filled="true"
-              :size="16"
-              class="text-[var(--md-sys-color-primary)]"
+              :size="20"
+              class="text-[var(--md-sys-color-on-primary-container)]"
             />
             <span>{{ t('results.readyCount', { count: results.success.length }) }}</span>
           </div>
           <M3Icon
             name="expand_more"
-            :size="18"
-            class="text-[var(--md-sys-color-outline)] transition-transform duration-200"
+            :size="20"
+            class="m3-results-chevron text-[var(--md-sys-color-on-primary-container)]"
             :class="{ 'rotate-180': showCandidateList }"
           />
         </button>
@@ -286,37 +304,37 @@ function onCopyClick() {
 
       <div
         v-if="showCandidateList"
-        class="flex flex-col divide-y divide-[var(--md-sys-color-outline-variant)]/20 max-h-60 overflow-y-auto"
+        class="flex flex-col gap-1 p-2 max-h-60 overflow-y-auto"
       >
         <div
           v-for="(item, idx) in results.success"
           :key="idx"
-          class="flex items-center justify-between p-3.5 hover:bg-[var(--md-sys-color-surface-container-high)]/30 transition-colors"
+          class="m3-results-surface flex items-center justify-between rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-medium)] last:rounded-b-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] p-3.5"
         >
           <div class="flex flex-col min-w-0 pr-3">
             <span class="m3-label-large text-[var(--md-sys-color-on-surface)] truncate font-mono">
               {{ item.path?.split(/[/\\]/).pop() || t('results.mediaFile') }}
             </span>
-            <span class="m3-body-small text-[var(--md-sys-color-outline)] truncate">
+            <span class="m3-body-small text-[var(--md-sys-color-on-surface-variant)] truncate">
               {{ item.path }}
             </span>
           </div>
-          <span class="m3-label-small text-[var(--md-sys-color-primary)] bg-[var(--md-sys-color-primary-container)] px-2 py-0.5 rounded-full shrink-0">
+          <span class="m3-label-small text-[var(--md-sys-color-on-primary-container)] bg-[var(--md-sys-color-primary-container)] px-2.5 py-0.5 rounded-full shrink-0">
             {{ t('results.willUpload') }}
           </span>
         </div>
       </div>
     </div>
 
-    <!-- Expandable Skipped / Duplicate List -->
+    <!-- Expandable Skipped / Duplicate List (outer 20px - p-2 8px = 12px medium inner) -->
     <div
       v-if="results.skipped.length > 0"
-      class="flex flex-col rounded-[24px] border border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container-low)] overflow-hidden"
+      class="flex flex-col rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container-low)] overflow-hidden"
     >
-      <div class="flex items-center justify-between p-4 bg-[var(--md-sys-color-surface-container-high)]/40">
+      <div class="flex items-center justify-between p-4 bg-[var(--md-sys-color-surface-container-high)]">
         <button
           type="button"
-          class="flex flex-1 cursor-pointer items-center justify-between m3-title-medium text-[var(--md-sys-color-on-surface)] transition-colors pr-2"
+          class="m3-results-surface flex flex-1 min-h-12 cursor-pointer items-center justify-between m3-title-medium text-[var(--md-sys-color-on-surface)] pr-2"
           :aria-label="t('results.toggleSkippedAria')"
           @click="showSkippedList = !showSkippedList"
         >
@@ -324,36 +342,36 @@ function onCopyClick() {
             <M3Icon
               name="cloud_done"
               :filled="true"
-              :size="16"
+              :size="20"
               class="text-[var(--md-sys-color-primary)]"
             />
             <span>{{ t('results.skippedCount', { count: results.skipped.length }) }}</span>
           </div>
           <M3Icon
             name="expand_more"
-            :size="18"
-            class="transition-transform duration-300 ease-[var(--md-sys-motion-easing-spatial)]"
+            :size="20"
+            class="m3-results-chevron text-[var(--md-sys-color-on-surface-variant)]"
             :class="showSkippedList && 'rotate-180'"
           />
         </button>
       </div>
 
       <div
-        class="grid transition-[grid-template-rows] duration-300 ease-[var(--md-sys-motion-easing-spatial)]"
+        class="m3-results-collapse grid"
         :style="{ gridTemplateRows: showSkippedList ? '1fr' : '0fr' }"
       >
         <div class="min-h-0 overflow-hidden">
-          <div class="max-h-64 overflow-y-auto p-4 pt-1 space-y-2 border-t border-[var(--md-sys-color-outline-variant)]/20">
+          <div class="max-h-64 overflow-y-auto p-2 flex flex-col gap-1">
             <div
               v-for="(skipItem, idx) in results.skipped"
               :key="idx"
-              class="flex items-center justify-between gap-3 rounded-2xl bg-[var(--md-sys-color-surface-container-highest)]/60 p-3 border border-[var(--md-sys-color-outline-variant)]/20"
+              class="flex items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-medium)] last:rounded-b-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] p-3"
             >
               <div class="flex items-start gap-2.5 min-w-0 flex-1">
                 <M3Icon
                   name="cloud_done"
                   :filled="true"
-                  :size="16"
+                  :size="18"
                   class="shrink-0 text-[var(--md-sys-color-primary)] mt-0.5"
                 />
                 <div class="flex flex-col min-w-0">
@@ -370,7 +388,7 @@ function onCopyClick() {
                   </span>
                 </div>
               </div>
-              <span class="px-2 py-0.5 rounded-full bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] m3-label-small shrink-0">
+              <span class="px-2.5 py-0.5 rounded-full bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)] m3-label-small shrink-0">
                 {{ t('results.alreadyInLibrary') }}
               </span>
             </div>
@@ -379,15 +397,15 @@ function onCopyClick() {
       </div>
     </div>
 
-    <!-- Expandable Failed List with Structured Records & Retry -->
+    <!-- Expandable Failed List with Structured Records & Retry (outer 20px - p-2 8px = 12px medium inner) -->
     <div
       v-if="results.fail.length > 0"
-      class="flex flex-col rounded-[24px] border border-[var(--md-sys-color-error)]/30 bg-[var(--md-sys-color-surface-container-low)] overflow-hidden"
+      class="flex flex-col rounded-[var(--md-sys-shape-corner-large-increased)] bg-[var(--md-sys-color-surface-container-low)] overflow-hidden"
     >
-      <div class="flex items-center justify-between p-4 bg-[var(--md-sys-color-error-container)]/10">
+      <div class="flex items-center justify-between p-4 bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]">
         <button
           type="button"
-          class="flex flex-1 cursor-pointer items-center justify-between m3-title-medium text-[var(--md-sys-color-error)] transition-colors pr-2"
+          class="m3-results-surface flex flex-1 min-h-12 cursor-pointer items-center justify-between m3-title-medium text-[var(--md-sys-color-on-error-container)] pr-2"
           :aria-label="t('results.toggleFailedAria')"
           @click="showFailedList = !showFailedList"
         >
@@ -395,14 +413,14 @@ function onCopyClick() {
             <M3Icon
               name="warning"
               :filled="true"
-              :size="16"
+              :size="20"
             />
             <span>{{ t('results.failedItemsCount', { count: results.fail.length }) }}</span>
           </div>
           <M3Icon
             name="expand_more"
-            :size="18"
-            class="transition-transform duration-300 ease-[var(--md-sys-motion-easing-spatial)]"
+            :size="20"
+            class="m3-results-chevron text-[var(--md-sys-color-on-error-container)]"
             :class="showFailedList && 'rotate-180'"
           />
         </button>
@@ -412,6 +430,7 @@ function onCopyClick() {
           variant="filled"
           size="xs"
           icon="replay"
+          color="error"
           class="shrink-0"
           :aria-label="t('results.retryFailedAria')"
           @click="emit('retryAll')"
@@ -421,21 +440,21 @@ function onCopyClick() {
       </div>
 
       <div
-        class="grid transition-[grid-template-rows] duration-300 ease-[var(--md-sys-motion-easing-spatial)]"
+        class="m3-results-collapse grid"
         :style="{ gridTemplateRows: showFailedList ? '1fr' : '0fr' }"
       >
         <div class="min-h-0 overflow-hidden">
-          <div class="max-h-64 overflow-y-auto p-4 pt-1 space-y-2 border-t border-[var(--md-sys-color-outline-variant)]/20">
+          <div class="max-h-64 overflow-y-auto p-2 flex flex-col gap-1">
             <div
               v-for="(failItem, idx) in results.fail"
               :key="idx"
-              class="flex items-center justify-between gap-3 rounded-2xl bg-[var(--md-sys-color-surface-container-highest)]/60 p-3 border border-[var(--md-sys-color-outline-variant)]/20"
+              class="flex items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-medium)] last:rounded-b-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container-high)] p-3"
             >
               <div class="flex items-start gap-2.5 min-w-0 flex-1">
                 <M3Icon
                   name="cancel"
                   :filled="true"
-                  :size="16"
+                  :size="18"
                   class="shrink-0 text-[var(--md-sys-color-error)] mt-0.5"
                 />
                 <div class="flex flex-col min-w-0">
@@ -454,12 +473,14 @@ function onCopyClick() {
                 </div>
               </div>
 
-              <!-- Actionable Per-Item Retry Button -->
-              <md-icon-button
-                icon="replay"
+              <!-- Actionable Per-Item Retry Icon Button -->
+              <M3IconButton
+                variant="standard"
                 size="xs"
+                icon="replay"
                 :title="t('results.retryFile')"
                 :aria-label="t('status.retryItemAria', { path: typeof failItem === 'string' ? failItem : failItem.path })"
+                class="shrink-0"
                 @click="emit('retryItem', typeof failItem === 'string' ? failItem : failItem.path)"
               />
             </div>
@@ -469,3 +490,18 @@ function onCopyClick() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.m3-results-surface {
+  transition: background-color var(--md-sys-motion-effects-fast),
+              color var(--md-sys-motion-effects-fast);
+}
+
+.m3-results-chevron {
+  transition: transform var(--md-sys-motion-spatial-fast);
+}
+
+.m3-results-collapse {
+  transition: grid-template-rows var(--md-sys-motion-spatial);
+}
+</style>

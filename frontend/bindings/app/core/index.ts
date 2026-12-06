@@ -32,3 +32,42 @@ export type {
     CookieSource,
     ProcessRunner
 } from "./models.js";
+
+export type {
+    BackupHistoryItem,
+    BackupHistoryQueryOptions,
+    BackupHistoryResponse,
+    BackupRunItemsQueryOptions,
+    BackupRunItemsResponse,
+    BackupRunSummary,
+} from "../../../src/types/history.js";
+
+export type {
+    AlbumSyncPhase,
+    AlbumSyncProgress,
+    AlbumSyncResult,
+    TrackedAlbum,
+} from "../../../src/types/albums.js";
+
+export type {
+    DownloadedUpdateInfo,
+    UpdateDownloadPhase,
+    UpdateDownloadProgress,
+    UpdateInstallAction,
+    UpdateInstallResult,
+    UpdateReleaseInfo,
+} from "../../../src/types/updater.js";
+
+export type {
+    FreeUpSpaceResult,
+    HashCacheEntry,
+    HashCacheSearchResult,
+    ReclaimableFile,
+    ReclaimableSpaceScan,
+} from "../../../src/types/cache.js";
+
+export type {
+    DiagnosticCheckResult,
+    DiagnosticsReport,
+    DiagnosticStatus,
+} from "../../../src/types/diagnostics.js";
