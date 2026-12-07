@@ -4,8 +4,9 @@ import en from './locales/en.json'
 import es from './locales/es.json'
 import id from './locales/id.json'
 import ja from './locales/ja.json'
+import zh from './locales/zh.json'
 
-const locales = { en, es, id, ja } as const
+const locales = { en, es, id, ja, zh } as const
 
 function collectMessageKeys(obj: Record<string, unknown>, prefix = ''): Array<[string, string]> {
   const entries: Array<[string, string]> = []
@@ -25,6 +26,7 @@ describe('i18n locale bundles', () => {
     const i18n = createI18n({
       legacy: false,
       locale: 'en',
+      fallbackLocale: 'en',
       messages: locales,
     })
 
@@ -40,6 +42,7 @@ describe('i18n locale bundles', () => {
     const i18n = createI18n({
       legacy: false,
       locale: 'en',
+      fallbackLocale: 'en',
       messages: locales,
     })
 
@@ -50,13 +53,28 @@ describe('i18n locale bundles', () => {
     }
   })
 
-  it('has identical key sets across all locales', () => {
+  it('has complete key sets for fully translated locales and valid fallback keys for partial locales', () => {
     const enKeys = collectMessageKeys(locales.en as Record<string, unknown>).map(([k]) => k).sort()
+    const zhKeys = collectMessageKeys(locales.zh as Record<string, unknown>).map(([k]) => k).sort()
+    expect(zhKeys.length).toBeGreaterThan(0)
+    expect(zhKeys.every((key) => enKeys.includes(key))).toBe(true)
 
     for (const [locale, messages] of Object.entries(locales)) {
-      if (locale === 'en') continue
+      if (locale === 'en' || locale === 'zh') continue
       const localeKeys = collectMessageKeys(messages as Record<string, unknown>).map(([k]) => k).sort()
       expect(localeKeys, `Key mismatch in locale '${locale}'`).toEqual(enKeys)
     }
+  })
+
+  it('falls back to English for untranslated Traditional Chinese messages', () => {
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'zh',
+      fallbackLocale: 'en',
+      messages: locales,
+    })
+
+    expect(i18n.global.t('settings.language')).toBe('語言')
+    expect(i18n.global.t('albums.title')).toBe('Albums')
   })
 })
