@@ -110,7 +110,7 @@ const sizeValue = computed(() => (typeof props.size === 'number' ? `${props.size
 /* Smooth color morphing when theme changes */
 .blade,
 .aperture-core {
-  transition: fill var(--md-sys-motion-duration-slow-effects, 300ms) var(--md-sys-motion-easing-effects, cubic-bezier(0.2, 0, 0, 1));
+  transition: fill var(--md-sys-motion-effects-slow, 300ms cubic-bezier(0.34, 0.88, 0.34, 1.00));
 }
 
 /* Android Splash Animation (avd_splash_icon.xml):

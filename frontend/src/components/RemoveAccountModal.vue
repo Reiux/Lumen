@@ -2,7 +2,9 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import M3Button from './ui/M3Button.vue'
+import M3ButtonGroup from './ui/M3ButtonGroup.vue'
 import M3Icon from './ui/M3Icon.vue'
+import M3Shape from './ui/M3Shape.vue'
 import { displayNameFromEmail, getCustomDisplayName } from '../utils/avatar'
 import { useDialogFocusTrap } from '../utils/useDialogFocusTrap'
 
@@ -49,7 +51,7 @@ function handleConfirm() {
         <div
           ref="dialogCardRef"
           tabindex="-1"
-          class="m3-dialog-card relative flex w-full max-w-[440px] flex-col gap-5 rounded-[28px] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
+          class="m3-dialog-card relative flex w-full max-w-[440px] flex-col gap-5 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
           role="alertdialog"
           aria-modal="true"
           aria-labelledby="remove-account-title"
@@ -57,13 +59,17 @@ function handleConfirm() {
         >
           <!-- M3E Centered Hero Icon + Headline -->
           <div class="flex flex-col items-center text-center gap-3">
-            <div class="flex size-14 items-center justify-center rounded-[20px] bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]">
+            <M3Shape
+              name="soft-boom"
+              :size="56"
+              tone="error"
+            >
               <M3Icon
                 name="person_remove"
                 :filled="true"
                 :size="28"
               />
-            </div>
+            </M3Shape>
 
             <div class="flex flex-col gap-1.5">
               <h2
@@ -81,8 +87,8 @@ function handleConfirm() {
             </div>
           </div>
 
-          <!-- Tonal Error Warning Container (no arbitrary opacity/border hacks) -->
-          <div class="flex items-start gap-3 rounded-[16px] bg-[var(--md-sys-color-error-container)] px-4 py-3.5 text-[var(--md-sys-color-on-error-container)]">
+          <!-- Tonal Error Warning Container (nested corner: outer 28 - p-6 24 -> 12px medium) -->
+          <div class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-error-container)] px-4 py-3.5 text-[var(--md-sys-color-on-error-container)]">
             <M3Icon
               name="warning"
               :filled="true"
@@ -94,26 +100,28 @@ function handleConfirm() {
             </p>
           </div>
 
-          <!-- M3E Action Row: secondary text action + larger primary destructive pill -->
-          <div class="flex w-full items-center justify-end gap-2 pt-1">
-            <M3Button
-              variant="text"
-              size="s"
-              :disabled="loading"
-              @click="close"
-            >
-              <span>{{ t('dialogs.removeAccount.cancel') }}</span>
-            </M3Button>
-            <M3Button
-              variant="filled"
-              destructive
-              size="m"
-              icon="delete"
-              :loading="loading"
-              @click="handleConfirm"
-            >
-              <span>{{ t('dialogs.removeAccount.remove') }}</span>
-            </M3Button>
+          <!-- M3E Action Row: secondary text action + primary destructive pill -->
+          <div class="flex w-full items-center justify-end pt-1">
+            <M3ButtonGroup>
+              <M3Button
+                variant="text"
+                size="s"
+                :disabled="loading"
+                @click="close"
+              >
+                <span>{{ t('dialogs.removeAccount.cancel') }}</span>
+              </M3Button>
+              <M3Button
+                variant="filled"
+                destructive
+                size="s"
+                icon="delete"
+                :loading="loading"
+                @click="handleConfirm"
+              >
+                <span>{{ t('dialogs.removeAccount.remove') }}</span>
+              </M3Button>
+            </M3ButtonGroup>
           </div>
         </div>
       </div>

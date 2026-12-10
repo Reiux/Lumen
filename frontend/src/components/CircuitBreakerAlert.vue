@@ -6,7 +6,9 @@ import { toast } from 'vue-sonner'
 import { ConfigManager } from '../../bindings/app/core'
 import { uploadManager } from '../utils/UploadManager'
 import M3Button from './ui/M3Button.vue'
+import M3ButtonGroup from './ui/M3ButtonGroup.vue'
 import M3Icon from './ui/M3Icon.vue'
+import M3Shape from './ui/M3Shape.vue'
 import RemoveAccountModal from './RemoveAccountModal.vue'
 import { useDialogFocusTrap } from '../utils/useDialogFocusTrap'
 
@@ -125,20 +127,20 @@ async function removeAccount() {
 </script>
 
 <template>
-  <Transition name="fade">
+  <Transition name="m3-fade-through">
     <div
       v-if="isVisible"
-      class="m3-circuit-alert relative z-30 mb-6 flex flex-col gap-4 rounded-[28px] border p-5 shadow-sm select-none backdrop-blur-md transition-all"
+      class="m3-circuit-alert relative z-30 mb-6 flex flex-col gap-4 rounded-[var(--md-sys-shape-corner-extra-large)] p-5 select-none"
       :class="[
         blockedState.reason === 'ACCOUNT_RESTRICTED'
-          ? 'border-[var(--md-sys-color-error)]/40 bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]'
-          : 'border-[var(--md-sys-color-tertiary)]/40 bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)]'
+          ? 'bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]'
+          : 'bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)]'
       ]"
     >
       <div class="flex items-start gap-3.5">
-        <!-- Icon (28px inside a 44x44 rounded-[16px] container) -->
+        <!-- Icon (26px inside a 44x44 nested corner container: 28 - 20 = 8px) -->
         <div
-          class="flex size-11 shrink-0 items-center justify-center rounded-[16px] bg-black/10 dark:bg-white/10"
+          class="flex size-11 shrink-0 items-center justify-center rounded-[var(--md-sys-shape-corner-small)] bg-[color-mix(in_srgb,currentColor_12%,transparent)]"
         >
           <M3Icon
             :name="blockedState.reason === 'ACCOUNT_RESTRICTED' ? 'gpp_bad' : blockedState.reason === 'RATE_LIMITED' ? 'hourglass_top' : 'lock_reset'"
@@ -163,7 +165,7 @@ async function removeAccount() {
             </h4>
             <span
               v-if="blockedState.reason === 'RATE_LIMITED'"
-              class="inline-flex items-center gap-1 rounded-full bg-black/10 dark:bg-white/10 px-2.5 py-0.5 m3-label-medium tabular-nums shrink-0"
+              class="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,currentColor_12%,transparent)] px-2.5 py-0.5 m3-label-medium tabular-nums shrink-0"
             >
               <M3Icon
                 name="timer"
@@ -248,7 +250,7 @@ async function removeAccount() {
         <div
           ref="safetyDialogCardRef"
           tabindex="-1"
-          class="m3-dialog-card relative flex flex-col w-full max-w-[440px] gap-5 rounded-[28px] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
+          class="m3-dialog-card relative flex flex-col w-full max-w-[440px] gap-5 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="safety-notice-title"
@@ -256,13 +258,17 @@ async function removeAccount() {
         >
           <!-- M3E Centered Hero Icon + Headline -->
           <div class="flex flex-col items-center text-center gap-3">
-            <div class="flex size-14 items-center justify-center rounded-[20px] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+            <M3Shape
+              name="soft-boom"
+              :size="56"
+              :tone="blockedState.reason === 'ACCOUNT_RESTRICTED' ? 'error' : 'warning'"
+            >
               <M3Icon
                 name="shield"
                 :size="28"
                 :filled="true"
               />
-            </div>
+            </M3Shape>
             <div class="flex flex-col gap-1.5">
               <h3
                 id="safety-notice-title"
@@ -279,15 +285,15 @@ async function removeAccount() {
             </div>
           </div>
 
-          <!-- M3E Grouped Segmented List (4px gaps, 20px outer / 4px inner corners, surface-container tones) -->
+          <!-- M3E Grouped Segmented List (4px gaps, 12px outer / 4px inner corners, nested 8px icon badges) -->
           <div class="flex flex-col gap-2">
             <span class="m3-label-large text-[var(--md-sys-color-on-surface-variant)] px-1">
               {{ t('circuitBreaker.safetyModalP2') }}
             </span>
 
             <ul class="flex flex-col gap-1">
-              <li class="flex items-start gap-3 rounded-t-[20px] rounded-b-[4px] bg-[var(--md-sys-color-surface-container)] px-4 py-3.5">
-                <div class="flex size-9 shrink-0 items-center justify-center rounded-[12px] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+              <li class="flex items-start gap-3 rounded-t-[var(--md-sys-shape-corner-medium)] rounded-b-[var(--md-sys-shape-corner-extra-small)] bg-[var(--md-sys-color-surface-container)] px-3.5 py-3">
+                <div class="flex size-9 shrink-0 items-center justify-center rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
                   <M3Icon
                     name="verified_user"
                     :size="18"
@@ -299,8 +305,8 @@ async function removeAccount() {
                 </span>
               </li>
 
-              <li class="flex items-start gap-3 rounded-[4px] bg-[var(--md-sys-color-surface-container)] px-4 py-3.5">
-                <div class="flex size-9 shrink-0 items-center justify-center rounded-[12px] bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]">
+              <li class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-extra-small)] bg-[var(--md-sys-color-surface-container)] px-3.5 py-3">
+                <div class="flex size-9 shrink-0 items-center justify-center rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-secondary-container)] text-[var(--md-sys-color-on-secondary-container)]">
                   <M3Icon
                     name="speed"
                     :size="18"
@@ -312,8 +318,8 @@ async function removeAccount() {
                 </span>
               </li>
 
-              <li class="flex items-start gap-3 rounded-t-[4px] rounded-b-[20px] bg-[var(--md-sys-color-surface-container)] px-4 py-3.5">
-                <div class="flex size-9 shrink-0 items-center justify-center rounded-[12px] bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)]">
+              <li class="flex items-start gap-3 rounded-t-[var(--md-sys-shape-corner-extra-small)] rounded-b-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-surface-container)] px-3.5 py-3">
+                <div class="flex size-9 shrink-0 items-center justify-center rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-tertiary-container)] text-[var(--md-sys-color-on-tertiary-container)]">
                   <M3Icon
                     name="pause_circle"
                     :size="18"
@@ -327,17 +333,18 @@ async function removeAccount() {
             </ul>
           </div>
 
-          <!-- M3E Action Row (right-aligned pill button, >= 48px target) -->
+          <!-- M3E Action Row (right-aligned pill button) -->
           <div class="flex justify-end pt-1">
-            <M3Button
-              variant="filled"
-              size="m"
-              icon="check"
-              class="min-h-12 px-6"
-              @click="showSafetyDialog = false"
-            >
-              <span>{{ t('circuitBreaker.gotIt') }}</span>
-            </M3Button>
+            <M3ButtonGroup>
+              <M3Button
+                variant="filled"
+                size="s"
+                icon="check"
+                @click="showSafetyDialog = false"
+              >
+                <span>{{ t('circuitBreaker.gotIt') }}</span>
+              </M3Button>
+            </M3ButtonGroup>
           </div>
         </div>
       </div>
@@ -352,3 +359,11 @@ async function removeAccount() {
     @confirm="removeAccount"
   />
 </template>
+
+<style scoped>
+.m3-circuit-alert {
+  transition:
+    background-color var(--md-sys-motion-effects-fast),
+    color var(--md-sys-motion-effects-fast);
+}
+</style>

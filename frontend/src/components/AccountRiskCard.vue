@@ -2,6 +2,7 @@
 import { useI18n } from 'vue-i18n'
 import M3Button from './ui/M3Button.vue'
 import M3Icon from './ui/M3Icon.vue'
+import M3Shape from './ui/M3Shape.vue'
 
 const { t } = useI18n()
 const acknowledged = defineModel<boolean>('modelValue', { default: false })
@@ -13,32 +14,36 @@ function acknowledge() {
 
 <template>
   <div
-    class="flex flex-col gap-3 rounded-2xl border p-4 transition-colors select-none"
+    class="m3-risk-card flex flex-col gap-3 rounded-[var(--md-sys-shape-corner-large-increased)] p-4 select-none"
     :class="[
       acknowledged
-        ? 'border-[var(--md-sys-color-outline-variant)]/40 bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-on-surface-variant)]'
-        : 'border-amber-500/50 bg-amber-500/10 text-[var(--md-sys-color-on-surface)] shadow-xs'
+        ? 'bg-[var(--md-sys-color-surface-container)] text-[var(--md-sys-color-on-surface-variant)]'
+        : 'bg-[var(--md-sys-color-warning-container)] text-[var(--md-sys-color-on-warning-container)] shadow-[var(--md-sys-elevation-level1)]'
     ]"
   >
     <div class="flex items-start gap-3">
-      <div
-        class="flex size-9 shrink-0 items-center justify-center rounded-xl"
-        :class="acknowledged ? 'bg-[var(--md-sys-color-surface-container-high)] text-[var(--md-sys-color-primary)]' : 'bg-amber-500/20 text-amber-500'"
+      <M3Shape
+        :name="acknowledged ? '4-leaf-clover' : 'soft-boom'"
+        :size="40"
+        :tone="acknowledged ? 'surface-high' : 'custom'"
+        :color="acknowledged ? undefined : 'var(--md-sys-color-warning)'"
+        :content-color="acknowledged ? 'var(--md-sys-color-primary)' : 'var(--md-sys-color-on-warning)'"
       >
         <M3Icon
           :name="acknowledged ? 'verified_user' : 'warning'"
+          :filled="true"
           :size="20"
         />
-      </div>
+      </M3Shape>
 
-      <div class="flex flex-col gap-1.5 flex-1">
-        <div class="flex items-center justify-between">
-          <h3 class="m3-title-medium">
+      <div class="flex flex-col gap-1.5 flex-1 min-w-0">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="m3-title-medium-emphasized">
             {{ t('riskNotice.headsUp') }}
           </h3>
           <span
             v-if="acknowledged"
-            class="m3-label-small text-[var(--md-sys-color-primary)] flex items-center gap-1"
+            class="m3-label-small text-[var(--md-sys-color-primary)] flex items-center gap-1 shrink-0"
           >
             <M3Icon
               name="check"
@@ -48,7 +53,10 @@ function acknowledge() {
           </span>
         </div>
 
-        <p class="m3-body-medium leading-relaxed opacity-90">
+        <p
+          class="m3-body-medium leading-relaxed"
+          :class="!acknowledged && '!text-[var(--md-sys-color-on-warning-container)]'"
+        >
           {{ t('riskNotice.warningText') }}
         </p>
 
@@ -69,3 +77,11 @@ function acknowledge() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.m3-risk-card {
+  transition:
+    background-color var(--md-sys-motion-effects-fast),
+    color var(--md-sys-motion-effects-fast);
+}
+</style>

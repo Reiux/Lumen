@@ -1,12 +1,46 @@
 <!DOCTYPE html>
-<html lang="en" style="background-color: #141416; color: #e6e8eb;">
+<html lang="en" data-motion-scheme="expressive">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/lumen-logo.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Lumen</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background-color: #10151f;
+        color: #e2e8f0;
+      }
+      html.light,
+      html.light body {
+        background-color: #ffffff;
+        color: #191c1e;
+      }
+    </style>
+    <script>
+      (function () {
+        try {
+          var pref = localStorage.getItem('lumen_color_scheme') || 'dark';
+          var isDark =
+            pref === 'system'
+              ? window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+              : pref !== 'light';
+          var root = document.documentElement;
+          root.classList.add(isDark ? 'dark' : 'light');
+          root.classList.remove(isDark ? 'light' : 'dark');
+          root.setAttribute('data-theme', isDark ? 'dark' : 'light');
+          root.style.colorScheme = isDark ? 'dark' : 'light';
+        } catch (e) {
+          document.documentElement.classList.add('dark');
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      })();
+    </script>
   </head>
-  <body style="background-color: #141416; margin: 0; padding: 0; overflow: hidden;">
+  <body>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

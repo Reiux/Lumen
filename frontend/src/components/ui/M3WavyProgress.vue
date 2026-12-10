@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 
 interface Props {
   value?: number
@@ -14,6 +14,13 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const progRef = ref<HTMLElement | null>(null)
+const noWave = ref(false)
+let attrObserver: MutationObserver | null = null
+
+function syncNoWave() {
+  if (typeof document === 'undefined') return
+  noWave.value = document.documentElement.hasAttribute('data-nowave')
+}
 
 watch(
   () => props.value,
@@ -25,9 +32,22 @@ watch(
 )
 
 onMounted(() => {
+  syncNoWave()
+  if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+    attrObserver = new MutationObserver(() => syncNoWave())
+    attrObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-nowave'],
+    })
+  }
   if (progRef.value) {
     ;(progRef.value as unknown as { value: number }).value = props.value
   }
+})
+
+onUnmounted(() => {
+  attrObserver?.disconnect()
+  attrObserver = null
 })
 </script>
 
@@ -36,7 +56,7 @@ onMounted(() => {
     <md-progress-indicator
       ref="progRef"
       type="linear"
-      variant="wavy"
+      :variant="noWave ? 'standard' : 'wavy'"
       :value="value"
       :max="max"
       :indeterminate="indeterminate || undefined"

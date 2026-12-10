@@ -256,7 +256,9 @@ impl TokenManager {
     pub fn set_token(&self, token: String, expires_in: Duration) {
         if let Ok(mut state) = self.inner.write() {
             state.access_token = token;
-            state.expires_at = SystemTime::now() + expires_in;
+            state.expires_at = SystemTime::now()
+                .checked_add(expires_in)
+                .unwrap_or_else(|| SystemTime::now() + Duration::from_secs(3600));
         }
     }
 

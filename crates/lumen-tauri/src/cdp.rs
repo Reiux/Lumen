@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -19,13 +19,15 @@ struct ActiveBrowserSession {
     session_id: u64,
     pid: u32,
     user_data_dir: PathBuf,
+    cancelled: Arc<AtomicBool>,
 }
 
 static BROWSER_CLOSE_FAILED: AtomicBool = AtomicBool::new(false);
 static ACTIVE_BROWSER_SESSION: std::sync::Mutex<Option<ActiveBrowserSession>> =
     std::sync::Mutex::new(None);
 static NEXT_SESSION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-static BROWSER_CANCELLED: AtomicBool = AtomicBool::new(false);
+static CDP_LAUNCH_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 fn kill_pid_quiet(pid: u32) -> bool {
     if pid == 0 {
@@ -51,7 +53,11 @@ fn kill_pid_quiet(pid: u32) -> bool {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        Command::new("taskkill")
+        let taskkill = std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join("System32").join("taskkill.exe"))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("taskkill.exe"));
+        Command::new(taskkill)
             .args(["/F", "/T", "/PID", &pid.to_string()])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
@@ -61,14 +67,16 @@ fn kill_pid_quiet(pid: u32) -> bool {
 }
 
 pub fn cancel_active_browser() {
-    BROWSER_CANCELLED.store(true, Ordering::SeqCst);
     let session = ACTIVE_BROWSER_SESSION
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take();
     if let Some(session) = session {
-        let _ = kill_pid_quiet(session.pid);
-        let _ = fs::remove_dir_all(&session.user_data_dir);
+        session.cancelled.store(true, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            let _ = kill_pid_quiet(session.pid);
+            let _ = fs::remove_dir_all(&session.user_data_dir);
+        });
     }
 }
 
@@ -81,22 +89,30 @@ pub fn was_browser_close_failed() -> bool {
 }
 
 pub fn find_chromium_browser() -> Option<PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let user_flatpak_brave = format!("{}/.local/share/flatpak/exports/bin/com.brave.Browser", home);
-    let user_flatpak_chromium = format!("{}/.local/share/flatpak/exports/bin/org.chromium.Chromium", home);
-    let user_flatpak_chrome = format!("{}/.local/share/flatpak/exports/bin/com.google.Chrome", home);
-    let user_flatpak_edge = format!("{}/.local/share/flatpak/exports/bin/com.microsoft.Edge", home);
+    let mut candidates: Vec<String> = Vec::new();
 
-    let win_local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    let win_user_chrome = format!("{}\\Google\\Chrome\\Application\\chrome.exe", win_local);
-    let win_user_brave = format!("{}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe", win_local);
-    let win_user_edge = format!("{}\\Microsoft\\Edge\\Application\\msedge.exe", win_local);
-
-    let candidates: &[&str] = if cfg!(windows) {
-        &[
-            win_user_chrome.as_str(),
-            win_user_brave.as_str(),
-            win_user_edge.as_str(),
+    if cfg!(windows) {
+        if let Some(local) = std::env::var("LOCALAPPDATA")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            candidates.push(format!("{}\\Google\\Chrome\\Application\\chrome.exe", local));
+            candidates.push(format!("{}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe", local));
+            candidates.push(format!("{}\\Microsoft\\Edge\\Application\\msedge.exe", local));
+        }
+        for pf_var in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(pf) = std::env::var(pf_var)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                candidates.push(format!("{}\\Google\\Chrome\\Application\\chrome.exe", pf));
+                candidates.push(format!("{}\\BraveSoftware\\Brave-Browser\\Application\\brave.exe", pf));
+                candidates.push(format!("{}\\Microsoft\\Edge\\Application\\msedge.exe", pf));
+            }
+        }
+        for fallback in [
             "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
             "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
             "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
@@ -105,56 +121,88 @@ pub fn find_chromium_browser() -> Option<PathBuf> {
             "chrome.exe",
             "brave.exe",
             "msedge.exe",
-        ]
+        ] {
+            if !candidates.iter().any(|c| c.eq_ignore_ascii_case(fallback)) {
+                candidates.push(fallback.to_string());
+            }
+        }
     } else if cfg!(target_os = "macos") {
-        &[
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "google-chrome",
-            "chromium",
-            "brave",
-        ]
+        candidates.extend(
+            [
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Chromium.app/Contents/MacOS/Chromium",
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        if let Some(home) = std::env::var("HOME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            candidates.push(format!("{}/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", home));
+            candidates.push(format!("{}/Applications/Chromium.app/Contents/MacOS/Chromium", home));
+            candidates.push(format!("{}/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", home));
+            candidates.push(format!("{}/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", home));
+        }
+        candidates.extend(["google-chrome", "chromium", "brave"].into_iter().map(String::from));
     } else {
-        &[
-            "google-chrome-stable",
-            "google-chrome",
-            "chromium",
-            "chromium-browser",
-            "brave-origin",
-            "brave-browser",
-            "brave-bin",
-            "brave",
-            "brave-beta",
-            "brave-nightly",
-            "microsoft-edge-stable",
-            "com.brave.Browser",
-            "org.chromium.Chromium",
-            "com.google.Chrome",
-            "com.microsoft.Edge",
-            "/var/lib/flatpak/exports/bin/com.brave.Browser",
-            "/var/lib/flatpak/exports/bin/org.chromium.Chromium",
-            "/var/lib/flatpak/exports/bin/com.google.Chrome",
-            "/var/lib/flatpak/exports/bin/com.microsoft.Edge",
-            user_flatpak_brave.as_str(),
-            user_flatpak_chromium.as_str(),
-            user_flatpak_chrome.as_str(),
-            user_flatpak_edge.as_str(),
-            "/usr/bin/google-chrome-stable",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            "/usr/bin/brave-origin",
-            "/opt/brave-origin-bin/brave-origin",
-            "/usr/bin/brave-browser",
-            "/usr/bin/brave-bin",
-            "/usr/bin/brave",
-            "/usr/bin/brave-beta",
-            "/usr/bin/brave-nightly",
-        ]
-    };
+        candidates.extend(
+            [
+                "google-chrome-stable",
+                "google-chrome",
+                "chromium",
+                "chromium-browser",
+                "brave-origin",
+                "brave-browser",
+                "brave-bin",
+                "brave",
+                "brave-beta",
+                "brave-nightly",
+                "microsoft-edge-stable",
+                "com.brave.Browser",
+                "org.chromium.Chromium",
+                "com.google.Chrome",
+                "com.microsoft.Edge",
+                "/var/lib/flatpak/exports/bin/com.brave.Browser",
+                "/var/lib/flatpak/exports/bin/org.chromium.Chromium",
+                "/var/lib/flatpak/exports/bin/com.google.Chrome",
+                "/var/lib/flatpak/exports/bin/com.microsoft.Edge",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        if let Some(home) = std::env::var("HOME")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            candidates.push(format!("{}/.local/share/flatpak/exports/bin/com.brave.Browser", home));
+            candidates.push(format!("{}/.local/share/flatpak/exports/bin/org.chromium.Chromium", home));
+            candidates.push(format!("{}/.local/share/flatpak/exports/bin/com.google.Chrome", home));
+            candidates.push(format!("{}/.local/share/flatpak/exports/bin/com.microsoft.Edge", home));
+        }
+        candidates.extend(
+            [
+                "/usr/bin/google-chrome-stable",
+                "/usr/bin/chromium",
+                "/usr/bin/chromium-browser",
+                "/usr/bin/brave-origin",
+                "/opt/brave-origin-bin/brave-origin",
+                "/usr/bin/brave-browser",
+                "/usr/bin/brave-bin",
+                "/usr/bin/brave",
+                "/usr/bin/brave-beta",
+                "/usr/bin/brave-nightly",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+    }
 
-    for candidate in candidates {
+    for candidate in &candidates {
         let p = Path::new(candidate);
         if p.is_absolute() && is_executable_file(p) {
             return Some(p.to_path_buf());
@@ -332,11 +380,19 @@ struct CdpResponse {
     result: Option<StorageGetCookiesResult>,
 }
 
+async fn terminate_child_async(mut child: Child) {
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = terminate_browser_tree(&mut child);
+    })
+    .await;
+}
+
 pub struct CdpSession {
     session_id: u64,
-    child: Child,
+    child: Option<Child>,
     user_data_dir: tempfile::TempDir,
     ws_url: String,
+    cancelled: Arc<AtomicBool>,
     closed: bool,
 }
 
@@ -345,6 +401,7 @@ pub type ActiveSession = Arc<Mutex<Option<Child>>>;
 
 impl CdpSession {
     pub async fn launch(proxy: Option<&str>) -> Result<Self> {
+        let _launch_guard = CDP_LAUNCH_LOCK.lock().await;
         let proxy_arg = format_chromium_proxy_arg(proxy)?;
         let browser_path = find_chromium_browser()
             .context("No supported Chromium or Google Chrome browser found on this system.")?;
@@ -358,17 +415,21 @@ impl CdpSession {
         }
 
         // Ensure any still-live prior browser process from an earlier sign-in is terminated before launching a new one
-        if let Some(prev) = ACTIVE_BROWSER_SESSION
+        let prev_session = ACTIVE_BROWSER_SESSION
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            let _ = kill_pid_quiet(prev.pid);
-            let _ = fs::remove_dir_all(&prev.user_data_dir);
+            .take();
+        if let Some(prev) = prev_session {
+            prev.cancelled.store(true, Ordering::SeqCst);
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = kill_pid_quiet(prev.pid);
+                let _ = fs::remove_dir_all(&prev.user_data_dir);
+            })
+            .await;
         }
 
         BROWSER_CLOSE_FAILED.store(false, Ordering::SeqCst);
-        BROWSER_CANCELLED.store(false, Ordering::SeqCst);
+        let cancelled = Arc::new(AtomicBool::new(false));
 
         let mut cmd = Command::new(&browser_path);
         cmd.arg(format!("--user-data-dir={}", user_data_dir.path().display()))
@@ -396,6 +457,7 @@ impl CdpSession {
             session_id,
             pid: child.id(),
             user_data_dir: user_data_dir.path().to_path_buf(),
+            cancelled: Arc::clone(&cancelled),
         });
 
         let port_file = user_data_dir.path().join("DevToolsActivePort");
@@ -411,14 +473,14 @@ impl CdpSession {
 
         let mut port_content = String::new();
         for _ in 0..40 {
-            if BROWSER_CANCELLED.load(Ordering::SeqCst) {
+            if cancelled.load(Ordering::SeqCst) {
                 clear_session(session_id);
-                let _ = terminate_browser_tree(&mut child);
+                terminate_child_async(child).await;
                 bail!("Browser sign-in was cancelled by user.");
             }
             if let Ok(Some(status)) = child.try_wait() {
                 clear_session(session_id);
-                let _ = terminate_browser_tree(&mut child);
+                terminate_child_async(child).await;
                 bail!(
                     "Browser exited before remote debugging became ready (exit status: {}).",
                     status
@@ -439,14 +501,14 @@ impl CdpSession {
 
         if port_content.is_empty() {
             clear_session(session_id);
-            let _ = terminate_browser_tree(&mut child);
+            terminate_child_async(child).await;
             bail!("Timed out waiting for Chromium remote debugging port to become active.");
         }
 
         let lines: Vec<&str> = port_content.lines().collect();
         if lines.len() < 2 {
             clear_session(session_id);
-            let _ = terminate_browser_tree(&mut child);
+            terminate_child_async(child).await;
             bail!("Invalid DevToolsActivePort file format from browser");
         }
 
@@ -455,7 +517,7 @@ impl CdpSession {
             Ok(p) => p,
             Err(e) => {
                 clear_session(session_id);
-                let _ = terminate_browser_tree(&mut child);
+                terminate_child_async(child).await;
                 return Err(e).context("Invalid DevToolsActivePort: port is not a valid number");
             }
         };
@@ -469,37 +531,44 @@ impl CdpSession {
 
         Ok(Self {
             session_id,
-            child,
+            child: Some(child),
             user_data_dir,
             ws_url,
+            cancelled,
             closed: false,
         })
     }
 
     pub async fn wait_for_google_auth_cookies(&mut self) -> Result<String> {
-        let (mut ws_stream, _) = connect_async(&self.ws_url)
-            .await
-            .context("Failed to connect to Chromium CDP WebSocket")?;
+        let (mut ws_stream, _) = tokio::time::timeout(
+            Duration::from_secs(15),
+            connect_async(&self.ws_url),
+        )
+        .await
+        .context("Timed out connecting to Chromium CDP WebSocket")?
+        .context("Failed to connect to Chromium CDP WebSocket")?;
 
         let mut req_id: u64 = 0;
 
         for _ in 0..180 {
-            if BROWSER_CANCELLED.load(Ordering::SeqCst) {
-                let _ = self.close();
+            if self.cancelled.load(Ordering::SeqCst) {
+                let _ = self.close_async().await;
                 bail!("Browser sign-in was cancelled by user.");
             }
 
             // Check if user closed the browser early
-            match self.child.try_wait() {
-                Ok(Some(status)) => {
-                    bail!(
-                        "Browser was closed early before sign-in completed (exit status: {})",
-                        status
-                    );
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    tracing::debug!("Error polling browser child status: {}", e);
+            if let Some(ref mut child) = self.child {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        bail!(
+                            "Browser was closed early before sign-in completed (exit status: {})",
+                            status
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::debug!("Error polling browser child status: {}", e);
+                    }
                 }
             }
 
@@ -551,6 +620,36 @@ impl CdpSession {
         bail!("Browser sign-in timed out. Please try again or paste the oauth_token manually.")
     }
 
+    pub async fn close_async(&mut self) -> bool {
+        if self.closed {
+            return true;
+        }
+        self.closed = true;
+        {
+            let mut guard = ACTIVE_BROWSER_SESSION
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.as_ref().map(|s| s.session_id) == Some(self.session_id) {
+                *guard = None;
+            }
+        }
+        let child = self.child.take();
+        let dir_path = self.user_data_dir.path().to_path_buf();
+        let success = tokio::task::spawn_blocking(move || {
+            let ok = child
+                .map(|mut c| terminate_browser_tree(&mut c))
+                .unwrap_or(true);
+            let _ = fs::remove_dir_all(&dir_path);
+            ok
+        })
+        .await
+        .unwrap_or(false);
+        if !success {
+            set_browser_close_failed(true);
+        }
+        success
+    }
+
     pub fn close(&mut self) -> bool {
         if self.closed {
             return true;
@@ -564,7 +663,11 @@ impl CdpSession {
                 *guard = None;
             }
         }
-        let success = terminate_browser_tree(&mut self.child);
+        let success = self
+            .child
+            .take()
+            .map(|mut c| terminate_browser_tree(&mut c))
+            .unwrap_or(true);
         let _ = fs::remove_dir_all(self.user_data_dir.path());
         if !success {
             set_browser_close_failed(true);
@@ -595,7 +698,24 @@ mod tests {
     #[test]
     fn test_cancel_active_browser_safe_when_idle() {
         cancel_active_browser();
-        assert!(BROWSER_CANCELLED.load(Ordering::SeqCst));
+        assert!(ACTIVE_BROWSER_SESSION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        *ACTIVE_BROWSER_SESSION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(ActiveBrowserSession {
+            session_id: 999_999,
+            pid: 0,
+            user_data_dir: dir.path().to_path_buf(),
+            cancelled: Arc::clone(&cancel_flag),
+        });
+
+        cancel_active_browser();
+        assert!(cancel_flag.load(Ordering::SeqCst));
         assert!(ACTIVE_BROWSER_SESSION
             .lock()
             .unwrap_or_else(|e| e.into_inner())

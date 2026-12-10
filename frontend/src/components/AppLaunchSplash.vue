@@ -18,6 +18,7 @@ export function getLaunchMultiplier(): number {
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { Events, Window } from '@wailsio/runtime'
+import { tauriInvoke } from '../tauri-compat/wails-runtime'
 import LumenLogo from './LumenLogo.vue'
 import { launchReplayTrigger } from '../utils/launchState'
 
@@ -85,10 +86,23 @@ function cleanupEvents() {
   window.removeEventListener('resize', updateHandoffTransform)
 }
 
+function resolveTargetEl(): HTMLElement | null {
+  for (const id of [props.targetId, 'compact-app-logo']) {
+    const el = document.getElementById(id)
+    if (!el) continue
+    const rect = el.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) return el
+  }
+  return null
+}
+
 function updateHandoffTransform() {
   if (!isHandoffActive || !splashLogoEl.value) return
-  const targetEl = document.getElementById(props.targetId)
-  if (!targetEl) return
+  const targetEl = resolveTargetEl()
+  if (!targetEl) {
+    logoTransform.value = 'none'
+    return
+  }
 
   const toRect = targetEl.getBoundingClientRect()
   const fromX = window.innerWidth / 2
@@ -114,9 +128,8 @@ function waitTwoFrames(): Promise<void> {
 async function prepareWindow() {
   try {
     await Window.SetResizable(true)
-    await Window.SetMinSize(800, 560)
+    await Window.SetMinSize(480, 440)
     await Window.Center()
-    await Window.SetTitle('Lumen')
   } catch {
     // Non-Wails / mock environment
   }
@@ -159,14 +172,14 @@ async function startSequence(isReplay = false) {
   }
   if (isUnmounted || hasEnded) return
 
-  // Accessibility: prefers-reduced-motion crossfades in <= 200ms
+  // Accessibility: prefers-reduced-motion crossfades via effects-fast token (<= 150ms)
   if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
     logoOpacity.value = 1
-    splashTransition.value = 'opacity 180ms ease-out'
+    splashTransition.value = 'opacity var(--md-sys-motion-effects-fast)'
     splashOpacity.value = 0
     schedule(() => {
       finish()
-    }, 180)
+    }, 120)
     return
   }
 
@@ -215,7 +228,7 @@ function triggerHandoff(duration: number) {
   if (hasEnded || isHandoffActive) return
   isHandoffActive = true
 
-  const targetEl = document.getElementById(props.targetId)
+  const targetEl = resolveTargetEl()
   if (targetEl && splashLogoEl.value) {
     const toRect = targetEl.getBoundingClientRect()
     const fromX = window.innerWidth / 2
@@ -229,6 +242,9 @@ function triggerHandoff(duration: number) {
 
     logoTransition.value = `transform ${duration}ms ease-in-out`
     logoTransform.value = `translate(${dx}px, ${dy}px) scale(${scale})`
+  } else {
+    logoTransition.value = 'none'
+    logoTransform.value = 'scale(1)'
   }
 
   splashTransition.value = `opacity ${duration}ms ease-out`
@@ -243,6 +259,29 @@ function triggerHandoff(duration: number) {
 watch(launchReplayTrigger, () => {
   startSequence(true)
 })
+
+async function checkStartedMinimizedAndLaunch() {
+  try {
+    const startedMinimized = await tauriInvoke<boolean>('is_started_minimized')
+    if (isUnmounted) return
+    if (startedMinimized === true) {
+      try {
+        await Events.Emit('app:ready')
+      } catch {
+        // Non-Tauri / mock environment
+      }
+      if (!isUnmounted) {
+        finish()
+      }
+      return
+    }
+  } catch {
+    // Non-Tauri / mock environment
+  }
+  if (!isUnmounted) {
+    startSequence(false)
+  }
+}
 
 onMounted(() => {
   // Skip launch if ?nolaunch=1 switch is set
@@ -265,7 +304,7 @@ onMounted(() => {
   }
   win.__LUMEN_LAUNCHED__ = true
 
-  startSequence(false)
+  void checkStartedMinimizedAndLaunch()
 })
 
 onUnmounted(() => {
@@ -279,7 +318,7 @@ onUnmounted(() => {
   <Teleport to="body">
     <div
       v-if="isVisible"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-[#141416] bg-[var(--md-sys-color-background)] pointer-events-none select-none"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-[var(--md-sys-color-surface-dim)] pointer-events-none select-none"
       :style="{
         opacity: splashOpacity,
         transition: splashTransition,

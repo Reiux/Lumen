@@ -33,7 +33,7 @@ const containerSize = computed(() => {
   if (typeof props.size === 'number') return `${props.size}px`
   switch (props.size) {
     case 'xs': return '22px'
-    case 'sm': return '28px'
+    case 'sm': return '30px'
     case 'lg': return '48px'
     case 'xl': return '64px'
     case 'md':

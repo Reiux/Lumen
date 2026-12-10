@@ -2,7 +2,9 @@
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import M3Button from './ui/M3Button.vue'
+import M3ButtonGroup from './ui/M3ButtonGroup.vue'
 import M3Icon from './ui/M3Icon.vue'
+import M3Shape from './ui/M3Shape.vue'
 import M3TextField from './ui/M3TextField.vue'
 import { displayNameFromEmail, getCustomDisplayName, saveCustomDisplayName } from '../utils/avatar'
 import { useDialogFocusTrap } from '../utils/useDialogFocusTrap'
@@ -66,7 +68,7 @@ function handleReset() {
         <div
           ref="dialogCardRef"
           tabindex="-1"
-          class="m3-dialog-card relative flex w-full max-w-[440px] flex-col gap-5 rounded-[28px] bg-[var(--md-sys-color-surface-container-high)] p-6 shadow-2xl outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
+          class="m3-dialog-card relative flex w-full max-w-[440px] flex-col gap-5 rounded-[var(--md-sys-shape-corner-extra-large)] bg-[var(--md-sys-color-surface-container-high)] p-6 outline-none focus-visible:outline-[3px] focus-visible:outline-[var(--md-sys-color-primary)]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="edit-display-name-title"
@@ -74,13 +76,17 @@ function handleReset() {
         >
           <!-- M3E Centered Hero Icon + Headline -->
           <div class="flex flex-col items-center text-center gap-3">
-            <div class="flex size-14 items-center justify-center rounded-[20px] bg-[var(--md-sys-color-primary-container)] text-[var(--md-sys-color-on-primary-container)]">
+            <M3Shape
+              name="puffy"
+              :size="56"
+              tone="primary"
+            >
               <M3Icon
                 name="badge"
                 :filled="true"
                 :size="28"
               />
-            </div>
+            </M3Shape>
             <div class="flex flex-col gap-1">
               <h2
                 id="edit-display-name-title"
@@ -102,6 +108,7 @@ function handleReset() {
               id="edit-display-name-input"
               v-model="localDisplayName"
               :label="t('dialogs.editName.label')"
+              label-bg="var(--md-sys-color-surface-container-high)"
               :placeholder="t('dialogs.editName.placeholder')"
               variant="outlined"
               leading-icon="person"
@@ -113,7 +120,7 @@ function handleReset() {
             </span>
           </div>
 
-          <!-- M3E Action Row: >= 40px secondary targets + 48px primary pill -->
+          <!-- M3E Action Row: consistent 40px height -->
           <div class="flex w-full items-center justify-between gap-2 pt-1">
             <M3Button
               variant="text"
@@ -123,7 +130,7 @@ function handleReset() {
             >
               {{ t('dialogs.editName.reset') }}
             </M3Button>
-            <div class="flex items-center gap-2">
+            <M3ButtonGroup>
               <M3Button
                 variant="text"
                 size="s"
@@ -133,12 +140,12 @@ function handleReset() {
               </M3Button>
               <M3Button
                 variant="filled"
-                size="m"
+                size="s"
                 @click="handleSave"
               >
                 {{ t('dialogs.editName.save') }}
               </M3Button>
-            </div>
+            </M3ButtonGroup>
           </div>
         </div>
       </div>

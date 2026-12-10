@@ -5,163 +5,462 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Lumen Setup</title>
   <style>
+    /* ========================================================================
+       Material 3 Expressive Tokens (Seed #6b7dff, Variant 'expressive')
+       100% Offline, CSP-Compliant, Zero Hardcoded Colors Outside Tokens
+       ======================================================================== */
     :root {
-      --m3-surface: #121316;
-      --m3-surface-container: #1b1c20;
-      --m3-surface-container-high: #26272c;
-      --m3-surface-container-highest: #32333a;
-      --m3-primary: #a8c7fa;
-      --m3-on-primary: #042f6e;
-      --m3-primary-container: #0842a0;
-      --m3-on-primary-container: #d3e3fd;
-      --m3-secondary-container: #2e3542;
-      --m3-on-secondary-container: #d7e3f8;
-      --m3-error: #f2b8b5;
-      --m3-on-error: #601410;
-      --m3-on-surface: #e3e2e6;
-      --m3-on-surface-variant: #c4c6d0;
-      --m3-outline-variant: rgba(255, 255, 255, 0.10);
-      --m3-radius-sm: 8px;
-      --m3-radius-md: 16px;
-      --m3-radius-lg: 24px;
-      --m3-radius-full: 9999px;
-      --m3-font: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      color-scheme: dark light;
 
-      /* M3 Expressive Motion Springs */
-      --m3-spring-fast-spatial: cubic-bezier(0.42, 1.67, 0.21, 0.90);
-      --m3-spring-default-spatial: cubic-bezier(0.38, 1.21, 0.22, 1.00);
-      --m3-spring-slow-spatial: cubic-bezier(0.39, 1.29, 0.35, 0.98);
-      --m3-spring-fast-effects: cubic-bezier(0.31, 0.94, 0.34, 1.00);
-      --m3-spring-default-effects: cubic-bezier(0.34, 0.80, 0.34, 1.00);
-      --m3-spring-slow-effects: cubic-bezier(0.34, 0.88, 0.34, 1.00);
+      /* Color Tokens (Dark Mode Default) */
+      --md-sys-color-surface: #0e0c1b;
+      --md-sys-color-surface-dim: #0e0c1b;
+      --md-sys-color-surface-bright: #2b2849;
+      --md-sys-color-surface-container-lowest: #000000;
+      --md-sys-color-surface-container-low: #131123;
+      --md-sys-color-surface-container: #19172c;
+      --md-sys-color-surface-container-high: #1f1d35;
+      --md-sys-color-surface-container-highest: #25223f;
+      --md-sys-color-on-surface: #e7e2ff;
+      --md-sys-color-on-surface-variant: #aca7cb;
+
+      --md-sys-color-primary: #caceff;
+      --md-sys-color-on-primary: #3c4379;
+      --md-sys-color-primary-container: #b8c0ff;
+      --md-sys-color-on-primary-container: #323a70;
+
+      --md-sys-color-secondary: #c3caa9;
+      --md-sys-color-on-secondary: #3d432a;
+      --md-sys-color-secondary-container: #222812;
+      --md-sys-color-on-secondary-container: #a0a788;
+
+      --md-sys-color-tertiary: #f6ffc1;
+      --md-sys-color-on-tertiary: #576500;
+      --md-sys-color-tertiary-container: #e1f582;
+      --md-sys-color-on-tertiary-container: #4f5d00;
+
+      --md-sys-color-error: #fd6f85;
+      --md-sys-color-on-error: #490013;
+      --md-sys-color-error-container: #8a1632;
+      --md-sys-color-on-error-container: #ff97a3;
+
+      --md-sys-color-success: #7ed9a3;
+      --md-sys-color-on-success: #003920;
+      --md-sys-color-success-container: #005230;
+      --md-sys-color-on-success-container: #9af6be;
+
+      --md-sys-color-outline: #757293;
+      --md-sys-color-outline-variant: #474463;
+      --md-sys-color-inverse-surface: #e4e0f6;
+      --md-sys-color-inverse-on-surface: #302f3f;
+      --md-sys-color-inverse-primary: #535a92;
+
+      /* Typography */
+      --md-sys-typescale-font-brand: 'Segoe UI Variable Display', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      --md-sys-typescale-font-plain: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      --md-sys-typescale-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+
+      /* 10-Step Shape Scale */
+      --md-sys-shape-corner-none: 0px;
+      --md-sys-shape-corner-extra-small: 4px;
+      --md-sys-shape-corner-small: 8px;
+      --md-sys-shape-corner-medium: 12px;
+      --md-sys-shape-corner-large: 16px;
+      --md-sys-shape-corner-large-increased: 20px;
+      --md-sys-shape-corner-extra-large: 28px;
+      --md-sys-shape-corner-extra-large-increased: 32px;
+      --md-sys-shape-corner-extra-extra-large: 48px;
+      --md-sys-shape-corner-full: 9999px;
+
+      /* M3 Expressive Motion Springs (Bezier Fallbacks) */
+      --md-sys-motion-spatial-fast-duration: 350ms;
+      --md-sys-motion-spatial-fast-easing: cubic-bezier(0.34, 1.56, 0.64, 1);
+      --md-sys-motion-spatial-medium-duration: 500ms;
+      --md-sys-motion-spatial-medium-easing: cubic-bezier(0.38, 1.21, 0.22, 1);
+      --md-sys-motion-spatial-slow-duration: 650ms;
+      --md-sys-motion-spatial-slow-easing: cubic-bezier(0.39, 1.29, 0.35, 0.98);
+
+      --md-sys-motion-effect-fast-duration: 180ms;
+      --md-sys-motion-effect-fast-easing: cubic-bezier(0.31, 0.94, 0.34, 1);
+      --md-sys-motion-effect-medium-duration: 280ms;
+      --md-sys-motion-effect-medium-easing: cubic-bezier(0.34, 0.80, 0.34, 1);
+      --md-sys-motion-effect-slow-duration: 380ms;
+      --md-sys-motion-effect-slow-easing: cubic-bezier(0.34, 0.88, 0.34, 1);
+
+      --md-sys-motion-spatial-fast: var(--md-sys-motion-spatial-fast-duration) var(--md-sys-motion-spatial-fast-easing);
+      --md-sys-motion-spatial-medium: var(--md-sys-motion-spatial-medium-duration) var(--md-sys-motion-spatial-medium-easing);
+      --md-sys-motion-spatial-slow: var(--md-sys-motion-spatial-slow-duration) var(--md-sys-motion-spatial-slow-easing);
+
+      --md-sys-motion-effect-fast: var(--md-sys-motion-effect-fast-duration) var(--md-sys-motion-effect-fast-easing);
+      --md-sys-motion-effect-medium: var(--md-sys-motion-effect-medium-duration) var(--md-sys-motion-effect-medium-easing);
+      --md-sys-motion-effect-slow: var(--md-sys-motion-effect-slow-duration) var(--md-sys-motion-effect-slow-easing);
     }
 
-    * {
+    /* True CSS linear() Spring Upgrade from @materialwebunofficial/md3e-web AndroidX MotionScheme */
+    @supports (animation-timing-function: linear(0, 1)) {
+      :root {
+        --md-sys-motion-spatial-fast-duration: 417ms;
+        --md-sys-motion-spatial-fast-easing: linear(0, 0.02522, 0.09118, 0.18466, 0.29439, 0.41107, 0.52737, 0.63778, 0.73844, 0.8269, 0.9019, 0.96316, 1.01109, 1.04668, 1.07126, 1.08635, 1.09356, 1.09449, 1.09064, 1.08337, 1.07388, 1.06316, 1.05205, 1.04116, 1.03098, 1.02181, 1.01385, 1.00718, 1.00181, 0.99768, 0.99468, 0.99267, 0.99151, 0.99104, 0.99112, 0.99161, 0.99239, 0.99333, 0.99437, 0.99542, 0.99644, 0.99737, 0.9982, 0.99892, 0.99951, 0.99997, 1.00033, 1.00058, 1.00074, 1.00083, 1);
+        --md-sys-motion-spatial-medium-duration: 533ms;
+        --md-sys-motion-spatial-medium-easing: linear(0, 0.0121, 0.04433, 0.09135, 0.14867, 0.21261, 0.28018, 0.34897, 0.41711, 0.48317, 0.5461, 0.60514, 0.65983, 0.70989, 0.75522, 0.79585, 0.83191, 0.86362, 0.89123, 0.91504, 0.93538, 0.95255, 0.9669, 0.97873, 0.98835, 0.99603, 1.00205, 1.00664, 1.01003, 1.01241, 1.01396, 1.01483, 1.01515, 1.01505, 1.01463, 1.01396, 1.01312, 1.01217, 1.01116, 1.01011, 1.00908, 1.00807, 1.0071, 1.00619, 1.00534, 1.00457, 1.00387, 1.00323, 1.00267, 1.00217, 1.00174, 1.00137, 1.00105, 1.00078, 1.00055, 1.00036, 1.00021, 1.00008, 0.99999, 0.99991, 0.99986, 0.99982, 0.99979, 0.99978, 1);
+        --md-sys-motion-spatial-slow-duration: 725ms;
+        --md-sys-motion-spatial-slow-easing: linear(0, 0.00652, 0.02448, 0.05169, 0.08621, 0.12635, 0.17064, 0.21781, 0.26676, 0.31657, 0.36645, 0.41578, 0.46402, 0.51074, 0.55562, 0.5984, 0.63891, 0.67703, 0.71268, 0.74583, 0.7765, 0.80472, 0.83057, 0.85411, 0.87546, 0.89471, 0.91198, 0.9274, 0.94108, 0.95316, 0.96376, 0.97299, 0.98098, 0.98783, 0.99366, 0.99857, 1.00266, 1.006, 1.0087, 1.01082, 1.01245, 1.01363, 1.01444, 1.01493, 1.01514, 1.01513, 1.01493, 1.01457, 1.01409, 1.01352, 1.01287, 1.01217, 1.01144, 1.01069, 1.00993, 1.00918, 1.00844, 1.00772, 1.00703, 1.00636, 1.00573, 1.00514, 1.00458, 1.00407, 1.00358, 1.00314, 1.00273, 1.00236, 1.00202, 1.00172, 1.00144, 1.0012, 1.00098, 1.00079, 1.00062, 1.00047, 1.00034, 1.00023, 1.00013, 1.00005, 0.99998, 0.99993, 0.99988, 0.99985, 0.99982, 0.9998, 0.99979, 1);
+
+        --md-sys-motion-effect-fast-duration: 225ms;
+        --md-sys-motion-effect-fast-easing: linear(0, 0.09439, 0.27432, 0.45584, 0.60862, 0.72647, 0.8128, 0.87391, 0.91613, 0.94478, 0.96394, 0.97662, 0.98493, 0.99034, 0.99383, 0.99608, 0.99752, 0.99843, 0.99901, 0.99938, 0.99961, 0.99976, 0.99985, 0.99991, 0.99994, 0.99996, 0.99998, 1);
+        --md-sys-motion-effect-medium-duration: 333ms;
+        --md-sys-motion-effect-medium-easing: linear(0, 0.04462, 0.1443, 0.26424, 0.38494, 0.49633, 0.59399, 0.67676, 0.74523, 0.80085, 0.84541, 0.88071, 0.90842, 0.93001, 0.94671, 0.95957, 0.96942, 0.97694, 0.98265, 0.98698, 0.99024, 0.9927, 0.99456, 0.99594, 0.99698, 0.99776, 0.99834, 0.99877, 0.99909, 0.99932, 0.9995, 0.99963, 0.99973, 0.9998, 0.99985, 0.99989, 0.99992, 0.99994, 0.99996, 0.99997, 1);
+        --md-sys-motion-effect-slow-duration: 458ms;
+        --md-sys-motion-effect-slow-easing: linear(0, 0.02378, 0.08166, 0.15828, 0.24321, 0.32959, 0.41306, 0.49104, 0.56215, 0.62584, 0.68208, 0.73121, 0.77372, 0.81023, 0.84138, 0.86782, 0.89015, 0.90893, 0.92467, 0.93781, 0.94875, 0.95784, 0.96538, 0.97161, 0.97674, 0.98098, 0.98446, 0.98732, 0.98966, 0.99158, 0.99315, 0.99443, 0.99547, 0.99632, 0.99702, 0.99758, 0.99804, 0.99841, 0.99872, 0.99896, 0.99916, 0.99932, 0.99945, 0.99956, 0.99964, 0.99971, 0.99977, 0.99981, 0.99985, 0.99988, 0.9999, 0.99992, 0.99994, 0.99995, 0.99996, 1);
+      }
+    }
+
+    /* Color Tokens (Light Mode: Automatic System + Manual Override) */
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme="dark"]) {
+        color-scheme: light;
+        --md-sys-color-surface: #fcf8ff;
+        --md-sys-color-surface-dim: #dbd5ff;
+        --md-sys-color-surface-bright: #fcf8ff;
+        --md-sys-color-surface-container-lowest: #ffffff;
+        --md-sys-color-surface-container-low: #f6f1ff;
+        --md-sys-color-surface-container: #f0ebff;
+        --md-sys-color-surface-container-high: #eae5ff;
+        --md-sys-color-surface-container-highest: #e4dfff;
+        --md-sys-color-on-surface: #312d56;
+        --md-sys-color-on-surface-variant: #5e5a86;
+
+        --md-sys-color-primary: #4d58aa;
+        --md-sys-color-on-primary: #fbf8ff;
+        --md-sys-color-primary-container: #b5bdff;
+        --md-sys-color-on-primary-container: #283485;
+
+        --md-sys-color-secondary: #59633a;
+        --md-sys-color-on-secondary: #f3ffc9;
+        --md-sys-color-secondary-container: #e7f4bf;
+        --md-sys-color-on-secondary-container: #525d34;
+
+        --md-sys-color-tertiary: #576600;
+        --md-sys-color-on-tertiary: #f5ffbd;
+        --md-sys-color-tertiary-container: #eafe8a;
+        --md-sys-color-on-tertiary-container: #546200;
+
+        --md-sys-color-error: #ac3149;
+        --md-sys-color-on-error: #fff7f7;
+        --md-sys-color-error-container: #f76a80;
+        --md-sys-color-on-error-container: #68001f;
+
+        --md-sys-color-success: #006d42;
+        --md-sys-color-on-success: #ffffff;
+        --md-sys-color-success-container: #9af6be;
+        --md-sys-color-on-success-container: #002111;
+
+        --md-sys-color-outline: #7a76a3;
+        --md-sys-color-outline-variant: #b2addd;
+        --md-sys-color-inverse-surface: #302e44;
+        --md-sys-color-inverse-on-surface: #f3eeff;
+        --md-sys-color-inverse-primary: #bcc2ff;
+      }
+    }
+
+    html[data-theme="light"] {
+      color-scheme: light;
+      --md-sys-color-surface: #fcf8ff;
+      --md-sys-color-surface-dim: #dbd5ff;
+      --md-sys-color-surface-bright: #fcf8ff;
+      --md-sys-color-surface-container-lowest: #ffffff;
+      --md-sys-color-surface-container-low: #f6f1ff;
+      --md-sys-color-surface-container: #f0ebff;
+      --md-sys-color-surface-container-high: #eae5ff;
+      --md-sys-color-surface-container-highest: #e4dfff;
+      --md-sys-color-on-surface: #312d56;
+      --md-sys-color-on-surface-variant: #5e5a86;
+
+      --md-sys-color-primary: #4d58aa;
+      --md-sys-color-on-primary: #fbf8ff;
+      --md-sys-color-primary-container: #b5bdff;
+      --md-sys-color-on-primary-container: #283485;
+
+      --md-sys-color-secondary: #59633a;
+      --md-sys-color-on-secondary: #f3ffc9;
+      --md-sys-color-secondary-container: #e7f4bf;
+      --md-sys-color-on-secondary-container: #525d34;
+
+      --md-sys-color-tertiary: #576600;
+      --md-sys-color-on-tertiary: #f5ffbd;
+      --md-sys-color-tertiary-container: #eafe8a;
+      --md-sys-color-on-tertiary-container: #546200;
+
+      --md-sys-color-error: #ac3149;
+      --md-sys-color-on-error: #fff7f7;
+      --md-sys-color-error-container: #f76a80;
+      --md-sys-color-on-error-container: #68001f;
+
+      --md-sys-color-success: #006d42;
+      --md-sys-color-on-success: #ffffff;
+      --md-sys-color-success-container: #9af6be;
+      --md-sys-color-on-success-container: #002111;
+
+      --md-sys-color-outline: #7a76a3;
+      --md-sys-color-outline-variant: #b2addd;
+      --md-sys-color-inverse-surface: #302e44;
+      --md-sys-color-inverse-on-surface: #f3eeff;
+      --md-sys-color-inverse-primary: #bcc2ff;
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+    }
+
+    /* ========================================================================
+       Base Reset & Frameless Window Root (620x420)
+       ======================================================================== */
+    *,
+    *::before,
+    *::after {
       box-sizing: border-box;
       margin: 0;
       padding: 0;
       user-select: none;
       -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
     }
 
     html {
+      width: 100%;
+      height: 100%;
       background: transparent;
       overflow: hidden;
     }
 
     body {
-      background-color: var(--m3-surface);
-      color: var(--m3-on-surface);
-      font-family: var(--m3-font);
-      height: 100vh;
-      width: 100vw;
+      width: 100%;
+      height: 100%;
       overflow: hidden;
       display: flex;
       flex-direction: column;
-      border: 1px solid var(--m3-outline-variant);
-      border-radius: var(--m3-radius-lg);
       position: relative;
+      border-radius: var(--md-sys-shape-corner-extra-large);
+      background-color: var(--md-sys-color-surface);
+      color: var(--md-sys-color-on-surface);
+      font-family: var(--md-sys-typescale-font-plain);
+      font-optical-sizing: auto;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+      transition:
+        background-color var(--md-sys-motion-effect-slow),
+        color var(--md-sys-motion-effect-slow);
     }
 
-    /* Background Layer with Transparent Pinwheel Artwork */
-    .bg-artwork {
-      position: absolute;
-      inset: 0;
-      overflow: hidden;
-      pointer-events: none;
-      z-index: 0;
+    :focus:not(:focus-visible) {
+      outline: none;
     }
 
-    .pinwheel-svg-bg {
-      position: absolute;
-      left: -20px;
-      top: 50%;
-      transform: translateY(-50%);
-      width: 320px;
-      height: 320px;
-      opacity: 0.28;
-      filter: drop-shadow(0 0 35px rgba(56, 189, 248, 0.35));
+    :focus-visible {
+      outline: 3px solid var(--md-sys-color-primary);
+      outline-offset: 2px;
     }
 
-    .bg-white-overlay {
-      position: absolute;
-      inset: 0;
-      background: radial-gradient(circle at 140px 50%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 65%, transparent 100%),
-                  linear-gradient(135deg, rgba(255, 255, 255, 0.03) 0%, rgba(0, 0, 0, 0.25) 100%);
-      backdrop-filter: blur(6px);
-      -webkit-backdrop-filter: blur(6px);
-    }
-
-    /* Window Titlebar */
+    /* ========================================================================
+       Titlebar (44px)
+       ======================================================================== */
     .titlebar {
-      height: 38px;
+      height: 44px;
+      flex-shrink: 0;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 14px;
+      padding: 0 12px 0 18px;
+      position: relative;
       z-index: 20;
-      cursor: default;
     }
 
     .titlebar-drag {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 10px;
       flex: 1;
       height: 100%;
+      min-width: 0;
     }
 
-    .titlebar-icon {
-      width: 16px;
-      height: 16px;
-      fill: var(--m3-primary);
+    .titlebar-badge {
+      width: 24px;
+      height: 24px;
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: var(--md-sys-color-on-primary-container);
+      transition: color var(--md-sys-motion-effect-fast);
+    }
+
+    .titlebar-badge-shape {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      fill: var(--md-sys-color-primary-container);
+      transition: fill var(--md-sys-motion-effect-fast);
+    }
+
+    body.mode-uninstall .titlebar-badge {
+      color: var(--md-sys-color-on-error-container);
+    }
+
+    body.mode-uninstall .titlebar-badge-shape {
+      fill: var(--md-sys-color-error-container);
+    }
+
+    .titlebar-badge-dot {
+      position: relative;
+      z-index: 1;
+      width: 12px;
+      height: 12px;
+      display: block;
     }
 
     .titlebar-text {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--m3-on-surface-variant);
-      letter-spacing: 0.2px;
+      font-family: var(--md-sys-typescale-font-plain);
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 600;
+      letter-spacing: 0.1px;
+      color: var(--md-sys-color-on-surface);
+      white-space: nowrap;
+    }
+
+    .titlebar-pill {
+      display: inline-flex;
+      align-items: center;
+      height: 22px;
+      padding: 0 9px;
+      border-radius: var(--md-sys-shape-corner-full);
+      background-color: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
+      font-size: 11px;
+      line-height: 16px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      white-space: nowrap;
+      transition:
+        background-color var(--md-sys-motion-effect-fast),
+        color var(--md-sys-motion-effect-fast);
+    }
+
+    body.mode-update .titlebar-pill {
+      background-color: var(--md-sys-color-tertiary-container);
+      color: var(--md-sys-color-on-tertiary-container);
+    }
+
+    body.mode-uninstall .titlebar-pill {
+      background-color: var(--md-sys-color-error-container);
+      color: var(--md-sys-color-on-error-container);
+    }
+
+    body.mode-complete .titlebar-pill {
+      background-color: var(--md-sys-color-success-container);
+      color: var(--md-sys-color-on-success-container);
+    }
+
+    body.mode-complete.mode-uninstall .titlebar-pill {
+      background-color: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
+    }
+
+    body.mode-launching .titlebar-pill {
+      background-color: var(--md-sys-color-primary-container);
+      color: var(--md-sys-color-on-primary-container);
+    }
+
+    body.install-error .titlebar-badge {
+      color: var(--md-sys-color-on-error-container);
+    }
+
+    body.install-error .titlebar-badge-shape {
+      fill: var(--md-sys-color-error-container);
+    }
+
+    body.install-error .titlebar-pill {
+      background-color: var(--md-sys-color-error-container);
+      color: var(--md-sys-color-on-error-container);
     }
 
     .titlebar-controls {
       display: flex;
+      align-items: center;
       gap: 4px;
     }
 
+    /* M3E Circular Icon Button (32x32 visual, pill -> 8px pressed) */
     .win-btn {
-      width: 28px;
-      height: 28px;
-      border-radius: var(--m3-radius-sm);
+      position: relative;
+      width: 32px;
+      height: 32px;
+      border-radius: 16px;
       border: none;
-      background: transparent;
-      color: var(--m3-on-surface-variant);
-      display: flex;
+      background-color: transparent;
+      color: var(--md-sys-color-on-surface-variant);
+      display: inline-flex;
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      transition: background 0.15s, color 0.15s;
+      overflow: hidden;
+      transition:
+        border-radius var(--md-sys-motion-spatial-fast),
+        transform var(--md-sys-motion-spatial-fast),
+        background-color var(--md-sys-motion-effect-fast),
+        color var(--md-sys-motion-effect-fast);
+    }
+
+    .win-btn::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background-color: currentColor;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--md-sys-motion-effect-fast);
     }
 
     .win-btn:hover {
-      background: var(--m3-surface-container-high);
-      color: var(--m3-on-surface);
+      color: var(--md-sys-color-on-surface);
+      background-color: var(--md-sys-color-surface-container-high);
+    }
+
+    .win-btn:hover::before {
+      opacity: 0.08;
+    }
+
+    .win-btn:active {
+      border-radius: var(--md-sys-shape-corner-small);
+      transform: scale(0.92);
+    }
+
+    .win-btn:active::before {
+      opacity: 0.10;
     }
 
     .win-btn.close:hover {
-      background: #e81123;
-      color: #ffffff;
+      background-color: var(--md-sys-color-error-container);
+      color: var(--md-sys-color-on-error-container);
     }
 
-    /* Main Viewport Container */
+    /* ========================================================================
+       Main Viewport Container
+       ======================================================================== */
     .view-container {
       flex: 1;
       display: flex;
       flex-direction: column;
       position: relative;
       z-index: 10;
-      padding: 8px 32px 24px 32px;
+      padding: 4px 24px 20px 24px;
       overflow: hidden;
+      min-height: 0;
     }
 
     .screen {
@@ -169,346 +468,669 @@
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      animation: fadeIn 0.3s cubic-bezier(0.2, 0, 0, 1) forwards;
+      min-height: 0;
     }
 
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(6px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    /* Hero Text positioned starting from the logo center dot going right */
+    /* ========================================================================
+       Screen 1: Asymmetric Hero Area
+       ======================================================================== */
     .hero-area {
       flex: 1;
       display: flex;
       align-items: center;
+      gap: 22px;
+      min-height: 0;
+      padding: 4px 4px;
+      transition: gap var(--md-sys-motion-spatial-medium);
+    }
+
+    .screen.drawer-expanded .hero-area {
+      gap: 16px;
+      padding: 0 4px;
+    }
+
+    .hero-badge {
       position: relative;
+      width: 104px;
+      height: 104px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition:
+        width var(--md-sys-motion-spatial-medium),
+        height var(--md-sys-motion-spatial-medium),
+        transform var(--md-sys-motion-spatial-fast);
+    }
+
+    .hero-badge:hover {
+      transform: scale(1.03) rotate(3deg);
+    }
+
+    .screen.drawer-expanded .hero-badge {
+      width: 68px;
+      height: 68px;
+    }
+
+    .hero-badge-shape {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transition:
+        fill var(--md-sys-motion-effect-medium),
+        opacity var(--md-sys-motion-effect-fast),
+        transform var(--md-sys-motion-spatial-medium);
+    }
+
+    .hero-badge-shape--cookie12 {
+      fill: var(--md-sys-color-primary-container);
+      opacity: 1;
+      transform: scale(1) rotate(0deg);
+    }
+
+    .hero-badge-shape--cookie4 {
+      fill: var(--md-sys-color-error-container);
+      opacity: 0;
+      transform: scale(0.84) rotate(-12deg);
+    }
+
+    body.mode-uninstall .hero-badge-shape--cookie12 {
+      opacity: 0;
+      transform: scale(0.84) rotate(12deg);
+    }
+
+    body.mode-uninstall .hero-badge-shape--cookie4 {
+      opacity: 1;
+      transform: scale(1) rotate(0deg);
+    }
+
+    .hero-badge-inner {
+      position: relative;
+      z-index: 1;
+      width: 60%;
+      height: 60%;
+      border-radius: var(--md-sys-shape-corner-full);
+      background-color: var(--md-sys-color-surface-container-low);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition:
+        background-color var(--md-sys-motion-effect-medium),
+        opacity var(--md-sys-motion-effect-fast),
+        transform var(--md-sys-motion-spatial-medium);
+    }
+
+    body.mode-uninstall .hero-badge-inner--lumen {
+      opacity: 0;
+      transform: scale(0.7);
+      position: absolute;
+    }
+
+    .hero-badge-uninstall-icon {
+      position: absolute;
+      z-index: 2;
+      width: 42%;
+      height: 42%;
+      color: var(--md-sys-color-on-error-container);
+      opacity: 0;
+      transform: scale(0.7);
+      pointer-events: none;
+      transition:
+        opacity var(--md-sys-motion-effect-fast),
+        transform var(--md-sys-motion-spatial-medium);
+    }
+
+    body.mode-uninstall .hero-badge-uninstall-icon {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    .lumen-pinwheel {
+      width: 82%;
+      height: 82%;
+      display: block;
     }
 
     .hero-text-align {
-      margin-left: 170px;
+      flex: 1;
+      min-width: 0;
       display: flex;
       flex-direction: column;
       justify-content: center;
     }
 
     .hero-title {
-      font-size: 48px;
+      font-family: var(--md-sys-typescale-font-brand);
+      font-size: 36px;
+      line-height: 42px;
       font-weight: 700;
-      letter-spacing: -0.8px;
-      line-height: 1.05;
-      color: #ffffff;
+      letter-spacing: -0.02em;
+      color: var(--md-sys-color-on-surface);
       display: flex;
-      align-items: baseline;
-      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-optical-sizing: auto;
+      transition:
+        font-size var(--md-sys-motion-spatial-medium),
+        line-height var(--md-sys-motion-spatial-medium);
+    }
+
+    .screen.drawer-expanded .hero-title {
+      font-size: 28px;
+      line-height: 34px;
+    }
+
+    body.mode-uninstall .hero-title {
+      font-size: 32px;
+      line-height: 38px;
     }
 
     .version-tag {
-      font-size: 13px;
-      font-weight: 600;
-      padding: 2px 10px;
-      border-radius: var(--m3-radius-full);
-      background: rgba(168, 199, 250, 0.15);
-      color: var(--m3-primary);
-      border: 1px solid rgba(168, 199, 250, 0.25);
-      vertical-align: middle;
-      letter-spacing: 0;
+      display: inline-flex;
+      align-items: center;
+      height: 26px;
+      padding: 0 11px;
+      border-radius: var(--md-sys-shape-corner-full);
+      background-color: var(--md-sys-color-tertiary-container);
+      color: var(--md-sys-color-on-tertiary-container);
+      font-family: var(--md-sys-typescale-font-plain);
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      white-space: nowrap;
     }
 
     .hero-subtitle {
-      font-size: 15px;
+      font-family: var(--md-sys-typescale-font-plain);
+      font-size: 14px;
+      line-height: 20px;
       font-weight: 400;
-      color: rgba(255, 255, 255, 0.75);
-      margin-top: 8px;
-      line-height: 1.4;
-      max-width: 380px;
+      letter-spacing: 0.2px;
+      color: var(--md-sys-color-on-surface-variant);
+      margin-top: 6px;
+      max-width: 420px;
+      transition: margin-top var(--md-sys-motion-spatial-medium);
     }
 
-    /* Custom Drawer Card */
+    .screen.drawer-expanded .hero-subtitle {
+      margin-top: 2px;
+    }
+
+    /* ========================================================================
+       Customize Options Drawer (Tonal Card)
+       ======================================================================== */
     .custom-drawer {
       max-height: 0;
       opacity: 0;
       overflow: hidden;
       pointer-events: none;
-      transform: translateY(-8px) scale(0.98);
-      background: var(--m3-surface-container);
-      border: 1px solid transparent;
-      border-radius: var(--m3-radius-md);
-      padding: 0 16px;
+      transform: translateY(-6px) scale(0.985);
+      background-color: var(--md-sys-color-surface-container);
+      border-radius: var(--md-sys-shape-corner-large-increased);
+      padding: 0 14px;
       margin-bottom: 0;
+      flex-shrink: 0;
       transition:
-        max-height 0.42s var(--m3-spring-default-spatial),
-        transform 0.42s var(--m3-spring-default-spatial),
-        opacity 0.22s var(--m3-spring-default-effects),
-        padding 0.42s var(--m3-spring-default-spatial),
-        margin-bottom 0.42s var(--m3-spring-default-spatial),
-        border-color 0.22s var(--m3-spring-default-effects);
+        max-height var(--md-sys-motion-spatial-medium),
+        transform var(--md-sys-motion-spatial-medium),
+        opacity var(--md-sys-motion-effect-medium),
+        padding var(--md-sys-motion-spatial-medium),
+        margin-bottom var(--md-sys-motion-spatial-medium);
     }
 
     .custom-drawer.expanded {
-      max-height: 220px;
+      max-height: 210px;
       opacity: 1;
       pointer-events: auto;
       transform: translateY(0) scale(1);
-      border-color: var(--m3-outline-variant);
-      padding: 14px 16px;
-      margin-bottom: 12px;
-    }
-
-    .custom-drawer.expanded .drawer-label,
-    .custom-drawer.expanded .drawer-row,
-    .custom-drawer.expanded .drawer-checkboxes {
-      animation: m3DrawerItemIn 0.35s var(--m3-spring-default-spatial) both;
-    }
-
-    .custom-drawer.expanded .drawer-row {
-      animation-delay: 35ms;
-    }
-
-    .custom-drawer.expanded .drawer-checkboxes {
-      animation-delay: 70ms;
-    }
-
-    @keyframes m3DrawerItemIn {
-      from {
-        opacity: 0;
-        transform: translateY(6px);
-      }
-      to {
-        opacity: 1;
-        transform: translateY(0);
-      }
+      padding: 12px 14px;
+      margin-bottom: 10px;
     }
 
     .drawer-label {
-      font-size: 11px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      color: var(--m3-on-surface-variant);
-      margin-bottom: 6px;
       display: block;
+      font-size: 11px;
+      line-height: 16px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      color: var(--md-sys-color-on-surface-variant);
+      margin-bottom: 6px;
     }
 
     .drawer-row {
       display: flex;
       align-items: center;
       gap: 8px;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
 
+    /* M3 Outlined/Filled Text Field (4px extra-small corner, not pill) */
     .drawer-input {
       flex: 1;
-      background: var(--m3-surface-container-high);
-      border: 1px solid var(--m3-outline-variant);
-      border-radius: var(--m3-radius-sm);
-      height: 34px;
-      padding: 0 10px;
+      min-width: 0;
+      height: 38px;
+      padding: 0 12px;
+      border-radius: var(--md-sys-shape-corner-extra-small);
+      border: 1px solid var(--md-sys-color-outline);
+      background-color: var(--md-sys-color-surface-container-highest);
+      color: var(--md-sys-color-on-surface);
+      font-family: var(--md-sys-typescale-font-mono);
       font-size: 12px;
-      color: var(--m3-on-surface);
+      line-height: 16px;
       outline: none;
-      font-family: inherit;
+      user-select: text;
+      -webkit-user-select: text;
+      transition:
+        border-color var(--md-sys-motion-effect-fast),
+        box-shadow var(--md-sys-motion-effect-fast),
+        background-color var(--md-sys-motion-effect-fast);
     }
 
     .drawer-input:focus {
-      border-color: var(--m3-primary);
+      border-color: var(--md-sys-color-primary);
+      box-shadow: inset 0 0 0 1px var(--md-sys-color-primary);
     }
 
     .btn-browse {
-      background: var(--m3-surface-container-highest);
-      color: var(--m3-on-surface);
-      border: 1px solid var(--m3-outline-variant);
-      border-radius: var(--m3-radius-sm);
-      height: 34px;
-      padding: 0 14px;
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
       position: relative;
+      height: 38px;
+      padding: 0 14px;
+      border: none;
+      border-radius: 19px;
+      background-color: var(--md-sys-color-primary-container);
+      color: var(--md-sys-color-on-primary-container);
+      font-family: var(--md-sys-typescale-font-plain);
+      font-size: 13px;
+      line-height: 18px;
+      font-weight: 700;
+      letter-spacing: 0.1px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
       overflow: hidden;
-      font-family: inherit;
-      transition: background 0.15s, transform 0.2s var(--m3-spring-fast-spatial);
+      flex-shrink: 0;
+      transition:
+        border-radius var(--md-sys-motion-spatial-fast),
+        transform var(--md-sys-motion-spatial-fast),
+        background-color var(--md-sys-motion-effect-fast);
     }
 
-    .btn-browse:hover {
-      background: rgba(255, 255, 255, 0.12);
+    .btn-browse::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background-color: currentColor;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--md-sys-motion-effect-fast);
+    }
+
+    .btn-browse:hover::before {
+      opacity: 0.08;
     }
 
     .btn-browse:active {
-      transform: scale(0.95);
+      border-radius: var(--md-sys-shape-corner-small);
+      transform: scale(0.96);
     }
 
+    .btn-browse:active::before {
+      opacity: 0.10;
+    }
+
+    /* M3E Grouped Option List Rows */
     .drawer-checkboxes {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 10px 18px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
     }
 
-    .checkbox-label {
+    .m3-option-tile {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 46px;
+      padding: 7px 12px;
+      border-radius: var(--md-sys-shape-corner-medium);
+      background-color: var(--md-sys-color-surface-container-high);
+      color: var(--md-sys-color-on-surface);
+      font-size: 12.5px;
+      line-height: 16px;
+      font-weight: 500;
+      cursor: pointer;
+      overflow: hidden;
+      transition: background-color var(--md-sys-motion-effect-fast);
+    }
+
+    .m3-option-tile::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background-color: currentColor;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--md-sys-motion-effect-fast);
+    }
+
+    .m3-option-tile:hover::before {
+      opacity: 0.08;
+    }
+
+    .m3-option-tile__text {
+      position: relative;
+      z-index: 1;
+      flex: 1;
+      min-width: 0;
+    }
+
+    /* ========================================================================
+       Authentic M3 Expressive Switch (44x26 track, 14px->20px->22px thumb)
+       Wraps real <input type="checkbox"> so .checked semantics stay 100% native
+       ======================================================================== */
+    .m3-switch-input {
+      position: absolute;
+      opacity: 0;
+      width: 1px;
+      height: 1px;
+      margin: 0;
+      pointer-events: none;
+    }
+
+    .m3-switch-visual {
+      position: relative;
+      z-index: 1;
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      font-size: 13px;
-      color: var(--m3-on-surface);
-      cursor: pointer;
-      transition: color 0.15s ease;
+      width: 44px;
+      height: 26px;
+      border-radius: var(--md-sys-shape-corner-full);
+      border: 2px solid var(--md-sys-color-outline);
+      background-color: var(--md-sys-color-surface-container-highest);
+      flex-shrink: 0;
+      transition:
+        background-color var(--md-sys-motion-effect-fast),
+        border-color var(--md-sys-motion-effect-fast);
     }
 
-    .checkbox-label input {
-      accent-color: var(--m3-primary);
-      width: 16px;
-      height: 16px;
-      cursor: pointer;
-      transition: transform 0.2s var(--m3-spring-fast-spatial);
+    .m3-switch-thumb {
+      position: absolute;
+      left: 4px;
+      top: 50%;
+      width: 14px;
+      height: 14px;
+      border-radius: var(--md-sys-shape-corner-full);
+      background-color: var(--md-sys-color-outline);
+      color: var(--md-sys-color-primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transform: translate3d(0, -50%, 0);
+      transition:
+        transform var(--md-sys-motion-spatial-fast),
+        width var(--md-sys-motion-spatial-fast),
+        height var(--md-sys-motion-spatial-fast),
+        background-color var(--md-sys-motion-effect-fast),
+        color var(--md-sys-motion-effect-fast);
     }
 
-    .checkbox-label:active input {
-      transform: scale(0.85);
+    .m3-switch-check {
+      width: 13px;
+      height: 13px;
+      opacity: 0;
+      transform: scale(0.4) rotate(-35deg);
+      transition:
+        opacity var(--md-sys-motion-effect-fast),
+        transform var(--md-sys-motion-spatial-fast);
     }
 
-    /* Bottom Actions Row - Side-by-Side on the Right */
+    .m3-switch-input:checked + .m3-switch-visual {
+      border-color: transparent;
+      background-color: var(--md-sys-color-primary);
+    }
+
+    .m3-switch-input:checked + .m3-switch-visual .m3-switch-thumb {
+      width: 20px;
+      height: 20px;
+      left: 0;
+      transform: translate3d(19px, -50%, 0);
+      background-color: var(--md-sys-color-on-primary);
+      color: var(--md-sys-color-primary);
+    }
+
+    .m3-switch-input:checked + .m3-switch-visual .m3-switch-check {
+      opacity: 1;
+      transform: scale(1) rotate(0deg);
+    }
+
+    .m3-option-tile:active .m3-switch-thumb,
+    .m3-finish-switch:active .m3-switch-thumb {
+      width: 22px;
+      height: 22px;
+    }
+
+    .m3-option-tile:active .m3-switch-input:not(:checked) + .m3-switch-visual .m3-switch-thumb,
+    .m3-finish-switch:active .m3-switch-input:not(:checked) + .m3-switch-visual .m3-switch-thumb {
+      transform: translate3d(-2px, -50%, 0);
+    }
+
+    .m3-option-tile:active .m3-switch-input:checked + .m3-switch-visual .m3-switch-thumb,
+    .m3-finish-switch:active .m3-switch-input:checked + .m3-switch-visual .m3-switch-thumb {
+      transform: translate3d(18px, -50%, 0);
+    }
+
+    .m3-switch-input:focus-visible + .m3-switch-visual {
+      outline: 3px solid var(--md-sys-color-primary);
+      outline-offset: 2px;
+    }
+
+    /* Danger Switch (Uninstall Purge Option) */
+    .m3-switch-visual--danger {
+      border-color: var(--md-sys-color-outline);
+    }
+
+    .m3-switch-input:checked + .m3-switch-visual--danger {
+      background-color: var(--md-sys-color-error);
+    }
+
+    .m3-switch-input:checked + .m3-switch-visual--danger .m3-switch-thumb {
+      background-color: var(--md-sys-color-on-error);
+      color: var(--md-sys-color-error);
+    }
+
+    /* ========================================================================
+       Uninstall Purge Options Card
+       ======================================================================== */
+    #uninstallOptions {
+      background-color: var(--md-sys-color-surface-container);
+      border-radius: var(--md-sys-shape-corner-large);
+      padding: 10px 14px;
+      margin-bottom: 10px;
+      flex-shrink: 0;
+    }
+
+    .uninstall-option-row {
+      background-color: var(--md-sys-color-surface-container-high);
+      border-radius: var(--md-sys-shape-corner-medium);
+      padding: 10px 12px;
+      min-height: 48px;
+    }
+
+    .inline-code-pill {
+      display: inline-block;
+      padding: 1px 6px;
+      margin-left: 2px;
+      border-radius: var(--md-sys-shape-corner-extra-small);
+      background-color: var(--md-sys-color-surface-container-highest);
+      color: var(--md-sys-color-primary);
+      font-family: var(--md-sys-typescale-font-mono);
+      font-size: 11.5px;
+      line-height: 16px;
+    }
+
+    /* ========================================================================
+       Bottom Actions Bar & M3 Expressive Buttons
+       ======================================================================== */
     .bottom-actions {
       display: flex;
       justify-content: flex-end;
       align-items: center;
-      gap: 12px;
-      padding-top: 10px;
+      gap: 10px;
+      padding-top: 6px;
+      flex-shrink: 0;
+    }
+
+    .btn-m3-primary,
+    .btn-m3-tonal,
+    .btn-m3-danger,
+    .btn-m3-danger-tonal {
+      position: relative;
+      height: 44px;
+      border: none;
+      border-radius: 22px;
+      padding: 0 22px;
+      font-family: var(--md-sys-typescale-font-plain);
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 700;
+      letter-spacing: 0.1px;
+      cursor: pointer;
+      overflow: hidden;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      white-space: nowrap;
+      transition:
+        border-radius var(--md-sys-motion-spatial-fast),
+        transform var(--md-sys-motion-spatial-fast),
+        background-color var(--md-sys-motion-effect-fast),
+        color var(--md-sys-motion-effect-fast);
     }
 
     .btn-m3-primary {
-      background: var(--m3-primary);
-      color: var(--m3-on-primary);
-      border: none;
-      border-radius: var(--m3-radius-full);
-      height: 44px;
-      padding: 0 32px;
-      font-size: 14px;
-      font-weight: 600;
-      font-family: inherit;
-      cursor: pointer;
-      position: relative;
-      overflow: hidden;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      box-shadow: 0 4px 12px rgba(168, 199, 250, 0.25);
-      transition:
-        background 0.2s var(--m3-spring-fast-effects),
-        box-shadow 0.2s var(--m3-spring-fast-effects),
-        transform 0.25s var(--m3-spring-fast-spatial);
-    }
-
-    .btn-m3-primary:hover {
-      background: #c3d9fb;
-      box-shadow: 0 6px 18px rgba(168, 199, 250, 0.35);
-      transform: translateY(-1px);
-    }
-
-    .btn-m3-primary:active {
-      transform: scale(0.96) translateY(0);
-      box-shadow: 0 2px 6px rgba(168, 199, 250, 0.2);
+      background-color: var(--md-sys-color-primary);
+      color: var(--md-sys-color-on-primary);
+      padding: 0 26px;
     }
 
     .btn-m3-tonal {
-      background: var(--m3-surface-container-high);
-      color: var(--m3-on-surface);
-      border: 1px solid var(--m3-outline-variant);
-      border-radius: var(--m3-radius-full);
-      height: 44px;
-      padding: 0 24px;
-      font-size: 14px;
-      font-weight: 500;
-      font-family: inherit;
-      cursor: pointer;
-      position: relative;
-      overflow: hidden;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      transition:
-        background 0.2s var(--m3-spring-fast-effects),
-        border-color 0.2s var(--m3-spring-fast-effects),
-        transform 0.25s var(--m3-spring-fast-spatial);
+      background-color: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
     }
 
-    .btn-m3-tonal:hover {
-      background: var(--m3-surface-container-highest);
-      border-color: rgba(255, 255, 255, 0.2);
-      transform: translateY(-1px);
-    }
-
-    .btn-m3-tonal:active {
-      transform: scale(0.96) translateY(0);
+    .btn-m3-tonal.is-selected {
+      border-radius: var(--md-sys-shape-corner-medium);
+      background-color: var(--md-sys-color-tertiary-container);
+      color: var(--md-sys-color-on-tertiary-container);
     }
 
     .btn-m3-danger {
-      background: var(--m3-error);
-      color: var(--m3-on-error);
-      border: none;
-      border-radius: var(--m3-radius-full);
-      height: 44px;
-      padding: 0 32px;
-      font-size: 14px;
-      font-weight: 600;
-      font-family: inherit;
-      cursor: pointer;
+      background-color: var(--md-sys-color-error);
+      color: var(--md-sys-color-on-error);
+      padding: 0 24px;
+    }
+
+    .btn-m3-danger-tonal {
+      background-color: var(--md-sys-color-error-container);
+      color: var(--md-sys-color-on-error-container);
+      padding: 0 20px;
+    }
+
+    .btn-m3-primary::before,
+    .btn-m3-tonal::before,
+    .btn-m3-danger::before,
+    .btn-m3-danger-tonal::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background-color: currentColor;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--md-sys-motion-effect-fast);
+    }
+
+    .btn-m3-primary:hover::before,
+    .btn-m3-tonal:hover::before,
+    .btn-m3-danger:hover::before,
+    .btn-m3-danger-tonal:hover::before {
+      opacity: 0.08;
+    }
+
+    .btn-m3-primary:active,
+    .btn-m3-tonal:active,
+    .btn-m3-danger:active,
+    .btn-m3-danger-tonal:active {
+      border-radius: var(--md-sys-shape-corner-medium);
+      transform: scale(0.97);
+    }
+
+    .btn-m3-primary:active::before,
+    .btn-m3-tonal:active::before,
+    .btn-m3-danger:active::before,
+    .btn-m3-danger-tonal:active::before {
+      opacity: 0.10;
+    }
+
+    .btn-icon {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
       position: relative;
-      overflow: hidden;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      box-shadow: 0 4px 12px rgba(242, 184, 181, 0.2);
-      transition:
-        background 0.2s var(--m3-spring-fast-effects),
-        box-shadow 0.2s var(--m3-spring-fast-effects),
-        transform 0.25s var(--m3-spring-fast-spatial);
+      z-index: 1;
     }
 
-    .btn-m3-danger:hover {
-      background: #f7d2d0;
-      box-shadow: 0 6px 18px rgba(242, 184, 181, 0.3);
-      transform: translateY(-1px);
-    }
-
-    .btn-m3-danger:active {
-      transform: scale(0.96) translateY(0);
+    .btn-label {
+      position: relative;
+      z-index: 1;
     }
 
     .m3-ripple {
       position: absolute;
-      border-radius: 50%;
-      background: currentColor;
-      opacity: 0.25;
+      border-radius: var(--md-sys-shape-corner-full);
+      background-color: currentColor;
+      opacity: 0.18;
       transform: scale(0);
       pointer-events: none;
-      animation: m3Ripple 0.5s cubic-bezier(0.34, 0.8, 0.34, 1) forwards;
+      animation: m3Ripple 480ms var(--md-sys-motion-effect-slow-easing) forwards;
     }
 
     @keyframes m3Ripple {
       to {
-        transform: scale(2.6);
+        transform: scale(2.5);
         opacity: 0;
       }
     }
 
-    /* Screen Transitions and Motion Classes */
+    /* ========================================================================
+       Screen Transitions
+       ======================================================================== */
     .m3-screen-exit {
       opacity: 0 !important;
-      transform: scale(0.95) translateY(-8px) !important;
-      transition: opacity 0.16s var(--m3-spring-fast-effects),
-                  transform 0.16s var(--m3-spring-default-spatial) !important;
+      transform: scale(0.96) translateY(-6px) !important;
+      transition:
+        opacity var(--md-sys-motion-effect-fast),
+        transform var(--md-sys-motion-spatial-fast) !important;
       pointer-events: none;
     }
 
     .m3-screen-enter {
-      animation: m3ScreenEnter 0.5s var(--m3-spring-slow-spatial) forwards;
+      animation: m3ScreenEnter var(--md-sys-motion-spatial-medium) forwards;
     }
 
     @keyframes m3ScreenEnter {
       0% {
         opacity: 0;
-        transform: scale(0.92) translateY(14px);
+        transform: scale(0.94) translateY(10px);
       }
       100% {
         opacity: 1;
@@ -517,13 +1139,13 @@
     }
 
     .m3-shared-axis-enter {
-      animation: m3SharedAxisEnter 0.4s var(--m3-spring-default-spatial) forwards;
+      animation: m3SharedAxisEnter var(--md-sys-motion-spatial-fast) forwards;
     }
 
     @keyframes m3SharedAxisEnter {
       0% {
         opacity: 0;
-        transform: translateY(10px) scale(0.98);
+        transform: translateY(8px) scale(0.985);
       }
       100% {
         opacity: 1;
@@ -531,7 +1153,9 @@
       }
     }
 
-    /* Screen 2: Installing View */
+    /* ========================================================================
+       Screen 2: Installing / Wavy Progress & Error State
+       ======================================================================== */
     .screen-installing {
       flex: 1;
       display: none;
@@ -539,54 +1163,108 @@
       justify-content: center;
       align-items: center;
       text-align: center;
-      gap: 22px;
-      animation: fadeIn 0.3s cubic-bezier(0.2, 0, 0, 1) forwards;
+      gap: 12px;
+      min-height: 0;
+    }
+
+    .installing-badge {
+      position: relative;
+      width: 72px;
+      height: 72px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 2px;
+      flex-shrink: 0;
+    }
+
+    .installing-badge-shape {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      fill: var(--md-sys-color-primary-container);
+      animation: m3CookieSpin 9s linear infinite;
+      transition: fill var(--md-sys-motion-effect-medium);
+    }
+
+    body.mode-uninstall .installing-badge-shape {
+      fill: var(--md-sys-color-error-container);
+    }
+
+    body.install-error .installing-badge {
+      display: none;
+    }
+
+    @keyframes m3CookieSpin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+
+    .installing-badge-icon {
+      position: relative;
+      z-index: 1;
+      width: 28px;
+      height: 28px;
+      color: var(--md-sys-color-on-primary-container);
+    }
+
+    body.mode-uninstall .installing-badge-icon {
+      color: var(--md-sys-color-on-error-container);
     }
 
     .installing-title {
-      font-size: 26px;
-      font-weight: 600;
-      color: #ffffff;
-      letter-spacing: -0.3px;
+      font-family: var(--md-sys-typescale-font-brand);
+      font-size: 24px;
+      line-height: 32px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--md-sys-color-on-surface);
     }
 
     .installing-subtitle {
-      font-size: 13px;
-      color: var(--m3-on-surface-variant);
-      margin-top: 4px;
-      min-height: 18px;
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 400;
+      color: var(--md-sys-color-on-surface-variant);
+      min-height: 20px;
     }
 
-    /* Material 3 Expressive Wavy Progress Indicator */
+    body.install-error .installing-title,
+    body.install-error .installing-subtitle {
+      display: none;
+    }
+
+    /* Authentic M3E Linear Wavy Progress Indicator */
     .m3-wavy-progress-wrapper {
+      --progress-pct: 0%;
+      --track-gap: 0px;
       width: 380px;
       position: relative;
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 12px;
-      margin-top: 14px;
+      margin-top: 8px;
     }
 
     .m3-wavy-svg-box {
       width: 100%;
       height: 16px;
       position: relative;
-      background: transparent;
-      border: none;
-      border-radius: 0;
       overflow: hidden;
     }
 
     .wavy-track {
       position: absolute;
       top: 50%;
-      left: 0;
-      width: 100%;
+      left: clamp(0%, calc(var(--progress-pct) + var(--track-gap)), 100%);
+      right: 0;
       height: 4px;
-      background: rgba(255, 255, 255, 0.12);
-      border-radius: 2px;
+      background-color: var(--md-sys-color-surface-container-highest);
+      border-radius: var(--md-sys-shape-corner-full);
       transform: translateY(-50%);
+      transition: left var(--md-sys-motion-effect-slow);
     }
 
     .wavy-track-stop {
@@ -595,8 +1273,8 @@
       top: 50%;
       width: 4px;
       height: 4px;
-      border-radius: 50%;
-      background: rgba(255, 255, 255, 0.28);
+      border-radius: var(--md-sys-shape-corner-full);
+      background-color: var(--md-sys-color-primary);
       transform: translateY(-50%);
     }
 
@@ -605,10 +1283,10 @@
       top: 0;
       left: 0;
       height: 100%;
-      width: 0%;
+      width: var(--progress-pct);
       overflow: hidden;
-      border-radius: 4px;
-      transition: width 0.4s cubic-bezier(0.2, 0, 0, 1);
+      border-radius: var(--md-sys-shape-corner-extra-small);
+      transition: width var(--md-sys-motion-effect-slow);
     }
 
     .wavy-svg {
@@ -618,159 +1296,437 @@
       width: 456px;
       height: 16px;
       overflow: visible;
-      animation: waveFlow 1.2s linear infinite;
+      animation: waveFlow 1.15s linear infinite;
     }
 
     @keyframes waveFlow {
-      0% {
-        transform: translateX(0);
-      }
-      100% {
-        transform: translateX(-38px);
-      }
+      0% { transform: translateX(0); }
+      100% { transform: translateX(-38px); }
     }
 
     .wavy-indicator {
       fill: none;
-      stroke: var(--m3-primary);
+      stroke: var(--md-sys-color-primary);
       stroke-width: 4px;
       stroke-linecap: round;
       stroke-linejoin: round;
-      filter: drop-shadow(0 0 6px rgba(168, 199, 250, 0.5));
+    }
+
+    body.mode-uninstall .wavy-indicator {
+      stroke: var(--md-sys-color-error);
+    }
+
+    body.mode-uninstall .wavy-track-stop {
+      background-color: var(--md-sys-color-error);
     }
 
     .progress-percent-label {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--m3-primary);
-      letter-spacing: 0.5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 26px;
+      min-width: 56px;
+      padding: 0 12px;
+      border-radius: var(--md-sys-shape-corner-full);
+      background-color: var(--md-sys-color-tertiary-container);
+      color: var(--md-sys-color-on-tertiary-container);
+      font-size: 12px;
+      line-height: 16px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      font-variant-numeric: tabular-nums;
     }
 
-    /* Installation Error Box */
+    /* Installation Error Card */
     .install-error-box {
-      width: 440px;
-      background: rgba(242, 184, 181, 0.1);
-      border: 1px solid rgba(242, 184, 181, 0.3);
-      border-radius: var(--m3-radius-md);
-      padding: 16px 20px;
+      width: 480px;
+      max-width: 100%;
+      background-color: var(--md-sys-color-surface-container);
+      border-radius: var(--md-sys-shape-corner-large-increased);
+      padding: 18px 20px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 14px;
       text-align: left;
     }
 
-    .install-error-title {
-      font-size: 15px;
-      font-weight: 600;
-      color: var(--m3-error);
+    .install-error-header {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 14px;
+    }
+
+    .install-error-badge {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--md-sys-color-on-error-container);
+    }
+
+    .install-error-badge-shape {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      fill: var(--md-sys-color-error-container);
+    }
+
+    .install-error-badge-icon {
+      position: relative;
+      z-index: 1;
+      width: 20px;
+      height: 20px;
+    }
+
+    .install-error-title {
+      font-family: var(--md-sys-typescale-font-brand);
+      font-size: 18px;
+      line-height: 24px;
+      font-weight: 700;
+      color: var(--md-sys-color-on-surface);
     }
 
     .install-error-text {
       font-size: 13px;
-      color: var(--m3-on-surface);
-      line-height: 1.4;
+      line-height: 19px;
+      color: var(--md-sys-color-on-surface-variant);
+      background-color: var(--md-sys-color-surface-container-high);
+      border-radius: var(--md-sys-shape-corner-medium);
+      padding: 10px 12px;
+      max-height: 92px;
+      overflow-y: auto;
       word-break: break-word;
+      user-select: text;
+      -webkit-user-select: text;
     }
 
     .install-error-actions {
       display: flex;
       justify-content: flex-end;
-      gap: 8px;
+      align-items: center;
+      gap: 10px;
     }
 
-    /* Screen 3: Installation Complete Screen */
+    /* ========================================================================
+       Screen 3: Celebratory Complete Screen
+       ======================================================================== */
     .screen-complete {
       flex: 1;
       display: none;
       flex-direction: column;
       justify-content: space-between;
-      animation: fadeIn 0.3s cubic-bezier(0.2, 0, 0, 1) forwards;
+      min-height: 0;
+    }
+
+    .complete-hero {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      padding: 4px;
+      min-height: 0;
+    }
+
+    .complete-badge {
+      position: relative;
+      width: 104px;
+      height: 104px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--md-sys-color-on-success-container);
+      animation: m3FlowerPop var(--md-sys-motion-spatial-slow) both;
+    }
+
+    @keyframes m3FlowerPop {
+      0% {
+        opacity: 0;
+        transform: scale(0.65) rotate(-18deg);
+      }
+      100% {
+        opacity: 1;
+        transform: scale(1) rotate(0deg);
+      }
+    }
+
+    .complete-badge-shape {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      fill: var(--md-sys-color-success-container);
+    }
+
+    body.mode-uninstall .complete-badge {
+      color: var(--md-sys-color-on-secondary-container);
+    }
+
+    body.mode-uninstall .complete-badge-shape {
+      fill: var(--md-sys-color-secondary-container);
+    }
+
+    .complete-badge-icon {
+      position: relative;
+      z-index: 1;
+      width: 42px;
+      height: 42px;
     }
 
     .complete-hero-align {
-      margin-left: 170px;
+      flex: 1;
+      min-width: 0;
       display: flex;
       flex-direction: column;
       justify-content: center;
     }
 
     .complete-title {
-      font-size: 40px;
+      font-family: var(--md-sys-typescale-font-brand);
+      font-size: 32px;
+      line-height: 38px;
       font-weight: 700;
-      letter-spacing: -0.6px;
-      line-height: 1.1;
-      color: #ffffff;
+      letter-spacing: -0.02em;
+      color: var(--md-sys-color-on-surface);
+      font-optical-sizing: auto;
     }
 
     .complete-subtitle {
-      font-size: 15px;
-      color: rgba(255, 255, 255, 0.75);
+      font-size: 14px;
+      line-height: 20px;
+      color: var(--md-sys-color-on-surface-variant);
       margin-top: 8px;
-      line-height: 1.4;
-      max-width: 380px;
+      max-width: 400px;
     }
 
-    #uninstallOptions {
-      background: var(--m3-surface-container);
-      border: 1px solid var(--m3-outline-variant);
-      border-radius: var(--m3-radius-sm);
-      padding: 12px 14px;
-      margin-bottom: 12px;
+    .m3-finish-switch {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      height: 44px;
+      padding: 0 14px;
+      border-radius: 22px;
+      background-color: var(--md-sys-color-surface-container);
+      color: var(--md-sys-color-on-surface);
+      font-size: 13.5px;
+      line-height: 20px;
+      font-weight: 600;
+      cursor: pointer;
+      overflow: hidden;
+      margin-right: auto;
+      transition: background-color var(--md-sys-motion-effect-fast);
     }
 
+    .m3-finish-switch::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      background-color: currentColor;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--md-sys-motion-effect-fast);
+    }
+
+    .m3-finish-switch:hover::before {
+      opacity: 0.08;
+    }
+
+    /* ========================================================================
+       Screen 4: Launching Lumen Screen
+       ======================================================================== */
+    .screen-launching {
+      flex: 1;
+      display: none;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      text-align: center;
+      gap: 12px;
+      padding: 8px 16px;
+      min-height: 0;
+    }
+
+    .launching-badge {
+      position: relative;
+      width: 96px;
+      height: 96px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 4px;
+      animation: m3LaunchingBadgePop var(--md-sys-motion-spatial-slow) both;
+    }
+
+    @keyframes m3LaunchingBadgePop {
+      0% {
+        opacity: 0;
+        transform: scale(0.72) rotate(-14deg);
+      }
+      100% {
+        opacity: 1;
+        transform: scale(1) rotate(0deg);
+      }
+    }
+
+    .launching-badge-shape {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      fill: var(--md-sys-color-primary-container);
+      animation: m3CookieSpin 11s linear infinite;
+    }
+
+    .launching-badge-inner {
+      position: relative;
+      z-index: 1;
+      width: 58%;
+      height: 58%;
+      border-radius: var(--md-sys-shape-corner-full);
+      background-color: var(--md-sys-color-surface-container-low);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      animation: m3PinwheelPulse 2.4s ease-in-out infinite;
+    }
+
+    @keyframes m3PinwheelPulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.05); }
+    }
+
+    .launching-title {
+      font-family: var(--md-sys-typescale-font-brand);
+      font-size: 28px;
+      line-height: 34px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--md-sys-color-on-surface);
+      font-optical-sizing: auto;
+    }
+
+    .launching-subtitle {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 400;
+      color: var(--md-sys-color-on-surface-variant);
+      max-width: 390px;
+    }
+
+    .m3-indeterminate-wavy {
+      width: 248px;
+      height: 16px;
+      position: relative;
+      overflow: hidden;
+      margin-top: 8px;
+      flex-shrink: 0;
+    }
+
+    .m3-indeterminate-track {
+      position: absolute;
+      top: 50%;
+      left: 0;
+      right: 0;
+      height: 4px;
+      background-color: var(--md-sys-color-surface-container-highest);
+      border-radius: var(--md-sys-shape-corner-full);
+      transform: translateY(-50%);
+    }
+
+    .m3-indeterminate-segment {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 112px;
+      height: 16px;
+      padding: 0 6px;
+      background-color: var(--md-sys-color-surface);
+      animation: m3IndeterminateSlide 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      transition: background-color var(--md-sys-motion-effect-slow);
+    }
+
+    .m3-indeterminate-wave-clip {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      -webkit-mask-image: linear-gradient(to right, transparent 0px, #000 8px, #000 calc(100% - 8px), transparent 100%);
+      mask-image: linear-gradient(to right, transparent 0px, #000 8px, #000 calc(100% - 8px), transparent 100%);
+    }
+
+    @keyframes m3IndeterminateSlide {
+      0% { transform: translateX(-116px); }
+      100% { transform: translateX(254px); }
+    }
+
+    /* ========================================================================
+       Reduced Motion Accessibility
+       ======================================================================== */
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         animation-duration: 0.01ms !important;
         animation-iteration-count: 1 !important;
         transition-duration: 0.05s !important;
+      }
+      .installing-badge-shape,
+      .launching-badge-shape,
+      .launching-badge-inner,
+      .m3-indeterminate-segment,
+      .wavy-svg {
+        animation: none !important;
+      }
+      .m3-indeterminate-segment {
+        left: 50%;
+        transform: translateX(-50%);
+      }
+      .btn-m3-primary:active,
+      .btn-m3-tonal:active,
+      .btn-m3-danger:active,
+      .btn-m3-danger-tonal:active,
+      .btn-browse:active,
+      .win-btn:active,
+      .hero-badge:hover {
         transform: none !important;
       }
     }
   </style>
 </head>
 <body>
-  <!-- Ambient Layer with Pure Transparent SVG Pinwheel -->
-  <div class="bg-artwork" data-tauri-drag-region>
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" class="pinwheel-svg-bg" id="pinwheelBg">
-      <g>
-        <!-- Blade 1: Top-Right (0 deg) -->
-        <g transform="rotate(0 54 54)">
-          <path fill="#38BDF8" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
-        </g>
-        <!-- Blade 2: Bottom-Right (90 deg) -->
-        <g transform="rotate(90 54 54)">
-          <path fill="#60A5FA" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
-        </g>
-        <!-- Blade 3: Bottom-Left (180 deg) -->
-        <g transform="rotate(180 54 54)">
-          <path fill="#818CF8" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
-        </g>
-        <!-- Blade 4: Top-Left (270 deg) -->
-        <g transform="rotate(270 54 54)">
-          <path fill="#A78BFA" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
-        </g>
-        <!-- Radiant Center Core Circle -->
-        <circle cx="54" cy="54" r="7" fill="#FFFFFF"/>
-      </g>
-    </svg>
-    <div class="bg-white-overlay" data-tauri-drag-region></div>
-  </div>
-
   <!-- Frameless Titlebar -->
   <div class="titlebar" data-tauri-drag-region>
     <div class="titlebar-drag" data-tauri-drag-region>
-      <svg class="titlebar-icon" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5zm0 9l2.5-1.25L12 8.5l-2.5 1.25L12 11zm0 2.5l-5-2.5-5 2.5 10 5 10-5-5-2.5-5 2.5z"/></svg>
+      <div class="titlebar-badge" aria-hidden="true">
+        <svg class="titlebar-badge-shape" viewBox="0 0 380 380">
+          <path d="M190 37.289229C191.834184 35.878946 193.66833 34.468668 195.502533 33.058385C238.497576 0.000008 299.342226 3.957985 337.69213 42.307881C376.041996 80.657801 380 141.502435 346.941596 184.497486C345.531317 186.331655 344.121046 188.165835 342.710752 190C344.121027 191.834184 345.531317 193.66833 346.941581 195.502533C379.999962 238.497565 376.041996 299.342226 337.69213 337.69213C299.342226 376.042034 238.497576 380 195.502514 346.941634C193.66833 345.531317 191.834184 344.121084 190 342.710752C188.165816 344.121046 186.331632 345.53134 184.497448 346.941596C141.502386 380 80.657774 376.041996 42.30787 337.69213C3.957982 299.342226 0.000008 238.497576 33.058377 195.502552C34.468662 193.668357 35.878946 191.834184 37.289233 190C35.878943 188.165789 34.46866 186.331609 33.058377 184.497421C0 141.502367 3.957976 80.657766 42.307875 42.307864C80.657774 3.957968 141.502386 0 184.497421 33.05837C186.331609 34.468656 188.165816 35.878943 190 37.289229Z"/>
+        </svg>
+        <svg class="titlebar-badge-dot" viewBox="0 0 108 108">
+          <g transform="rotate(0 54 54)"><path fill="currentColor" d="M 54,20 C 68,20 82,32 82,46 C 82,52 74,54 65,54 C 60,42 54,31 54,20 Z"/></g>
+          <g transform="rotate(90 54 54)"><path fill="currentColor" d="M 54,20 C 68,20 82,32 82,46 C 82,52 74,54 65,54 C 60,42 54,31 54,20 Z"/></g>
+          <g transform="rotate(180 54 54)"><path fill="currentColor" d="M 54,20 C 68,20 82,32 82,46 C 82,52 74,54 65,54 C 60,42 54,31 54,20 Z"/></g>
+          <g transform="rotate(270 54 54)"><path fill="currentColor" d="M 54,20 C 68,20 82,32 82,46 C 82,52 74,54 65,54 C 60,42 54,31 54,20 Z"/></g>
+        </svg>
+      </div>
       <span class="titlebar-text" id="windowTitle">Lumen Setup</span>
+      <span class="titlebar-pill" id="titlebarModePill">Setup</span>
     </div>
     <div class="titlebar-controls">
-      <button class="win-btn" id="btnMinimize" title="Minimize">
-        <svg width="10" height="1" viewBox="0 0 10 1"><path fill="currentColor" d="M0 0h10v1H0z"/></svg>
+      <button class="win-btn" id="btnMinimize" title="Minimize" aria-label="Minimize">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+          <line x1="2" y1="6" x2="10" y2="6"/>
+        </svg>
       </button>
-      <button class="win-btn close" id="btnClose" title="Close">
-        <svg width="10" height="10" viewBox="0 0 10 10"><path fill="currentColor" d="M1 0L0 1l4 4-4 4 1 1 4-4 4 4 1-1-4-4 4-4-1-1-4 4-4-4z"/></svg>
+      <button class="win-btn close" id="btnClose" title="Close" aria-label="Close">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+          <line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/>
+          <line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/>
+        </svg>
       </button>
     </div>
   </div>
@@ -781,75 +1737,221 @@
     <!-- Screen 1: Welcome & Setup Screen -->
     <div class="screen" id="screenWelcome">
       <div class="hero-area" data-tauri-drag-region>
+        <div class="hero-badge" aria-hidden="true">
+          <!-- Authentic md3e-web 12-sided-cookie (Welcome / Update / Installed) -->
+          <svg class="hero-badge-shape hero-badge-shape--cookie12" viewBox="0 0 380 380">
+            <path d="M190 1.958534C199.732902 1.958536 209.465766 5.875559 216.603382 13.709624C226.073134 24.103433 240.728784 28.030404 254.126763 23.763998C274.323467 17.332594 295.676518 29.660794 300.20513 50.367347C303.209296 64.103519 313.937988 74.832222 327.674175 77.83638C348.380747 82.364989 360.708947 103.718055 354.277523 123.914747C350.011099 137.312707 353.93808 151.968395 364.331916 161.438159C380 175.713322 380 200.369706 364.331878 214.644862C353.93808 224.114652 350.011084 238.770302 354.277523 252.168281C360.708901 272.364989 348.380732 293.718036 327.674152 298.246625C313.937973 301.250776 303.209277 311.979468 300.20513 325.715693C295.676518 346.422212 274.323482 358.750419 254.126748 352.318999C240.728784 348.052564 226.073096 351.97956 216.603344 362.373396C202.328177 378.04148 177.671789 378.04148 163.396641 362.373396C153.926874 351.979598 139.271186 348.052621 125.873191 352.319014C105.676499 358.750419 84.323444 346.422212 79.794851 325.71567C76.790704 311.979468 66.061997 301.250753 52.325814 298.24661C31.61926 293.718036 19.291076 272.364962 25.722477 252.168266C29.988897 238.770291 26.061916 224.114614 15.668105 214.644847C0.000012 200.369706 0 175.713311 15.668118 161.438159C26.061928 151.968395 29.988897 137.312707 25.722466 123.914732C19.291064 103.718055 31.619249 82.365 52.325901 77.836358C66.062084 74.832203 76.79078 64.1035 79.794923 50.367301C84.323528 29.660756 105.676579 17.332583 125.87326 23.763961C139.271231 28.030381 153.926919 24.10341 163.396675 13.7096C170.534249 5.875553 180.267125 1.958533 190 1.958534Z"/>
+          </svg>
+          <!-- Authentic md3e-web 4-sided-cookie (Uninstall) -->
+          <svg class="hero-badge-shape hero-badge-shape--cookie4" viewBox="0 0 380 380">
+            <path d="M331.118776 330.894652C307.983198 354.068154 272.055547 364.470529 236.351271 349.064907C231.183275 346.835006 226.015298 344.605143 220.847336 342.375277C201.202856 333.899099 178.928909 333.917362 159.298345 342.425695C154.187014 344.641038 149.075725 346.8564 143.964406 349.0718C72.606482 380 0.185751 307.697875 30.997022 236.289369C33.2269 231.121373 35.456778 225.953396 37.68666 220.785396C46.162845 201.140897 46.144587 178.866988 37.63623 159.236431C35.420872 154.125112 33.20551 149.013823 30.990159 143.902504C0.061921 72.544584 72.364084 0.12385 143.772601 30.93512C148.940582 33.164998 154.108571 35.394876 159.276555 37.624761C178.921039 46.100943 201.194963 46.082685 220.825524 37.574328C225.936828 35.358966 231.048132 33.143608 236.159398 30.928249C307.517318 0 379.938075 72.302155 349.126809 143.71068C346.896946 148.87865 344.667068 154.046642 342.43719 159.214631C333.960986 178.859137 333.979226 201.133012 342.487616 220.763584C344.702925 225.874888 346.918321 230.986192 349.133664 236.097496C364.597802 271.776456 354.254327 307.721112 331.118776 330.894652Z"/>
+          </svg>
+          <!-- Nested Surface Disc with Real Lumen 4-Blade Pinwheel -->
+          <div class="hero-badge-inner hero-badge-inner--lumen">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" class="lumen-pinwheel">
+              <g transform="rotate(0 54 54)">
+                <path fill="var(--md-sys-color-primary)" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
+              </g>
+              <g transform="rotate(90 54 54)">
+                <path fill="var(--md-sys-color-secondary)" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
+              </g>
+              <g transform="rotate(180 54 54)">
+                <path fill="var(--md-sys-color-tertiary)" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
+              </g>
+              <g transform="rotate(270 54 54)">
+                <path fill="var(--md-sys-color-on-surface-variant)" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
+              </g>
+              <circle cx="54" cy="54" r="7" fill="var(--md-sys-color-on-surface)"/>
+            </svg>
+          </div>
+          <!-- Uninstall Trash Icon -->
+          <svg class="hero-badge-uninstall-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"/>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+            <path d="M10 11v6"/>
+            <path d="M14 11v6"/>
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+          </svg>
+        </div>
+
         <div class="hero-text-align">
           <div class="hero-title" id="heroTitle">
-            Lumen <span class="version-tag">v2.1.1</span>
+            Lumen <span class="version-tag">v2.2.0</span>
           </div>
           <div class="hero-subtitle" id="heroSubtitle">
-            Unofficial desktop client for Google Photos
+            Unofficial desktop app for Google Photos.
           </div>
         </div>
       </div>
 
       <!-- Custom Options Drawer -->
       <div class="custom-drawer" id="customDrawer">
-        <span class="drawer-label">Install Location</span>
+        <span class="drawer-label">Install folder</span>
         <div class="drawer-row">
-          <input type="text" class="drawer-input" id="installPathInput" readonly>
-          <button class="btn-browse" id="btnBrowse">Browse...</button>
+          <input type="text" class="drawer-input" id="installPathInput" readonly aria-label="Install folder">
+          <button class="btn-browse" id="btnBrowse">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+            </svg>
+            <span class="btn-label">Browse</span>
+          </button>
         </div>
         <div class="drawer-checkboxes">
-          <label class="checkbox-label">
-            <input type="checkbox" id="chkDesktopShortcut" checked>
-            <span>Create desktop shortcut</span>
+          <label class="m3-option-tile">
+            <span class="m3-option-tile__text">Add desktop shortcut</span>
+            <input type="checkbox" id="chkDesktopShortcut" class="m3-switch-input" checked>
+            <span class="m3-switch-visual" aria-hidden="true">
+              <span class="m3-switch-thumb">
+                <svg class="m3-switch-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+              </span>
+            </span>
           </label>
-          <label class="checkbox-label">
-            <input type="checkbox" id="chkStartupLaunch">
-            <span id="startupLaunchLabel">Start Lumen on system startup</span>
+          <label class="m3-option-tile">
+            <span class="m3-option-tile__text" id="startupLaunchLabel">Start Lumen on startup</span>
+            <input type="checkbox" id="chkStartupLaunch" class="m3-switch-input">
+            <span class="m3-switch-visual" aria-hidden="true">
+              <span class="m3-switch-thumb">
+                <svg class="m3-switch-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+              </span>
+            </span>
           </label>
         </div>
       </div>
 
-      <!-- Uninstall Options (Purge Checkbox) -->
-      <div id="uninstallOptions" style="display: none; margin-bottom: 16px;">
-        <label class="checkbox-label" style="font-size: 13px;">
-          <input type="checkbox" id="chkPurgeConfig">
-          <span>Also delete account configuration and cache (<code id="configPathLabel" style="font-family: monospace; color: var(--m3-primary);">%APPDATA%\Lumen</code>)</span>
+      <!-- Uninstall Options (Purge Switch) -->
+      <div id="uninstallOptions" style="display: none;">
+        <label class="m3-option-tile uninstall-option-row">
+          <span class="m3-option-tile__text">
+            Also delete saved settings and cache <code id="configPathLabel" class="inline-code-pill">%APPDATA%\Lumen</code>
+          </span>
+          <input type="checkbox" id="chkPurgeConfig" class="m3-switch-input">
+          <span class="m3-switch-visual m3-switch-visual--danger" aria-hidden="true">
+            <span class="m3-switch-thumb">
+              <svg class="m3-switch-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12"/>
+              </svg>
+            </span>
+          </span>
         </label>
       </div>
 
       <!-- Bottom Actions: Fresh Setup -->
       <div class="bottom-actions" id="normalActions">
-        <button class="btn-m3-tonal" id="btnToggleCustom">Customize</button>
-        <button class="btn-m3-primary" id="btnMainInstall">Install</button>
+        <button class="btn-m3-tonal" id="btnToggleCustom" aria-expanded="false">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+            <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+            <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+          </svg>
+          <span class="btn-label">Customize</span>
+        </button>
+        <button class="btn-m3-primary" id="btnMainInstall">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span class="btn-label">Install</span>
+        </button>
       </div>
 
       <!-- Bottom Actions: Update Mode -->
       <div class="bottom-actions" id="updateActions" style="display: none;">
-        <button class="btn-m3-danger" id="btnGoUninstallFromUpdate" style="margin-right: auto;">Uninstall</button>
-        <button class="btn-m3-tonal" id="btnToggleCustomUpdate">Customize</button>
-        <button class="btn-m3-primary" id="btnMainUpdate">Update</button>
+        <button class="btn-m3-danger-tonal" id="btnGoUninstallFromUpdate" style="margin-right: auto;">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"/>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+          </svg>
+          <span class="btn-label">Uninstall</span>
+        </button>
+        <button class="btn-m3-tonal" id="btnToggleCustomUpdate" aria-expanded="false">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+            <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+            <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+          </svg>
+          <span class="btn-label">Customize</span>
+        </button>
+        <button class="btn-m3-primary" id="btnMainUpdate">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"/>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+          </svg>
+          <span class="btn-label">Update</span>
+        </button>
       </div>
 
       <!-- Bottom Actions: Already Installed State -->
       <div class="bottom-actions" id="installedActions" style="display: none;">
-        <button class="btn-m3-danger" id="btnGoUninstall" style="margin-right: auto;">Uninstall</button>
-        <button class="btn-m3-tonal" id="btnRepair">Repair</button>
-        <button class="btn-m3-tonal" id="btnToggleCustomInstalled">Customize</button>
-        <button class="btn-m3-primary" id="btnLaunchExisting">Launch Lumen</button>
+        <button class="btn-m3-danger-tonal" id="btnGoUninstall" style="margin-right: auto;">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"/>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+          </svg>
+          <span class="btn-label">Uninstall</span>
+        </button>
+        <button class="btn-m3-tonal" id="btnRepair">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+          </svg>
+          <span class="btn-label">Repair</span>
+        </button>
+        <button class="btn-m3-tonal" id="btnToggleCustomInstalled" aria-expanded="false">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+            <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+            <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+          </svg>
+          <span class="btn-label">Customize</span>
+        </button>
+        <button class="btn-m3-primary" id="btnLaunchExisting">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="6 3 20 12 6 21 6 3"/>
+          </svg>
+          <span class="btn-label">Launch Lumen</span>
+        </button>
       </div>
 
       <!-- Bottom Actions: Uninstall Confirmation Screen -->
       <div class="bottom-actions" id="uninstallActions" style="display: none;">
-        <button class="btn-m3-tonal" id="btnCancelUninstall" style="margin-right: auto;">Cancel</button>
-        <button class="btn-m3-danger" id="btnConfirmUninstall">Uninstall</button>
+        <button class="btn-m3-tonal" id="btnCancelUninstall" style="margin-right: auto;">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+          <span class="btn-label">Cancel</span>
+        </button>
+        <button class="btn-m3-danger" id="btnConfirmUninstall">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"/>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+          </svg>
+          <span class="btn-label">Uninstall</span>
+        </button>
       </div>
     </div>
 
     <!-- Screen 2: Installing with Material 3 Expressive Wavy Progress -->
     <div class="screen-installing" id="screenInstalling">
-      <div class="installing-title" id="installingTitle">Installing Lumen...</div>
-      <div class="installing-subtitle" id="installingSubtitle">Extracting application binaries...</div>
+      <div class="installing-badge" aria-hidden="true">
+        <svg class="installing-badge-shape" viewBox="0 0 380 380">
+          <path d="M190 1.958534C199.732902 1.958536 209.465766 5.875559 216.603382 13.709624C226.073134 24.103433 240.728784 28.030404 254.126763 23.763998C274.323467 17.332594 295.676518 29.660794 300.20513 50.367347C303.209296 64.103519 313.937988 74.832222 327.674175 77.83638C348.380747 82.364989 360.708947 103.718055 354.277523 123.914747C350.011099 137.312707 353.93808 151.968395 364.331916 161.438159C380 175.713322 380 200.369706 364.331878 214.644862C353.93808 224.114652 350.011084 238.770302 354.277523 252.168281C360.708901 272.364989 348.380732 293.718036 327.674152 298.246625C313.937973 301.250776 303.209277 311.979468 300.20513 325.715693C295.676518 346.422212 274.323482 358.750419 254.126748 352.318999C240.728784 348.052564 226.073096 351.97956 216.603344 362.373396C202.328177 378.04148 177.671789 378.04148 163.396641 362.373396C153.926874 351.979598 139.271186 348.052621 125.873191 352.319014C105.676499 358.750419 84.323444 346.422212 79.794851 325.71567C76.790704 311.979468 66.061997 301.250753 52.325814 298.24661C31.61926 293.718036 19.291076 272.364962 25.722477 252.168266C29.988897 238.770291 26.061916 224.114614 15.668105 214.644847C0.000012 200.369706 0 175.713311 15.668118 161.438159C26.061928 151.968395 29.988897 137.312707 25.722466 123.914732C19.291064 103.718055 31.619249 82.365 52.325901 77.836358C66.062084 74.832203 76.79078 64.1035 79.794923 50.367301C84.323528 29.660756 105.676579 17.332583 125.87326 23.763961C139.271231 28.030381 153.926919 24.10341 163.396675 13.7096C170.534249 5.875553 180.267125 1.958533 190 1.958534Z"/>
+        </svg>
+        <svg class="installing-badge-icon" id="installingBadgeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+          <polyline points="7 10 12 15 17 10"/>
+          <line x1="12" y1="15" x2="12" y2="3"/>
+        </svg>
+      </div>
+      <div class="installing-title" id="installingTitle">Installing Lumen</div>
+      <div class="installing-subtitle" id="installingSubtitle">Unpacking files...</div>
 
       <div class="m3-wavy-progress-wrapper" id="progressWrapper">
         <div class="m3-wavy-svg-box">
@@ -866,544 +1968,127 @@
 
       <!-- Installation Error Box -->
       <div class="install-error-box" id="installErrorBox" style="display: none;">
-        <div class="install-error-title">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
-          <span id="installErrorTitle">Installation Problem</span>
+        <div class="install-error-header">
+          <div class="install-error-badge" aria-hidden="true">
+            <svg class="install-error-badge-shape" viewBox="0 0 380 380">
+              <path d="M331.118776 330.894652C307.983198 354.068154 272.055547 364.470529 236.351271 349.064907C231.183275 346.835006 226.015298 344.605143 220.847336 342.375277C201.202856 333.899099 178.928909 333.917362 159.298345 342.425695C154.187014 344.641038 149.075725 346.8564 143.964406 349.0718C72.606482 380 0.185751 307.697875 30.997022 236.289369C33.2269 231.121373 35.456778 225.953396 37.68666 220.785396C46.162845 201.140897 46.144587 178.866988 37.63623 159.236431C35.420872 154.125112 33.20551 149.013823 30.990159 143.902504C0.061921 72.544584 72.364084 0.12385 143.772601 30.93512C148.940582 33.164998 154.108571 35.394876 159.276555 37.624761C178.921039 46.100943 201.194963 46.082685 220.825524 37.574328C225.936828 35.358966 231.048132 33.143608 236.159398 30.928249C307.517318 0 379.938075 72.302155 349.126809 143.71068C346.896946 148.87865 344.667068 154.046642 342.43719 159.214631C333.960986 178.859137 333.979226 201.133012 342.487616 220.763584C344.702925 225.874888 346.918321 230.986192 349.133664 236.097496C364.597802 271.776456 354.254327 307.721112 331.118776 330.894652Z"/>
+            </svg>
+            <svg class="install-error-badge-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="8" x2="12" y2="12"/>
+              <line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+          </div>
+          <div class="install-error-title">
+            <span id="installErrorTitle">Could not install Lumen</span>
+          </div>
         </div>
         <div class="install-error-text" id="installErrorText"></div>
         <div class="install-error-actions">
-          <button class="btn-m3-tonal" id="btnBackFromError" style="margin-right: auto;">Back</button>
-          <button class="btn-m3-tonal" id="btnCancelInstall">Close</button>
-          <button class="btn-m3-primary" id="btnRetryInstall">Retry</button>
+          <button class="btn-m3-tonal" id="btnBackFromError" style="margin-right: auto;">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="19" y1="12" x2="5" y2="12"/>
+              <polyline points="12 19 5 12 12 5"/>
+            </svg>
+            <span class="btn-label">Back</span>
+          </button>
+          <button class="btn-m3-tonal" id="btnCancelInstall">
+            <span class="btn-label">Close</span>
+          </button>
+          <button class="btn-m3-primary" id="btnRetryInstall">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"/>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            </svg>
+            <span class="btn-label">Retry</span>
+          </button>
         </div>
       </div>
     </div>
 
     <!-- Screen 3: Installation Complete Screen -->
     <div class="screen-complete" id="screenComplete">
-      <div class="hero-area" data-tauri-drag-region>
+      <div class="complete-hero" data-tauri-drag-region>
+        <div class="complete-badge" aria-hidden="true">
+          <!-- Authentic md3e-web flower shape -->
+          <svg class="complete-badge-shape" viewBox="0 0 380 380">
+            <path d="M140.504362 70.829671C143.84463 60.808843 147.184906 50.788034 150.525197 40.767213C155.407232 26.121105 164.585828 13.28424 176.865957 3.927902C180.199561 1.388002 184.273696 0.010617 188.46464 0.006606C189.366958 0.005742 190.269283 0.004879 191.171616 0.004014C195.362583 0 199.439333 1.369583 202.777804 3.903088C215.07582 13.23588 224.279013 26.055175 229.189077 40.691903C232.548513 50.706311 235.90799 60.720724 239.267456 70.735142C248.715168 66.011282 258.162907 61.287422 267.61063 56.563547C281.419108 49.65932 296.986435 47.072528 312.28571 49.140004C316.438882 49.701245 320.293716 51.608134 323.259985 54.56873C323.898639 55.206164 324.537271 55.843595 325.175956 56.481034C328.142198 59.441629 330.056486 63.292762 330.625665 67.444855C332.722414 82.740197 330.165432 98.312437 323.287622 112.134139C318.581854 121.590869 313.876124 131.047609 309.170356 140.504354C319.191146 143.84463 329.211974 147.184906 339.232802 150.525197C353.878865 155.407217 366.715808 164.585877 376.07213 176.865984C378.612012 180.199595 379.989421 184.273753 379.993411 188.464697C379.994262 189.367019 379.995151 190.269344 379.99601 191.171673C380 195.362598 378.630404 199.439333 376.096944 202.777804C366.764155 215.075858 353.944844 224.279059 339.30808 229.189096C329.293655 232.548513 319.279241 235.90799 309.264873 239.267456C313.988733 248.715168 318.712589 258.162907 323.436468 267.610641C330.340688 281.419108 332.9275 296.986435 330.860034 312.28571C330.298812 316.438882 328.391896 320.293701 325.431278 323.259985C324.793828 323.898639 324.156393 324.537317 323.518966 325.175971C320.558363 328.142236 316.707227 330.056486 312.55513 330.625665C297.259826 332.722414 281.687578 330.165394 267.865876 323.287637C258.40912 318.581877 248.952425 313.876124 239.495673 309.170356C236.15537 319.191146 232.815094 329.211974 229.474856 339.232802C224.592806 353.878876 215.414172 366.715808 203.134031 376.07213C199.800439 378.612012 195.726258 379.989421 191.535337 379.993411C190.633004 379.994262 189.730656 379.995151 188.828338 379.99601C184.637417 380 180.560667 378.630404 177.222226 376.096925C164.924207 366.764155 155.721028 353.944821 150.810934 339.308118C147.451465 329.293674 144.09201 319.279268 140.732559 309.264873C131.284821 313.988718 121.837105 318.712589 112.389393 323.436449C98.580915 330.340688 83.013603 332.9275 67.714309 330.860034C63.561137 330.298812 59.706333 328.391896 56.740061 325.431305C56.101395 324.793847 55.462729 324.156416 54.824055 323.518966C51.857791 320.558386 49.943525 316.707227 49.374331 312.55513C47.277597 297.259841 49.834583 281.687616 56.712363 267.865952C61.418127 258.409177 66.123899 248.952425 70.829667 239.495673C60.808831 236.15537 50.788003 232.815094 40.767183 229.474818C26.12111 224.592783 13.284209 215.414145 3.927897 203.134016C1.388003 199.800428 0.010615 195.726296 0.006602 191.535352C0.005738 190.633042 0.004875 189.730683 0.004011 188.828361C0 184.637429 1.369582 180.560675 3.903084 177.222215C13.235876 164.924172 26.055179 155.721009 40.691916 150.810934C50.706318 147.451476 60.720724 144.092029 70.735138 140.732582C66.011274 131.284855 61.287426 121.837139 56.563551 112.389416C49.65932 98.580938 47.07253 83.013607 49.139996 67.714309C49.701241 63.561126 51.608131 59.706314 54.56873 56.740034C55.206172 56.101376 55.843595 55.462721 56.481034 54.824067C59.441641 51.857798 63.2928 49.943529 67.4449 49.37435C82.74014 47.277628 98.31246 49.834617 112.134071 56.712374C121.590834 61.418135 131.047598 66.123906 140.504362 70.829671Z"/>
+          </svg>
+          <svg class="complete-badge-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"/>
+          </svg>
+        </div>
         <div class="complete-hero-align">
-          <div class="complete-title" id="completeTitle">Installation Complete</div>
+          <div class="complete-title" id="completeTitle">Lumen is installed</div>
           <div class="complete-subtitle" id="completeSubtitle">
-            Lumen has been installed to your computer and is ready for use.
+            You can open it now or close this window and launch it later.
           </div>
         </div>
       </div>
 
-      <!-- Bottom Right: Checkbox + Finish Button -->
+      <!-- Bottom Actions: Switch + Finish Button -->
       <div class="bottom-actions">
-        <label class="checkbox-label" id="finishLaunchWrapper">
-          <input type="checkbox" id="chkFinishLaunch" checked>
+        <label class="m3-finish-switch" id="finishLaunchWrapper">
+          <input type="checkbox" id="chkFinishLaunch" class="m3-switch-input" checked>
+          <span class="m3-switch-visual" aria-hidden="true">
+            <span class="m3-switch-thumb">
+              <svg class="m3-switch-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12"/>
+              </svg>
+            </span>
+          </span>
           <span id="finishLaunchLabel">Launch Lumen</span>
         </label>
-        <button class="btn-m3-primary" id="btnFinishAction">Finish</button>
+        <button class="btn-m3-primary" id="btnFinishAction">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"/>
+          </svg>
+          <span class="btn-label">Finish</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Screen 4: Launching Lumen Screen -->
+    <div class="screen-launching" id="screenLaunching" data-tauri-drag-region aria-live="polite" aria-busy="true">
+      <div class="launching-badge" aria-hidden="true">
+        <svg class="launching-badge-shape" viewBox="0 0 380 380">
+          <path d="M190 1.958534C199.732902 1.958536 209.465766 5.875559 216.603382 13.709624C226.073134 24.103433 240.728784 28.030404 254.126763 23.763998C274.323467 17.332594 295.676518 29.660794 300.20513 50.367347C303.209296 64.103519 313.937988 74.832222 327.674175 77.83638C348.380747 82.364989 360.708947 103.718055 354.277523 123.914747C350.011099 137.312707 353.93808 151.968395 364.331916 161.438159C380 175.713322 380 200.369706 364.331878 214.644862C353.93808 224.114652 350.011084 238.770302 354.277523 252.168281C360.708901 272.364989 348.380732 293.718036 327.674152 298.246625C313.937973 301.250776 303.209277 311.979468 300.20513 325.715693C295.676518 346.422212 274.323482 358.750419 254.126748 352.318999C240.728784 348.052564 226.073096 351.97956 216.603344 362.373396C202.328177 378.04148 177.671789 378.04148 163.396641 362.373396C153.926874 351.979598 139.271186 348.052621 125.873191 352.319014C105.676499 358.750419 84.323444 346.422212 79.794851 325.71567C76.790704 311.979468 66.061997 301.250753 52.325814 298.24661C31.61926 293.718036 19.291076 272.364962 25.722477 252.168266C29.988897 238.770291 26.061916 224.114614 15.668105 214.644847C0.000012 200.369706 0 175.713311 15.668118 161.438159C26.061928 151.968395 29.988897 137.312707 25.722466 123.914732C19.291064 103.718055 31.619249 82.365 52.325901 77.836358C66.062084 74.832203 76.79078 64.1035 79.794923 50.367301C84.323528 29.660756 105.676579 17.332583 125.87326 23.763961C139.271231 28.030381 153.926919 24.10341 163.396675 13.7096C170.534249 5.875553 180.267125 1.958533 190 1.958534Z"/>
+        </svg>
+        <div class="launching-badge-inner">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" class="lumen-pinwheel">
+            <g transform="rotate(0 54 54)">
+              <path fill="var(--md-sys-color-primary)" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
+            </g>
+            <g transform="rotate(90 54 54)">
+              <path fill="var(--md-sys-color-secondary)" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
+            </g>
+            <g transform="rotate(180 54 54)">
+              <path fill="var(--md-sys-color-tertiary)" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
+            </g>
+            <g transform="rotate(270 54 54)">
+              <path fill="var(--md-sys-color-on-surface-variant)" d="M 54,26 C 65,26 76,36 76,47 C 76,52 70,54 63,54 C 59,44 54,35 54,26 Z"/>
+            </g>
+            <circle cx="54" cy="54" r="7" fill="var(--md-sys-color-on-surface)"/>
+          </svg>
+        </div>
+      </div>
+      <div class="launching-title" id="launchingTitle">Launching Lumen</div>
+      <div class="launching-subtitle" id="launchingSubtitle">
+        Starting the app now. This window will close in a moment.
+      </div>
+      <div class="m3-indeterminate-wavy" role="progressbar" aria-label="Launching Lumen">
+        <div class="m3-indeterminate-track"></div>
+        <div class="m3-indeterminate-segment">
+          <div class="m3-indeterminate-wave-clip">
+            <svg class="wavy-svg" viewBox="0 0 456 16">
+              <path class="wavy-indicator" d="M 0 8 C 5.5 4.5, 13.5 4.5, 19.0 8 C 24.5 11.5, 32.5 11.5, 38.0 8 C 43.5 4.5, 51.5 4.5, 57.0 8 C 62.5 11.5, 70.5 11.5, 76.0 8 C 81.5 4.5, 89.5 4.5, 95.0 8 C 100.5 11.5, 108.5 11.5, 114.0 8 C 119.5 4.5, 127.5 4.5, 133.0 8 C 138.5 11.5, 146.5 11.5, 152.0 8 C 157.5 4.5, 165.5 4.5, 171.0 8 C 176.5 11.5, 184.5 11.5, 190.0 8 C 195.5 4.5, 203.5 4.5, 209.0 8 C 214.5 11.5, 222.5 11.5, 228.0 8 C 233.5 4.5, 241.5 4.5, 247.0 8 C 252.5 11.5, 260.5 11.5, 266.0 8 C 271.5 4.5, 279.5 4.5, 285.0 8 C 290.5 11.5, 298.5 11.5, 304.0 8 C 309.5 4.5, 317.5 4.5, 323.0 8 C 328.5 11.5, 336.5 11.5, 342.0 8 C 347.5 4.5, 355.5 4.5, 361.0 8 C 366.5 11.5, 374.5 11.5, 380.0 8 C 385.5 4.5, 393.5 4.5, 399.0 8 C 404.5 11.5, 412.5 11.5, 418.0 8 C 423.5 4.5, 431.5 4.5, 437.0 8 C 442.5 11.5, 450.5 11.5, 456.0 8" />
+            </svg>
+          </div>
+        </div>
       </div>
     </div>
 
   </div>
 
-  <script>
-    const invoke = window.__TAURI__ ? window.__TAURI__.core.invoke : async () => {};
-
-    let isUninstallMode = false;
-    let startedInUninstallMode = false;
-    let isInstalledState = false;
-    let isUpdateState = false;
-    let appName = "Lumen";
-    let installedVersion = "";
-    let currentVersion = "";
-    let installedTargetDir = "";
-
-    // Window controls
-    document.getElementById('btnMinimize').addEventListener('click', () => invoke('minimize_installer'));
-    document.getElementById('btnClose').addEventListener('click', () => invoke('close_installer'));
-
-    // Enable smooth native window dragging on non-interactive areas
-    document.addEventListener('mousedown', (e) => {
-      if (e.buttons === 1) {
-        if (!e.target.closest('button, input, label, a, .custom-drawer, .bottom-actions')) {
-          invoke('start_dragging');
-        }
-      }
-    });
-
-    // Drawer toggle
-    const btnToggleCustom = document.getElementById('btnToggleCustom');
-    const btnToggleCustomInstalled = document.getElementById('btnToggleCustomInstalled');
-    const btnToggleCustomUpdate = document.getElementById('btnToggleCustomUpdate');
-    const customDrawer = document.getElementById('customDrawer');
-
-    function toggleCustomDrawer() {
-      const isOpen = customDrawer.classList.toggle('expanded');
-      const label = isOpen ? "Hide Options" : "Customize";
-      if (btnToggleCustom) btnToggleCustom.textContent = label;
-      if (btnToggleCustomInstalled) btnToggleCustomInstalled.textContent = label;
-      if (btnToggleCustomUpdate) btnToggleCustomUpdate.textContent = label;
-    }
-
-    if (btnToggleCustom) btnToggleCustom.addEventListener('click', toggleCustomDrawer);
-    if (btnToggleCustomInstalled) btnToggleCustomInstalled.addEventListener('click', toggleCustomDrawer);
-    if (btnToggleCustomUpdate) btnToggleCustomUpdate.addEventListener('click', toggleCustomDrawer);
-
-    // M3 Expressive state-layer ripple for interactive buttons
-    document.addEventListener('pointerdown', (e) => {
-      const btn = e.target.closest('.btn-m3-primary, .btn-m3-tonal, .btn-m3-danger, .btn-browse');
-      if (!btn) return;
-      const rect = btn.getBoundingClientRect();
-      const circle = document.createElement('span');
-      const d = Math.max(rect.width, rect.height);
-      circle.style.width = circle.style.height = `${d}px`;
-      circle.style.left = `${e.clientX - rect.left - d / 2}px`;
-      circle.style.top = `${e.clientY - rect.top - d / 2}px`;
-      circle.classList.add('m3-ripple');
-      btn.appendChild(circle);
-      setTimeout(() => circle.remove(), 600);
-    });
-
-    // M3 Expressive screen transition helper
-    function transitionScreens(fromEl, toEl, onMidpoint) {
-      fromEl.classList.add('m3-screen-exit');
-      document.body.classList.add('installing-active');
-      setTimeout(() => {
-        fromEl.style.display = 'none';
-        fromEl.classList.remove('m3-screen-exit');
-        toEl.style.display = 'flex';
-        toEl.classList.add('m3-screen-enter');
-        if (onMidpoint) onMidpoint();
-        setTimeout(() => {
-          toEl.classList.remove('m3-screen-enter');
-        }, 550);
-      }, 160);
-    }
-
-    // Browse Directory
-    document.getElementById('btnBrowse').addEventListener('click', async () => {
-      try {
-        const selected = await invoke('pick_directory');
-        if (selected) {
-          document.getElementById('installPathInput').value = selected;
-        }
-      } catch (err) {
-        console.error("Failed to pick directory:", err);
-      }
-    });
-
-    function switchToUninstallUI() {
-      isUninstallMode = true;
-      document.getElementById('windowTitle').textContent = `${appName} Uninstaller`;
-      document.getElementById('heroTitle').textContent = `Uninstall ${appName}?`;
-      document.getElementById('heroSubtitle').textContent = `Remove ${appName} and shortcuts from your computer`;
-
-      customDrawer.classList.remove('expanded');
-      if (btnToggleCustom) btnToggleCustom.textContent = "Customize";
-      if (btnToggleCustomInstalled) btnToggleCustomInstalled.textContent = "Customize";
-      if (btnToggleCustomUpdate) btnToggleCustomUpdate.textContent = "Customize";
-
-      document.getElementById('normalActions').style.display = 'none';
-      document.getElementById('installedActions').style.display = 'none';
-      document.getElementById('updateActions').style.display = 'none';
-
-      const purgeBox = document.getElementById('uninstallOptions');
-      purgeBox.style.display = 'block';
-      purgeBox.classList.remove('m3-shared-axis-enter');
-      void purgeBox.offsetWidth;
-      purgeBox.classList.add('m3-shared-axis-enter');
-
-      const uActions = document.getElementById('uninstallActions');
-      uActions.style.display = 'flex';
-      uActions.classList.remove('m3-shared-axis-enter');
-      void uActions.offsetWidth;
-      uActions.classList.add('m3-shared-axis-enter');
-    }
-
-    function switchToInstalledUI() {
-      isUninstallMode = false;
-      document.getElementById('windowTitle').textContent = `${appName} Setup`;
-      const heroTitle = document.getElementById('heroTitle');
-      heroTitle.textContent = `${appName} `;
-      const instSpan = document.createElement('span');
-      instSpan.className = 'version-tag';
-      instSpan.textContent = 'Installed';
-      heroTitle.appendChild(instSpan);
-      document.getElementById('heroSubtitle').textContent = `${appName} is installed on your computer. Choose an action below.`;
-
-      customDrawer.classList.remove('expanded');
-      if (btnToggleCustom) btnToggleCustom.textContent = "Customize";
-      if (btnToggleCustomInstalled) btnToggleCustomInstalled.textContent = "Customize";
-      if (btnToggleCustomUpdate) btnToggleCustomUpdate.textContent = "Customize";
-
-      document.getElementById('uninstallOptions').style.display = 'none';
-      document.getElementById('uninstallActions').style.display = 'none';
-      document.getElementById('normalActions').style.display = 'none';
-      document.getElementById('updateActions').style.display = 'none';
-
-      const instActions = document.getElementById('installedActions');
-      instActions.style.display = 'flex';
-      instActions.classList.remove('m3-shared-axis-enter');
-      void instActions.offsetWidth;
-      instActions.classList.add('m3-shared-axis-enter');
-    }
-
-    function switchToFreshInstallUI() {
-      isUninstallMode = false;
-      document.getElementById('windowTitle').textContent = `${appName} Setup`;
-      const heroTitle = document.getElementById('heroTitle');
-      heroTitle.textContent = `${appName} `;
-      const verSpan = document.createElement('span');
-      verSpan.className = 'version-tag';
-      const displayVer = currentVersion ? `v${currentVersion.replace(/^v/, '')}` : 'v2.1.1';
-      verSpan.textContent = displayVer;
-      heroTitle.appendChild(verSpan);
-      document.getElementById('heroSubtitle').textContent = "Unofficial desktop client for Google Photos";
-
-      customDrawer.classList.remove('expanded');
-      if (btnToggleCustom) btnToggleCustom.textContent = "Customize";
-      if (btnToggleCustomInstalled) btnToggleCustomInstalled.textContent = "Customize";
-      if (btnToggleCustomUpdate) btnToggleCustomUpdate.textContent = "Customize";
-
-      document.getElementById('uninstallOptions').style.display = 'none';
-      document.getElementById('uninstallActions').style.display = 'none';
-      document.getElementById('installedActions').style.display = 'none';
-      document.getElementById('updateActions').style.display = 'none';
-
-      const normActions = document.getElementById('normalActions');
-      normActions.style.display = 'flex';
-      normActions.classList.remove('m3-shared-axis-enter');
-      void normActions.offsetWidth;
-      normActions.classList.add('m3-shared-axis-enter');
-    }
-
-    function switchToUpdateUI(installedVer, curVer) {
-      isUninstallMode = false;
-      document.getElementById('windowTitle').textContent = `${appName} Update`;
-      const tagText = installedVer ? `Update from v${installedVer.replace(/^v/, '')}` : "Update Available";
-      const heroTitle = document.getElementById('heroTitle');
-      heroTitle.textContent = `${appName} `;
-      const span = document.createElement('span');
-      span.className = 'version-tag';
-      span.textContent = tagText;
-      heroTitle.appendChild(span);
-      document.getElementById('heroSubtitle').textContent = `A previous ${appName} installation was detected. Update to the latest version seamlessly.`;
-
-      customDrawer.classList.remove('expanded');
-      if (btnToggleCustom) btnToggleCustom.textContent = "Customize";
-      if (btnToggleCustomInstalled) btnToggleCustomInstalled.textContent = "Customize";
-      if (btnToggleCustomUpdate) btnToggleCustomUpdate.textContent = "Customize";
-
-      document.getElementById('uninstallOptions').style.display = 'none';
-      document.getElementById('uninstallActions').style.display = 'none';
-      document.getElementById('normalActions').style.display = 'none';
-      document.getElementById('installedActions').style.display = 'none';
-
-      const updActions = document.getElementById('updateActions');
-      updActions.style.display = 'flex';
-      updActions.classList.remove('m3-shared-axis-enter');
-      void updActions.offsetWidth;
-      updActions.classList.add('m3-shared-axis-enter');
-    }
-
-    // Initialize
-    async function init() {
-      try {
-        const info = await invoke('get_setup_info');
-        appName = info.app_name || (info.is_dev ? "Lumen Dev" : "Lumen");
-        document.title = `${appName} Setup`;
-        const startupLbl = document.getElementById('startupLaunchLabel');
-        if (startupLbl) startupLbl.textContent = `Start ${appName} on system startup`;
-        const launchExistingBtn = document.getElementById('btnLaunchExisting');
-        if (launchExistingBtn) launchExistingBtn.textContent = `Launch ${appName}`;
-        const finishLaunchLbl = document.getElementById('finishLaunchLabel');
-        if (finishLaunchLbl) finishLaunchLbl.textContent = `Launch ${appName}`;
-        const completeSub = document.getElementById('completeSubtitle');
-        if (completeSub) completeSub.textContent = `${appName} has been installed to your computer and is ready for use.`;
-
-        startedInUninstallMode = !!info.is_uninstall;
-        isUninstallMode = startedInUninstallMode;
-        isInstalledState = info.is_installed;
-        isUpdateState = info.is_update;
-        installedVersion = info.installed_version || "";
-        currentVersion = info.current_version || "";
-        installedTargetDir = info.default_path;
-
-        if (info.config_path) {
-          const configLabel = document.getElementById('configPathLabel');
-          if (configLabel) configLabel.textContent = info.config_path;
-        }
-
-        if (isUninstallMode) {
-          switchToUninstallUI();
-        } else if (info.is_update) {
-          document.getElementById('installPathInput').value = info.default_path;
-          switchToUpdateUI(info.installed_version, info.current_version);
-        } else if (info.is_installed) {
-          document.getElementById('installPathInput').value = info.default_path;
-          switchToInstalledUI();
-        } else {
-          document.getElementById('installPathInput').value = info.default_path;
-          switchToFreshInstallUI();
-        }
-      } catch (err) {
-        console.error("Init error:", err);
-      } finally {
-        await invoke('show_window');
-      }
-    }
-
-    // Installed Actions handlers
-    document.getElementById('btnLaunchExisting').addEventListener('click', async () => {
-      await invoke('launch_app', { targetDir: installedTargetDir });
-      await invoke('close_installer');
-    });
-
-    document.getElementById('btnRepair').addEventListener('click', () => {
-      const desktopShortcut = document.getElementById('chkDesktopShortcut').checked;
-      const launchOnStartup = document.getElementById('chkStartupLaunch').checked;
-      const customPath = document.getElementById('installPathInput').value;
-      const targetDir = (customPath && customPath.trim()) ? customPath.trim() : installedTargetDir;
-
-      transitionScreens(
-        document.getElementById('screenWelcome'),
-        document.getElementById('screenInstalling'),
-        () => {
-          document.getElementById('installingTitle').textContent = `Repairing ${appName}...`;
-          document.getElementById('installingSubtitle').textContent = "Restoring application binaries...";
-          performInstall(targetDir, desktopShortcut, launchOnStartup);
-        }
-      );
-    });
-
-    // Uninstall Screen handlers
-    document.getElementById('btnGoUninstall').addEventListener('click', () => {
-      switchToUninstallUI();
-    });
-
-    document.getElementById('btnGoUninstallFromUpdate').addEventListener('click', () => {
-      switchToUninstallUI();
-    });
-
-    document.getElementById('btnCancelUninstall').addEventListener('click', () => {
-      if (startedInUninstallMode) {
-        invoke('close_installer');
-      } else if (isUpdateState) {
-        switchToUpdateUI(installedVersion, currentVersion);
-      } else if (isInstalledState) {
-        switchToInstalledUI();
-      } else {
-        invoke('close_installer');
-      }
-    });
-
-    document.getElementById('btnConfirmUninstall').addEventListener('click', () => {
-      executeUninstallFlow();
-    });
-
-    function executeUninstallFlow() {
-      const purge = document.getElementById('chkPurgeConfig') ? document.getElementById('chkPurgeConfig').checked : false;
-
-      transitionScreens(
-        document.getElementById('screenWelcome'),
-        document.getElementById('screenInstalling'),
-        () => {
-          document.getElementById('installingTitle').textContent = `Uninstalling ${appName}...`;
-          document.getElementById('installingSubtitle').textContent = "Removing application files and shortcuts...";
-          performUninstall(purge);
-        }
-      );
-    }
-
-    // Error Box handlers
-    let lastErrorWasUninstall = false;
-
-    function showProgressError(err, isUninstall) {
-      lastErrorWasUninstall = Boolean(isUninstall);
-      const progressWrapper = document.getElementById('progressWrapper');
-      if (progressWrapper) progressWrapper.style.display = 'none';
-
-      const titleEl = document.getElementById('installingTitle');
-      const subEl = document.getElementById('installingSubtitle');
-      const errTitle = document.getElementById('installErrorTitle');
-      const retryBtn = document.getElementById('btnRetryInstall');
-      const errBox = document.getElementById('installErrorBox');
-      const errText = document.getElementById('installErrorText');
-
-      if (isUninstall) {
-        if (titleEl) titleEl.textContent = "Uninstallation Problem";
-        if (subEl) subEl.textContent = "Unable to finish removing all program files.";
-        if (errTitle) errTitle.textContent = "Uninstallation Problem";
-        if (retryBtn) retryBtn.style.display = 'none';
-      } else {
-        if (titleEl) titleEl.textContent = "Installation Problem";
-        if (subEl) subEl.textContent = "Unable to finish copying or registering files.";
-        if (errTitle) errTitle.textContent = "Installation Problem";
-        if (retryBtn) retryBtn.style.display = 'inline-flex';
-      }
-      if (errText) errText.textContent = String(err || "An unexpected error occurred.");
-      if (errBox) errBox.style.display = 'flex';
-    }
-
-    document.getElementById('btnBackFromError').addEventListener('click', () => {
-      document.getElementById('installErrorBox').style.display = 'none';
-      document.getElementById('progressWrapper').style.display = 'flex';
-      transitionScreens(
-        document.getElementById('screenInstalling'),
-        document.getElementById('screenWelcome'),
-        () => {
-          document.body.classList.remove('installing-active');
-          if (!lastErrorWasUninstall && customDrawer && !customDrawer.classList.contains('expanded')) {
-            toggleCustomDrawer();
-          }
-        }
-      );
-    });
-
-    document.getElementById('btnRetryInstall').addEventListener('click', async () => {
-      document.getElementById('installErrorBox').style.display = 'none';
-      document.getElementById('progressWrapper').style.display = 'flex';
-      document.getElementById('installingTitle').textContent = `Installing ${appName}...`;
-      document.getElementById('installingSubtitle').textContent = "Extracting application binaries...";
-      const targetDir = document.getElementById('installPathInput').value || installedTargetDir;
-      const desktopShortcut = document.getElementById('chkDesktopShortcut').checked;
-      const launchOnStartup = document.getElementById('chkStartupLaunch').checked;
-      await performInstall(targetDir, desktopShortcut, launchOnStartup);
-    });
-
-    document.getElementById('btnCancelInstall').addEventListener('click', () => {
-      invoke('close_installer');
-    });
-
-    // Main install button click (Fresh Setup)
-    document.getElementById('btnMainInstall').addEventListener('click', () => {
-      const targetDir = document.getElementById('installPathInput').value || installedTargetDir;
-      installedTargetDir = targetDir;
-      const desktopShortcut = document.getElementById('chkDesktopShortcut').checked;
-      const launchOnStartup = document.getElementById('chkStartupLaunch').checked;
-
-      transitionScreens(
-        document.getElementById('screenWelcome'),
-        document.getElementById('screenInstalling'),
-        () => {
-          document.getElementById('installingTitle').textContent = `Installing ${appName}...`;
-          document.getElementById('installingSubtitle').textContent = "Extracting application binaries...";
-          performInstall(targetDir, desktopShortcut, launchOnStartup);
-        }
-      );
-    });
-
-    // Main update button click (Update Mode)
-    document.getElementById('btnMainUpdate').addEventListener('click', () => {
-      const targetDir = document.getElementById('installPathInput').value || installedTargetDir;
-      installedTargetDir = targetDir;
-      const desktopShortcut = document.getElementById('chkDesktopShortcut').checked;
-      const launchOnStartup = document.getElementById('chkStartupLaunch').checked;
-
-      transitionScreens(
-        document.getElementById('screenWelcome'),
-        document.getElementById('screenInstalling'),
-        () => {
-          document.getElementById('installingTitle').textContent = `Updating ${appName}...`;
-          document.getElementById('installingSubtitle').textContent = "Removing legacy version and upgrading files...";
-          performInstall(targetDir, desktopShortcut, launchOnStartup);
-        }
-      );
-    });
-
-    // Update the Wavy Progress Bar
-    function setProgress(pct, statusText) {
-      if (statusText) {
-        document.getElementById('installingSubtitle').textContent = statusText;
-      }
-      const fill = document.getElementById('wavyFill');
-      if (fill) {
-        const clamped = Math.max(0, Math.min(100, pct));
-        fill.style.width = clamped + "%";
-      }
-      document.getElementById('progressPercentLabel').textContent = pct + "%";
-    }
-
-    async function performInstall(targetDir, createShortcut, launchOnStartup) {
-      installedTargetDir = targetDir;
-      const errBox = document.getElementById('installErrorBox');
-      if (errBox) errBox.style.display = 'none';
-      const progressWrapper = document.getElementById('progressWrapper');
-      if (progressWrapper) progressWrapper.style.display = 'flex';
-      setProgress(25, isUpdateState ? "Updating application binaries..." : "Extracting application binaries...");
-      try {
-        await invoke('start_install', {
-          targetDir,
-          createDesktopShortcut: createShortcut,
-          launchOnStartup: Boolean(launchOnStartup),
-          launchAfter: false // handled by Finish button
-        });
-
-        setProgress(75, "Creating shortcuts & registering app...");
-
-        setTimeout(() => {
-          setProgress(100, isUpdateState ? "Finishing update..." : "Finishing setup...");
-          setTimeout(() => {
-            transitionScreens(
-              document.getElementById('screenInstalling'),
-              document.getElementById('screenComplete'),
-              () => {
-                document.body.classList.remove('installing-active');
-                if (isUpdateState) {
-                  document.getElementById('completeTitle').textContent = "Update Complete";
-                  document.getElementById('completeSubtitle').textContent = `${appName} has been updated to the latest version and is ready for use.`;
-                }
-              }
-            );
-
-            const finishBtn = document.getElementById('btnFinishAction');
-            finishBtn.onclick = async () => {
-              const shouldLaunch = document.getElementById('chkFinishLaunch').checked;
-              if (shouldLaunch) {
-                await invoke('launch_app', { targetDir: installedTargetDir });
-              }
-              await invoke('close_installer');
-            };
-          }, 600);
-        }, 600);
-
-      } catch (err) {
-        showProgressError(err, false);
-      }
-    }
-
-    async function performUninstall(purgeConfig) {
-      const errBox = document.getElementById('installErrorBox');
-      if (errBox) errBox.style.display = 'none';
-      const progressWrapper = document.getElementById('progressWrapper');
-      if (progressWrapper) progressWrapper.style.display = 'flex';
-      setProgress(35, "Removing application shortcuts...");
-      try {
-        await invoke('start_uninstall', { purgeConfig });
-        setProgress(75, "Cleaning up registry and program files...");
-
-        setTimeout(() => {
-          setProgress(100, "Removal complete");
-          setTimeout(() => {
-            transitionScreens(
-              document.getElementById('screenInstalling'),
-              document.getElementById('screenComplete'),
-              () => {
-                document.body.classList.remove('installing-active');
-                document.getElementById('completeTitle').textContent = "Uninstalled Successfully";
-                document.getElementById('completeSubtitle').textContent = `${appName} has been completely removed from your PC.`;
-                document.getElementById('finishLaunchWrapper').style.display = 'none';
-
-                const finishBtn = document.getElementById('btnFinishAction');
-                finishBtn.textContent = "Close";
-                finishBtn.onclick = () => invoke('close_installer');
-              }
-            );
-          }, 600);
-        }, 600);
-
-      } catch (err) {
-        showProgressError(err, true);
-      }
-    }
-
-    init();
-  </script>
+  <script src="./app.js"></script>
 </body>
 </html>

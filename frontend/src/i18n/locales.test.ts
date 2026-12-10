@@ -4,8 +4,9 @@ import en from './locales/en.json'
 import es from './locales/es.json'
 import id from './locales/id.json'
 import ja from './locales/ja.json'
+import zh from './locales/zh.json'
 
-const locales = { en, es, id, ja } as const
+const locales = { en, es, id, ja, zh } as const
 
 function collectMessageKeys(obj: Record<string, unknown>, prefix = ''): Array<[string, string]> {
   const entries: Array<[string, string]> = []
@@ -47,6 +48,16 @@ describe('i18n locale bundles', () => {
       i18n.global.locale.value = locale
       const rendered = i18n.global.t('settings.excludePatternSubtitle')
       expect(rendered).toContain('\\.tmp$|@eaDir')
+    }
+  })
+
+  it('has identical key sets across all locales', () => {
+    const enKeys = collectMessageKeys(locales.en as Record<string, unknown>).map(([k]) => k).sort()
+
+    for (const [locale, messages] of Object.entries(locales)) {
+      if (locale === 'en') continue
+      const localeKeys = collectMessageKeys(messages as Record<string, unknown>).map(([k]) => k).sort()
+      expect(localeKeys, `Key mismatch in locale '${locale}'`).toEqual(enKeys)
     }
   })
 })

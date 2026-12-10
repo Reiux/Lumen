@@ -1,13 +1,18 @@
 import { reactive } from 'vue'
 import { ConfigManager } from '../../bindings/app/core'
 
+export type TimestampSource = 'auto_metadata' | 'filename_only' | 'file_mtime'
+
 export interface PreferencesState {
   useQuota: boolean
   saver: boolean
   autoCheckUpdates: boolean
-  autoUpdateIntervalHours: number
   lastUpdateCheck: number
   notifyOnComplete: boolean
+  watchFoldersEnabled: boolean
+  minimizeToTray: boolean
+  onboardingCompleted: boolean
+  timestampSource: TimestampSource
   initialized: boolean
 }
 
@@ -15,9 +20,12 @@ export const preferencesState = reactive<PreferencesState>({
   useQuota: false,
   saver: false,
   autoCheckUpdates: true,
-  autoUpdateIntervalHours: 6,
   lastUpdateCheck: 0,
   notifyOnComplete: true,
+  watchFoldersEnabled: false,
+  minimizeToTray: false,
+  onboardingCompleted: false,
+  timestampSource: 'auto_metadata',
   initialized: false,
 })
 
@@ -28,6 +36,17 @@ export async function refreshPreferences() {
       preferencesState.useQuota = !!settings.useQuota
       preferencesState.saver = !!settings.saver
       preferencesState.notifyOnComplete = settings.notifyOnComplete ?? true
+      preferencesState.watchFoldersEnabled = !!settings.watchFoldersEnabled
+      preferencesState.minimizeToTray = !!settings.minimizeToTray
+      preferencesState.onboardingCompleted = !!settings.onboardingCompleted
+      const rawSource = settings.timestampSource
+      if (rawSource === 'filename_only' || rawSource === 'file_mtime') {
+        preferencesState.timestampSource = rawSource
+      } else if (settings.setDateFromFilename) {
+        preferencesState.timestampSource = 'filename_only'
+      } else {
+        preferencesState.timestampSource = 'auto_metadata'
+      }
     }
   } catch {
     // Ignore in tests/mock
@@ -36,15 +55,6 @@ export async function refreshPreferences() {
   try {
     const autoUpdates = await ConfigManager.GetAutoCheckUpdates()
     preferencesState.autoCheckUpdates = autoUpdates ?? true
-  } catch {
-    // Ignore in tests/mock
-  }
-
-  try {
-    const interval = await ConfigManager.GetAutoUpdateIntervalHours()
-    if (typeof interval === 'number' && interval >= 1) {
-      preferencesState.autoUpdateIntervalHours = interval
-    }
   } catch {
     // Ignore in tests/mock
   }
@@ -139,21 +149,6 @@ export async function setAutoCheckUpdates(enabled: boolean) {
   }
 }
 
-export async function setAutoUpdateIntervalHours(hours: number) {
-  const seq = nextSeq('autoUpdateIntervalHours')
-  const prev = preferencesState.autoUpdateIntervalHours
-  preferencesState.autoUpdateIntervalHours = hours
-  try {
-    await ConfigManager.SetAutoUpdateIntervalHours(hours)
-  } catch (err) {
-    if (isLatestSeq('autoUpdateIntervalHours', seq)) {
-      preferencesState.autoUpdateIntervalHours = prev
-    }
-    console.error('Failed to update autoUpdateIntervalHours:', err)
-    throw err
-  }
-}
-
 export async function setNotifyOnComplete(enabled: boolean) {
   const seq = nextSeq('notifyOnComplete')
   const prev = preferencesState.notifyOnComplete
@@ -165,6 +160,51 @@ export async function setNotifyOnComplete(enabled: boolean) {
       preferencesState.notifyOnComplete = prev
     }
     console.error('Failed to update notifyOnComplete:', err)
+    throw err
+  }
+}
+
+export async function setOnboardingCompleted(completed: boolean) {
+  const seq = nextSeq('onboardingCompleted')
+  const prev = preferencesState.onboardingCompleted
+  preferencesState.onboardingCompleted = completed
+  try {
+    await ConfigManager.SetOnboardingCompleted(completed)
+  } catch (err) {
+    if (isLatestSeq('onboardingCompleted', seq)) {
+      preferencesState.onboardingCompleted = prev
+    }
+    console.error('Failed to update onboardingCompleted:', err)
+    throw err
+  }
+}
+
+export async function setTimestampSource(source: TimestampSource) {
+  const seq = nextSeq('timestampSource')
+  const prev = preferencesState.timestampSource
+  preferencesState.timestampSource = source
+  try {
+    await ConfigManager.SetTimestampSource(source)
+  } catch (err) {
+    if (isLatestSeq('timestampSource', seq)) {
+      preferencesState.timestampSource = prev
+    }
+    console.error('Failed to update timestampSource:', err)
+    throw err
+  }
+}
+
+export async function setMinimizeToTray(enabled: boolean) {
+  const seq = nextSeq('minimizeToTray')
+  const prev = preferencesState.minimizeToTray
+  preferencesState.minimizeToTray = enabled
+  try {
+    await ConfigManager.SetMinimizeToTray(enabled)
+  } catch (err) {
+    if (isLatestSeq('minimizeToTray', seq)) {
+      preferencesState.minimizeToTray = prev
+    }
+    console.error('Failed to update minimizeToTray:', err)
     throw err
   }
 }

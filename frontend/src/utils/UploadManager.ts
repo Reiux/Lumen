@@ -177,7 +177,7 @@ class UploadManager {
   private setupEventListeners() {
     // Handle upload start
     Events.On("uploadStart", (event: { data: UploadBatchStart }) => {
-      const data = (event?.data || {}) as Record<string, any>;
+      const data = (event?.data || {}) as unknown as Record<string, unknown>;
       const totalFiles = Number(data.Total ?? data.total ?? 0);
       const totalBytes = Number(data.TotalBytes ?? data.totalBytes ?? 0);
       const isDryRun = Boolean(data.IsDryRun ?? data.isDryRun ?? false);
