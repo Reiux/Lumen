@@ -804,21 +804,12 @@ impl UploadEngine {
             failed: count_failed,
         }).await;
 
-        let album_requested = opts.album_auto_mode || !opts.album_name.trim().is_empty();
-        if (opts.delete_from_host || opts.trash_on_delete) && !opts.dry_run {
-            for (res, snaps) in finished_results.iter().zip(result_snapshots.iter()) {
-                if !res.is_error
-                    && res.skip_code != "dry-run"
-                    && res.skip_code != "hash-cache"
-                    && res.skip_code != "live-photo-partial-remote"
-                    && !(album_requested && res.skipped)
-                {
-                    for p in &res.paths {
-                        remove_regular_file_if_not_symlink(p, snaps.get(p), opts.trash_on_delete);
-                    }
-                }
-            }
-        }
+        apply_post_upload_deletion(
+            &finished_results,
+            &result_snapshots,
+            &opts,
+            |target| trash::delete(target).map_err(|e| e.to_string()),
+        );
 
         Ok(finished_results)
     }
@@ -969,12 +960,11 @@ impl UploadEngine {
             }
         };
 
-        // Stage 1.5: Local Hash Cache Check (never short-circuit when delete_from_host or trash_on_delete is enabled;
-        // always verify remotely before allowing local deletion)
+        // Stage 1.5: Local Hash Cache Check (never short-circuit when delete_from_host is enabled;
+        // always verify remotely before allowing local deletion or trashing)
         if !opts.force_upload
             && opts.use_local_hash_cache
             && !opts.delete_from_host
-            && !opts.trash_on_delete
         {
             if let Some(cache) = hash_cache {
                 if let Ok(Some(cached_key)) = cache.get_async(account_email, &sha1_b64, file_size).await {
@@ -1490,8 +1480,8 @@ impl UploadEngine {
             let mut photo_from_cache = false;
             let mut video_from_cache = false;
 
-            // Never short-circuit via local-only cache when delete_from_host or trash_on_delete is enabled
-            if opts.use_local_hash_cache && !opts.delete_from_host && !opts.trash_on_delete {
+            // Never short-circuit via local-only cache when delete_from_host is enabled
+            if opts.use_local_hash_cache && !opts.delete_from_host {
                 if let Some(cache) = hash_cache {
                     photo_remote = cache.get_async(account_email, &photo_b64, p_meta.len() as i64).await.ok().flatten();
                     photo_from_cache = photo_remote.is_some();
@@ -1917,11 +1907,55 @@ impl UploadEngine {
     }
 }
 
+fn apply_post_upload_deletion<F>(
+    finished_results: &[FileUploadResult],
+    result_snapshots: &[HashMap<PathBuf, FileSnapshot>],
+    opts: &UploadOptions,
+    mut trasher: F,
+) where
+    F: FnMut(&Path) -> Result<(), String>,
+{
+    let album_requested = opts.album_auto_mode || !opts.album_name.trim().is_empty();
+    if opts.delete_from_host && !opts.dry_run {
+        for (res, snaps) in finished_results.iter().zip(result_snapshots.iter()) {
+            if !res.is_error
+                && res.skip_code != "dry-run"
+                && res.skip_code != "hash-cache"
+                && res.skip_code != "live-photo-partial-remote"
+                && !(album_requested && res.skipped)
+            {
+                for p in &res.paths {
+                    remove_regular_file_with_trasher(
+                        p,
+                        snaps.get(p),
+                        opts.trash_on_delete,
+                        &mut trasher,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 fn remove_regular_file_if_not_symlink(
     path: &Path,
     expected: Option<&FileSnapshot>,
     trash_on_delete: bool,
 ) {
+    remove_regular_file_with_trasher(path, expected, trash_on_delete, |target| {
+        trash::delete(target).map_err(|e| e.to_string())
+    });
+}
+
+fn remove_regular_file_with_trasher<F>(
+    path: &Path,
+    expected: Option<&FileSnapshot>,
+    trash_on_delete: bool,
+    mut trasher: F,
+) where
+    F: FnMut(&Path) -> Result<(), String>,
+{
     let Some(expected_snap) = expected else {
         warn!(
             "Skipping deletion of '{}' because no pre-upload metadata snapshot was recorded",
@@ -1940,7 +1974,7 @@ fn remove_regular_file_if_not_symlink(
                 return;
             }
             if trash_on_delete {
-                if let Err(e) = trash::delete(path) {
+                if let Err(e) = trasher(path) {
                     warn!("Failed to move '{}' to Trash: {}", path.display(), e);
                 }
             } else if let Err(e) = fs::remove_file(path) {
@@ -2090,5 +2124,128 @@ mod tests {
 
         assert!(!unchanged.exists(), "unchanged file should be removed");
         assert!(modified.exists(), "modified-in-place file must NOT be deleted");
+    }
+
+    #[test]
+    fn test_remove_regular_file_with_trasher_never_unlinks_on_error() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("keep_on_trash_err.jpg");
+        fs::write(&file, b"important photo").unwrap();
+        let snap = FileSnapshot::from_metadata(&fs::symlink_metadata(&file).unwrap());
+
+        let mut called = Vec::new();
+        remove_regular_file_with_trasher(&file, Some(&snap), true, |target| {
+            called.push(target.to_path_buf());
+            Err("trash backend unavailable".to_string())
+        });
+
+        assert_eq!(called, vec![file.clone()]);
+        assert!(
+            file.exists(),
+            "trasher failure must NEVER fall back to fs::remove_file"
+        );
+
+        let mut ok_called = Vec::new();
+        remove_regular_file_with_trasher(&file, Some(&snap), true, |target| {
+            ok_called.push(target.to_path_buf());
+            Ok(())
+        });
+        assert_eq!(ok_called, vec![file.clone()]);
+        assert!(
+            file.exists(),
+            "trash_on_delete=true must invoke trasher and never call fs::remove_file"
+        );
+    }
+
+    #[test]
+    fn test_apply_post_upload_deletion_gates_and_live_photo_pairs() {
+        let dir = tempdir().unwrap();
+        let single = dir.path().join("single.jpg");
+        let live_photo = dir.path().join("IMG_0001.HEIC");
+        let live_video = dir.path().join("IMG_0001.MOV");
+        fs::write(&single, b"single").unwrap();
+        fs::write(&live_photo, b"heic").unwrap();
+        fs::write(&live_video, b"mov").unwrap();
+
+        let mk_snap = |p: &Path| FileSnapshot::from_metadata(&fs::symlink_metadata(p).unwrap());
+        let results = vec![
+            FileUploadResult {
+                media_key: "k1".to_string(),
+                is_error: false,
+                is_live_photo: false,
+                skipped: false,
+                skip_code: String::new(),
+                skip_reason: String::new(),
+                error_message: String::new(),
+                path: single.clone(),
+                paths: vec![single.clone()],
+                size_bytes: 6,
+                duration_ms: 1,
+                account_email: "user@example.com".to_string(),
+            },
+            FileUploadResult {
+                media_key: "k2".to_string(),
+                is_error: false,
+                is_live_photo: true,
+                skipped: false,
+                skip_code: String::new(),
+                skip_reason: String::new(),
+                error_message: String::new(),
+                path: live_photo.clone(),
+                paths: vec![live_photo.clone(), live_video.clone()],
+                size_bytes: 7,
+                duration_ms: 1,
+                account_email: "user@example.com".to_string(),
+            },
+        ];
+        let snapshots = vec![
+            HashMap::from([(single.clone(), mk_snap(&single))]),
+            HashMap::from([
+                (live_photo.clone(), mk_snap(&live_photo)),
+                (live_video.clone(), mk_snap(&live_video)),
+            ]),
+        ];
+
+        // 1. delete_from_host=false, trash_on_delete=true must NEVER invoke trasher or unlink
+        let mut trashed_disabled = Vec::new();
+        apply_post_upload_deletion(
+            &results,
+            &snapshots,
+            &UploadOptions {
+                delete_from_host: false,
+                trash_on_delete: true,
+                ..Default::default()
+            },
+            |target| {
+                trashed_disabled.push(target.to_path_buf());
+                Ok(())
+            },
+        );
+        assert!(trashed_disabled.is_empty());
+        assert!(single.exists() && live_photo.exists() && live_video.exists());
+
+        // 2. delete_from_host=true, trash_on_delete=true trashes single file and both Live Photo paths
+        let mut trashed_enabled = Vec::new();
+        apply_post_upload_deletion(
+            &results,
+            &snapshots,
+            &UploadOptions {
+                delete_from_host: true,
+                trash_on_delete: true,
+                ..Default::default()
+            },
+            |target| {
+                trashed_enabled.push(target.to_path_buf());
+                Ok(())
+            },
+        );
+        assert_eq!(
+            trashed_enabled,
+            vec![single.clone(), live_photo.clone(), live_video.clone()]
+        );
+        assert!(
+            single.exists() && live_photo.exists() && live_video.exists(),
+            "trasher mock did not unlink files, proving fs::remove_file was not called"
+        );
     }
 }

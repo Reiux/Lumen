@@ -1548,3 +1548,59 @@ async fn test_upload_records_file_path_and_trash_safety_guards() {
         "failed album attach must NEVER delete or trash local file"
     );
 }
+
+#[tokio::test]
+async fn test_trash_on_delete_without_delete_from_host_never_deletes_and_uses_hash_cache() {
+    let server = MockServer::start().await;
+    let base_url = server.uri();
+
+    let dir = tempdir().unwrap();
+    let photo = create_test_file(dir.path(), "cached_keep.jpg", b"cached keep payload");
+    let (_, sha1_b64) = lumen_core::dedup::calculate_file_sha1(&photo).unwrap();
+    let size = fs::metadata(&photo).unwrap().len() as i64;
+
+    let cfg_mgr = Arc::new(ConfigManager::new_with_mock_keyring(dir.path().join("lumen.config")));
+    cfg_mgr
+        .save_credential("user@example.com", "androidId=1&Email=user@example.com&Token=tok")
+        .unwrap();
+
+    let hash_cache = HashCache::open(&dir.path().join("hashes.db")).unwrap();
+    hash_cache
+        .put("user@example.com", &sha1_b64, "existing_cached_key", size, 0)
+        .unwrap();
+    let album_registry = AlbumRegistry::new(dir.path().join("albums.json")).unwrap();
+
+    // No remote upload/hash endpoints mounted: if hash cache is bypassed, wiremock returns 404
+    // and we catch the bypass without touching the OS Trash.
+    let engine = UploadEngine::new(cfg_mgr, Some(hash_cache), album_registry);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(100);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let results = engine
+        .run_upload(
+            vec![UploadWorkItem::Single {
+                path: photo.clone(),
+                account_email: "user@example.com".to_string(),
+            }],
+            UploadOptions {
+                threads: 1,
+                use_local_hash_cache: true,
+                delete_from_host: false,
+                trash_on_delete: true,
+                custom_endpoint_base: Some(base_url),
+                ..Default::default()
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+    let _ = drain.await;
+
+    assert_eq!(results.len(), 1);
+    assert!(!results[0].is_error, "expected local hash cache hit, got error: {}", results[0].error_message);
+    assert!(results[0].skipped);
+    assert_eq!(results[0].skip_code, "hash-cache");
+    assert!(
+        photo.exists(),
+        "trash_on_delete=true with delete_from_host=false must NEVER delete or trash local file"
+    );
+}

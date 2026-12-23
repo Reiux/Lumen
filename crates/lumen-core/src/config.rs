@@ -24,6 +24,18 @@ pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
     raw.to_string()
 }
 
+pub fn canonicalize_lossy(path: &Path) -> PathBuf {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| {
+        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+            if let Ok(cp) = fs::canonicalize(parent) {
+                return cp.join(name);
+            }
+        }
+        path.to_path_buf()
+    });
+    PathBuf::from(strip_windows_verbatim_prefix(&resolved.to_string_lossy()))
+}
+
 pub fn paths_equal(a: &Path, b: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -261,6 +273,8 @@ pub enum TimestampSource {
 
 pub const MAX_FOLDER_EXCLUDE_PATTERNS: usize = 32;
 pub const MAX_FOLDER_EXCLUDE_PATTERN_LEN: usize = 256;
+pub const MAX_FOLDER_INCLUDE_EXTENSIONS: usize = 32;
+pub const MAX_FOLDER_INCLUDE_EXTENSION_LEN: usize = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct WatchedFolderConfig {
@@ -278,6 +292,8 @@ pub struct WatchedFolderConfig {
     pub album_name_or_key: String,
     #[serde(default, rename = "media_filter")]
     pub media_filter: MediaFilter,
+    #[serde(default, rename = "include_extensions")]
+    pub include_extensions: Vec<String>,
     #[serde(default, rename = "exclude_patterns")]
     pub exclude_patterns: Vec<String>,
     #[serde(default, rename = "min_file_size_bytes")]
@@ -288,7 +304,69 @@ pub struct WatchedFolderConfig {
     pub delete_after_backup: bool,
 }
 
+pub fn normalize_include_extension(raw: &str) -> Result<String, String> {
+    if raw.contains('\0') {
+        return Err("Include extension contains an invalid NUL byte".to_string());
+    }
+    let trimmed = raw.trim();
+    let without_dot = trimmed.strip_prefix('.').unwrap_or(trimmed);
+    if without_dot.is_empty() {
+        return Err("Include extension must not be empty".to_string());
+    }
+    if without_dot.len() > MAX_FOLDER_INCLUDE_EXTENSION_LEN {
+        return Err(format!(
+            "Include extension '{}' exceeds maximum length of {} characters",
+            without_dot, MAX_FOLDER_INCLUDE_EXTENSION_LEN
+        ));
+    }
+    if !without_dot.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err(format!(
+            "Include extension '{}' must contain only ASCII letters and digits",
+            trimmed
+        ));
+    }
+    Ok(without_dot.to_ascii_lowercase())
+}
+
+pub fn normalize_include_extensions(raws: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(raws.len().min(MAX_FOLDER_INCLUDE_EXTENSIONS));
+    let mut seen = std::collections::HashSet::new();
+    for (idx, raw) in raws.iter().enumerate() {
+        let norm = normalize_include_extension(raw)
+            .map_err(|e| format!("Include extension #{}: {}", idx + 1, e))?;
+        if seen.insert(norm.clone()) {
+            if out.len() >= MAX_FOLDER_INCLUDE_EXTENSIONS {
+                return Err(format!(
+                    "Too many include extensions; maximum allowed is {}",
+                    MAX_FOLDER_INCLUDE_EXTENSIONS
+                ));
+            }
+            out.push(norm);
+        }
+    }
+    Ok(out)
+}
+
+pub fn sort_watched_folder_configs_by_specificity(configs: &mut [WatchedFolderConfig]) {
+    configs.sort_by(|a, b| {
+        let a_depth = canonicalize_lossy(Path::new(&a.path)).components().count();
+        let b_depth = canonicalize_lossy(Path::new(&b.path)).components().count();
+        b_depth
+            .cmp(&a_depth)
+            .then_with(|| b.path.len().cmp(&a.path.len()))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+}
+
 pub fn validate_folder_rules(cfg: &WatchedFolderConfig) -> Result<(), String> {
+    if cfg.include_extensions.len() > MAX_FOLDER_INCLUDE_EXTENSIONS {
+        return Err(format!(
+            "Too many include extensions ({}); maximum allowed is {}",
+            cfg.include_extensions.len(),
+            MAX_FOLDER_INCLUDE_EXTENSIONS
+        ));
+    }
+    normalize_include_extensions(&cfg.include_extensions)?;
     if cfg.exclude_patterns.len() > MAX_FOLDER_EXCLUDE_PATTERNS {
         return Err(format!(
             "Too many exclude patterns ({}); maximum allowed is {}",
@@ -348,6 +426,8 @@ pub struct Preferences {
     pub upload_threads: usize,
     #[serde(default, rename = "delete_from_host")]
     pub delete_from_host: bool,
+    #[serde(default = "default_true", rename = "trash_on_delete")]
+    pub trash_on_delete: bool,
     #[serde(default, rename = "disable_unsupported_files_filter")]
     pub disable_unsupported_files_filter: bool,
     #[serde(default, rename = "set_date_from_filename")]
@@ -510,6 +590,7 @@ impl Default for Preferences {
             update_existing_photos_to_live: false,
             upload_threads: 3,
             delete_from_host: false,
+            trash_on_delete: true,
             disable_unsupported_files_filter: false,
             set_date_from_filename: false,
             exclude_pattern: String::new(),
@@ -1440,5 +1521,146 @@ preferences:
         let err = secure_copy_file(&src, &dst).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert!(!dst.exists());
+    }
+
+    #[test]
+    fn test_preferences_trash_on_delete_defaults_and_serde() {
+        assert!(Preferences::default().trash_on_delete);
+
+        // Legacy YAML omitting trash_on_delete deserializes as true
+        let legacy_yaml = "preferences:\n  delete_from_host: false\n";
+        let cfg: Config = serde_yaml::from_str(legacy_yaml).unwrap();
+        assert!(cfg.preferences.trash_on_delete);
+
+        // Explicit false persists
+        let explicit_false = "preferences:\n  trash_on_delete: false\n";
+        let cfg_false: Config = serde_yaml::from_str(explicit_false).unwrap();
+        assert!(!cfg_false.preferences.trash_on_delete);
+    }
+
+    #[test]
+    fn test_include_extensions_normalization_and_validation() {
+        assert_eq!(normalize_include_extension("  .JPG ").unwrap(), "jpg");
+        assert_eq!(normalize_include_extension("heic").unwrap(), "heic");
+        assert_eq!(normalize_include_extension("3gp").unwrap(), "3gp");
+        assert_eq!(
+            normalize_include_extension(&"a".repeat(MAX_FOLDER_INCLUDE_EXTENSION_LEN)).unwrap(),
+            "a".repeat(MAX_FOLDER_INCLUDE_EXTENSION_LEN)
+        );
+
+        for invalid in [
+            "",
+            "   ",
+            ".",
+            "..jpg",
+            ".jpg.",
+            "*.jpg",
+            "jp?",
+            "a/b",
+            "a\\b",
+            "j p g",
+            "jpg\0",
+            "café",
+        ] {
+            assert!(
+                normalize_include_extension(invalid).is_err(),
+                "expected '{}' to be rejected",
+                invalid
+            );
+        }
+        assert!(normalize_include_extension(&"a".repeat(MAX_FOLDER_INCLUDE_EXTENSION_LEN + 1)).is_err());
+
+        // Deduplicates preserving first-seen order
+        let deduped = normalize_include_extensions(&[
+            ".JPG".to_string(),
+            "png".to_string(),
+            "  jpg ".to_string(),
+            ".HEIC".to_string(),
+            "PNG".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(deduped, vec!["jpg", "png", "heic"]);
+
+        // 32 unique + 1 duplicate still normalizes to 32 unique entries
+        let mut with_dup: Vec<String> = (0..MAX_FOLDER_INCLUDE_EXTENSIONS)
+            .map(|i| format!("e{}", i))
+            .collect();
+        with_dup.push("E0".to_string());
+        assert_eq!(
+            normalize_include_extensions(&with_dup).unwrap().len(),
+            MAX_FOLDER_INCLUDE_EXTENSIONS
+        );
+
+        // 33 unique rejected by normalize_include_extensions
+        let mut too_many_unique: Vec<String> = (0..=MAX_FOLDER_INCLUDE_EXTENSIONS)
+            .map(|i| format!("e{}", i))
+            .collect();
+        assert!(normalize_include_extensions(&too_many_unique).is_err());
+
+        // validate_folder_rules rejects > 32 raw entries and invalid entries
+        let mut cfg = WatchedFolderConfig {
+            include_extensions: too_many_unique.clone(),
+            ..Default::default()
+        };
+        assert!(validate_folder_rules(&cfg).is_err());
+        too_many_unique.pop();
+        cfg.include_extensions = too_many_unique;
+        assert!(validate_folder_rules(&cfg).is_ok());
+
+        cfg.include_extensions = vec!["*.jpg".to_string()];
+        assert!(validate_folder_rules(&cfg).is_err());
+
+        // Legacy YAML without include_extensions defaults to empty vec
+        let legacy_yaml = "preferences:\n  watched_folder_configs:\n    - path: /tmp/cam\n";
+        let loaded: Config = serde_yaml::from_str(legacy_yaml).unwrap();
+        assert!(loaded.preferences.watched_folder_configs[0]
+            .include_extensions
+            .is_empty());
+    }
+
+    #[test]
+    fn test_sort_watched_folder_configs_by_specificity() {
+        let dir = tempdir().unwrap();
+        let shallow_long = dir.path().join("very_long_shallow_directory_name");
+        let deep = dir.path().join("a").join("b").join("c").join("d");
+        let sibling_a = dir.path().join("a").join("b").join("x");
+        let sibling_b = dir.path().join("a").join("b").join("yy");
+        let sibling_c = dir.path().join("a").join("b").join("z");
+        fs::create_dir_all(&shallow_long).unwrap();
+        fs::create_dir_all(&deep).unwrap();
+        fs::create_dir_all(&sibling_a).unwrap();
+        fs::create_dir_all(&sibling_b).unwrap();
+        fs::create_dir_all(&sibling_c).unwrap();
+
+        let mk = |p: &Path| WatchedFolderConfig {
+            path: p.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+
+        let mut configs = vec![
+            mk(&shallow_long),
+            mk(&sibling_c),
+            mk(&deep),
+            mk(&sibling_a),
+            mk(&sibling_b),
+        ];
+        sort_watched_folder_configs_by_specificity(&mut configs);
+
+        let ordered: Vec<&str> = configs.iter().map(|c| c.path.as_str()).collect();
+        let expected_deep = deep.to_string_lossy().to_string();
+        let expected_sib_b = sibling_b.to_string_lossy().to_string();
+        let expected_sib_a = sibling_a.to_string_lossy().to_string();
+        let expected_sib_c = sibling_c.to_string_lossy().to_string();
+        let expected_shallow = shallow_long.to_string_lossy().to_string();
+        assert_eq!(
+            ordered,
+            vec![
+                expected_deep.as_str(),
+                expected_sib_b.as_str(),
+                expected_sib_a.as_str(),
+                expected_sib_c.as_str(),
+                expected_shallow.as_str(),
+            ]
+        );
     }
 }

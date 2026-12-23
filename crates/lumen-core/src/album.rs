@@ -1203,6 +1203,41 @@ pub async fn sync_folder_to_album<F>(
     filter_unsupported: bool,
     exclude_pattern: &str,
     cancel: &Arc<AtomicBool>,
+    progress_cb: F,
+) -> Result<AlbumSyncResult, AlbumError>
+where
+    F: FnMut(AlbumSyncProgress) + Send,
+{
+    sync_folder_to_album_with_rules(
+        api,
+        registry,
+        hash_cache,
+        account_email,
+        folder_path,
+        album_name_or_key,
+        include_subfolders,
+        filter_unsupported,
+        exclude_pattern,
+        None,
+        cancel,
+        progress_cb,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn sync_folder_to_album_with_rules<F>(
+    api: Arc<dyn AlbumApi>,
+    registry: &AlbumRegistry,
+    hash_cache: &crate::dedup::HashCache,
+    account_email: &str,
+    folder_path: &Path,
+    album_name_or_key: &str,
+    include_subfolders: bool,
+    filter_unsupported: bool,
+    exclude_pattern: &str,
+    folder_rules: Option<crate::scanner::FolderFilterRules>,
+    cancel: &Arc<AtomicBool>,
     mut progress_cb: F,
 ) -> Result<AlbumSyncResult, AlbumError>
 where
@@ -1248,6 +1283,7 @@ where
         recursive: include_subfolders,
         filter_unsupported_files: filter_unsupported,
         exclude_pattern: exclude_pattern.to_string(),
+        folder_rules,
         ..Default::default()
     };
     let folder_owned = folder_path.to_path_buf();
@@ -1650,5 +1686,69 @@ mod tests {
         assert!(res.cancelled);
         assert_eq!(res.attached_count, 0);
         assert!(api.created.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_sync_folder_to_album_with_rules_filters_include_and_exclude() {
+        let dir = tempfile::tempdir().unwrap();
+        let keep = dir.path().join("keep.jpg");
+        let skip_png = dir.path().join("skip.png");
+        let skip_secret = dir.path().join("secret.jpg");
+        let skip_mp4 = dir.path().join("clip.mp4");
+        fs::write(&keep, b"keep bytes").unwrap();
+        fs::write(&skip_png, b"png bytes").unwrap();
+        fs::write(&skip_secret, b"secret bytes").unwrap();
+        fs::write(&skip_mp4, b"mp4 bytes").unwrap();
+
+        let cache = crate::dedup::HashCache::in_memory().unwrap();
+        for (p, key) in [
+            (&keep, "media_keep"),
+            (&skip_png, "media_png"),
+            (&skip_secret, "media_secret"),
+            (&skip_mp4, "media_mp4"),
+        ] {
+            let (_, hash) = crate::dedup::calculate_file_sha1(p).unwrap();
+            let size = fs::metadata(p).unwrap().len() as i64;
+            cache
+                .put("alice@example.com", &hash, key, size, 1)
+                .unwrap();
+        }
+
+        let api = Arc::new(MockAlbumApi {
+            created: Mutex::new(Vec::new()),
+            added: Mutex::new(Vec::new()),
+            deleted_keys: Mutex::new(Vec::new()),
+        });
+        let reg = AlbumRegistry::in_memory();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let rules = crate::scanner::FolderFilterRules {
+            include_extensions: vec![".JPG".to_string()],
+            exclude_patterns: vec!["secret.*".to_string()],
+            ..Default::default()
+        };
+
+        let res = sync_folder_to_album_with_rules(
+            api.clone(),
+            &reg,
+            &cache,
+            "alice@example.com",
+            dir.path(),
+            "Filtered Album",
+            false,
+            true,
+            "",
+            Some(rules),
+            &cancel,
+            |_| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.total_scanned, 1);
+        assert_eq!(res.matched_cached, 1);
+        assert_eq!(res.attached_count, 1);
+        let created = api.created.lock().unwrap();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].1, vec!["media_keep".to_string()]);
     }
 }
