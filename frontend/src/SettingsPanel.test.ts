@@ -4,9 +4,10 @@ import { i18n } from './i18n'
 import SettingsPanel from './SettingsPanel.vue'
 import settingsPanelSource from './SettingsPanel.vue?raw'
 
-const { mockSetContextMenuEnabled, mockSetTimestampSource } = vi.hoisted(() => ({
+const { mockSetContextMenuEnabled, mockSetTimestampSource, mockSetTrashOnDelete } = vi.hoisted(() => ({
   mockSetContextMenuEnabled: vi.fn().mockResolvedValue(undefined),
   mockSetTimestampSource: vi.fn().mockResolvedValue(undefined),
+  mockSetTrashOnDelete: vi.fn().mockResolvedValue(undefined),
 }))
 
 vi.mock('../bindings/app/core', () => ({
@@ -21,6 +22,7 @@ vi.mock('../bindings/app/core', () => ({
       skipIncompleteLivePhotos: true,
       updateExistingPhotosToLive: false,
       deleteFromHost: false,
+      trashOnDelete: true,
       disableUnsupportedFilesFilter: false,
       setDateFromFilename: false,
       timestampSource: 'auto_metadata',
@@ -49,6 +51,8 @@ vi.mock('../bindings/app/core', () => ({
     SetContextMenuEnabled: mockSetContextMenuEnabled,
     SetTimestampSource: mockSetTimestampSource,
     SetSetDateFromFilename: vi.fn().mockResolvedValue(undefined),
+    SetDeleteFromHost: vi.fn().mockResolvedValue(undefined),
+    SetTrashOnDelete: mockSetTrashOnDelete,
     GetAccounts: vi.fn().mockResolvedValue({ accounts: [], selected: '' }),
     GetCredentials: vi.fn().mockResolvedValue({ credentials: [], selected: '' }),
   },
@@ -98,6 +102,42 @@ describe('SettingsPanel', () => {
     expect(settingsPanelSource).not.toContain('m3-shape-scallop')
     expect(settingsPanelSource).not.toContain('shadow-sm')
     expect(settingsPanelSource).not.toContain('shadow-xs')
+
+    // Proxy subtitle must not mention SOCKS5
+    expect(wrapper.text()).not.toContain('SOCKS5')
+    expect(wrapper.text()).toContain('HTTP or HTTPS')
+
+    // Nested Trash / Recycle Bin toggle is hidden while deleteFromHost is false
+    expect(wrapper.find('#trash-on-delete-switch').exists()).toBe(false)
+
+    // Turning on deleteFromHost opens confirmation dialog showing Trash copy (default true)
+    await wrapper.find('#delete-host-switch').trigger('click')
+    await flushPromises()
+    const trashDialog = wrapper.find('[role="alertdialog"]')
+    expect(trashDialog.exists()).toBe(true)
+    expect(trashDialog.text()).toMatch(/Trash/i)
+    expect(trashDialog.text()).toMatch(/already in Google Photos/i)
+
+    // Confirm enabling deleteFromHost -> nested trashOnDelete switch appears and defaults to checked
+    const enableBtn = trashDialog.findAll('button').find((b) => b.text().includes('Enable deletion'))
+    expect(enableBtn).toBeTruthy()
+    await enableBtn!.trigger('click')
+    await flushPromises()
+
+    const trashSwitch = wrapper.find('#trash-on-delete-switch')
+    expect(trashSwitch.exists()).toBe(true)
+    await trashSwitch.trigger('click')
+    await flushPromises()
+    expect(mockSetTrashOnDelete).toHaveBeenCalledWith(false)
+
+    // Toggle deleteFromHost off then back on -> confirmation dialog shows permanent deletion copy
+    await wrapper.find('#delete-host-switch').trigger('click')
+    await flushPromises()
+    await wrapper.find('#delete-host-switch').trigger('click')
+    await flushPromises()
+    const permDialog = wrapper.find('[role="alertdialog"]')
+    expect(permDialog.exists()).toBe(true)
+    expect(permDialog.text()).toMatch(/permanently deleted/i)
 
     wrapper.unmount()
   })

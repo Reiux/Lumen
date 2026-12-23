@@ -249,7 +249,7 @@ describe('ActivityView', () => {
     await itemRetryBtn.trigger('click')
     await flushPromises()
 
-    expect(mockRetryHistoryItem).toHaveBeenCalledWith('/photos/bad_file.raw')
+    expect(mockRetryHistoryItem).toHaveBeenCalledWith('/photos/bad_file.raw', 'clara.oswald@gmail.com')
 
     // Click Reveal in folder inside expanded run
     const revealBtns = wrapper.findAll('[data-history-item] button[aria-label*="Reveal"]')

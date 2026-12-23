@@ -60,4 +60,24 @@ describe('i18n locale bundles', () => {
       expect(localeKeys, `Key mismatch in locale '${locale}'`).toEqual(enKeys)
     }
   })
+
+  it('describes HTTP/HTTPS proxy only (no SOCKS5) and defines updater.notesLoadFailed across all locales', () => {
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'en',
+      messages: locales,
+    })
+
+    for (const locale of Object.keys(locales) as Array<keyof typeof locales>) {
+      i18n.global.locale.value = locale
+      const proxySubtitle = i18n.global.t('settings.proxyUrlSubtitle')
+      expect(proxySubtitle, `[${locale}] proxyUrlSubtitle`).not.toMatch(/socks/i)
+      expect(proxySubtitle, `[${locale}] proxyUrlSubtitle`).toContain('HTTP')
+      expect(proxySubtitle, `[${locale}] proxyUrlSubtitle`).toContain('HTTPS')
+
+      const notesLoadFailed = i18n.global.t('updater.notesLoadFailed')
+      expect(notesLoadFailed, `[${locale}] updater.notesLoadFailed`).toBeTruthy()
+      expect(notesLoadFailed, `[${locale}] updater.notesLoadFailed`).not.toBe('updater.notesLoadFailed')
+    }
+  })
 })

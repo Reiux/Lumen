@@ -324,11 +324,11 @@ async function handleRetryRun(runId: string) {
   }
 }
 
-async function handleRetryItem(filePath: string, displayName?: string) {
+async function handleRetryItem(filePath: string, displayName?: string, accountEmail?: string) {
   if (!filePath || retryingPath.value) return
   retryingPath.value = filePath
   try {
-    await ConfigManager.RetryHistoryItem(filePath)
+    await ConfigManager.RetryHistoryItem(filePath, accountEmail)
     toast.success(t('activity.toastRetryItemStarted', { name: displayName || basenameFromPath(filePath) }))
     emit('retry-started')
   } catch (err) {
@@ -770,7 +770,7 @@ defineExpose({
                     icon="refresh"
                     :loading="retryingPath === prob.filePath"
                     :aria-label="t('activity.retryItemAria', { name: prob.fileName || basenameFromPath(prob.filePath) })"
-                    @click="handleRetryItem(prob.filePath, prob.fileName)"
+                    @click="handleRetryItem(prob.filePath, prob.fileName, runs.find((r) => r.id === prob.runId)?.accountEmail)"
                   >
                     <span>{{ t('activity.retryItem') }}</span>
                   </M3Button>
@@ -1067,7 +1067,7 @@ defineExpose({
                               icon="refresh"
                               :loading="retryingPath === item.filePath"
                               :aria-label="t('activity.retryItemAria', { name: item.fileName || basenameFromPath(item.filePath) })"
-                              @click="handleRetryItem(item.filePath, item.fileName)"
+                              @click="handleRetryItem(item.filePath, item.fileName, item.accountEmail)"
                             >
                               <span>{{ t('activity.retryItem') }}</span>
                             </M3Button>

@@ -20,7 +20,7 @@ const { t } = useI18n()
 const embeddedSetupURL = 'https://accounts.google.com/EmbeddedSetup'
 
 const emit = defineEmits<{
-  (event: 'account-added'): void
+  (event: 'account-added', email?: string): void
 }>()
 
 const isOpen = defineModel<boolean>('open', { default: false })
@@ -100,7 +100,7 @@ function handleSignInSuccess(connectedEmail: string) {
     const email = verifiedUser.value.email
     verifiedUser.value = null
     isOpen.value = false
-    emit('account-added')
+    emit('account-added', email)
     toast.success(t('googleAuth.toastConnected'), {
       description: email,
     })
@@ -128,7 +128,7 @@ async function handleEmbeddedSignIn() {
     if (attemptSeq !== browserAttemptSeq) return
     if (!isOpen.value) {
       if (connectedEmail) {
-        emit('account-added')
+        emit('account-added', connectedEmail)
       }
       return
     }
@@ -176,7 +176,7 @@ async function handleExternalBrowserSignIn() {
     if (attemptSeq !== browserAttemptSeq) return
     if (!isOpen.value) {
       if (connectedEmail) {
-        emit('account-added')
+        emit('account-added', connectedEmail)
       }
       return
     }
@@ -242,7 +242,7 @@ watch(isOpen, (open) => {
     if (verifiedUser.value) {
       const email = verifiedUser.value.email
       verifiedUser.value = null
-      emit('account-added')
+      emit('account-added', email)
       toast.success(t('googleAuth.toastConnected'), {
         description: email,
       })
@@ -373,7 +373,7 @@ async function handleConnect() {
     if (attemptSeq !== connectAttemptSeq) return
     if (!isOpen.value) {
       if (connectedEmail) {
-        emit('account-added')
+        emit('account-added', connectedEmail)
       }
       return
     }
@@ -393,7 +393,7 @@ async function handleConnect() {
       const email = verifiedUser.value.email
       verifiedUser.value = null
       isOpen.value = false
-      emit('account-added')
+      emit('account-added', email)
       toast.success(t('googleAuth.toastConnected'), {
         description: email,
       })
@@ -411,7 +411,7 @@ function handleDoneSuccess() {
   const email = verifiedUser.value?.email
   verifiedUser.value = null
   isOpen.value = false
-  emit('account-added')
+  emit('account-added', email)
   if (email) {
     toast.success(t('googleAuth.toastConnected'), {
       description: email,

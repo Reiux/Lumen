@@ -130,4 +130,54 @@ describe('UploadManager regression coverage', () => {
     expect(errListener).toHaveBeenCalledTimes(1)
     window.removeEventListener('uploadError', errListener)
   })
+
+  it('does not reset active upload state when upload() is called mid-upload', async () => {
+    const { Events } = await import('@wailsio/runtime')
+    const { uploadManager } = await import('./UploadManager')
+    const emitMock = Events.Emit as ReturnType<typeof vi.fn>
+
+    emitBackend('uploadStart', { Total: 2, TotalBytes: 4096, IsDryRun: false })
+    emitBackend('FileStatus', {
+      MediaKey: 'key_ok',
+      IsError: false,
+      IsLivePhoto: false,
+      Skipped: false,
+      ErrorMessage: '',
+      SkipCode: '',
+      SkipReason: '',
+      Path: '/photos/done.jpg',
+      Paths: ['/photos/done.jpg'],
+      SizeBytes: 2048,
+    })
+
+    expect(uploadManager.state.isUploading).toBe(true)
+    expect(uploadManager.state.uploadedFiles).toBe(1)
+    expect(uploadManager.state.results.success.length).toBe(1)
+
+    emitMock.mockClear()
+    await uploadManager.upload(['/photos/queued.jpg'])
+    expect(emitMock).toHaveBeenCalledWith('startUpload', { files: ['/photos/queued.jpg'], dryRun: false })
+    expect(uploadManager.state.uploadedFiles).toBe(1)
+    expect(uploadManager.state.uploadedBytes).toBe(2048)
+    expect(uploadManager.state.results.success.length).toBe(1)
+    expect(uploadManager.state.scanProgress.isScanning).toBe(false)
+  })
+
+  it('preserves per-account blocked state across syncAccountBlockedFor switches', async () => {
+    const { uploadManager } = await import('./UploadManager')
+
+    uploadManager.state.accountBlocked = {
+      isBlocked: true,
+      reason: 'SIGN_IN_REQUIRED',
+      email: 'alice@example.com',
+      message: 'Sign in again',
+    }
+
+    await uploadManager.syncAccountBlockedFor('bob@example.com')
+    expect(uploadManager.state.accountBlocked.isBlocked).toBe(false)
+
+    await uploadManager.syncAccountBlockedFor('alice@example.com')
+    expect(uploadManager.state.accountBlocked.isBlocked).toBe(true)
+    expect(uploadManager.state.accountBlocked.email).toBe('alice@example.com')
+  })
 })

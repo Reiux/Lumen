@@ -32,6 +32,7 @@ const emit = defineEmits<{
 
 const isLoading = ref(true)
 const watchFoldersEnabled = ref(false)
+const globalPairLivePhotos = ref(false)
 const watchedConfigs = ref<WatchedFolderConfig[]>([])
 const trackedAlbums = ref<TrackedAlbum[]>([])
 const accountsList = ref<string[]>([])
@@ -43,6 +44,8 @@ const albumNicknamesByAccount = ref<Record<string, Record<string, string | undef
 const nicknameDrafts = ref<Record<string, string>>({})
 const excludePatternDrafts = ref<Record<string, string>>({})
 const excludePatternErrors = ref<Record<string, string>>({})
+const includeExtensionDrafts = ref<Record<string, string>>({})
+const includeExtensionErrors = ref<Record<string, string>>({})
 const minSizeMbDrafts = ref<Record<string, string>>({})
 const maxSizeMbDrafts = ref<Record<string, string>>({})
 const sizeBoundsErrors = ref<Record<string, string>>({})
@@ -146,9 +149,65 @@ function bytesToMbString(bytes?: number | null): string {
 function syncFolderRuleDrafts(cfg: WatchedFolderConfig) {
   excludePatternDrafts.value[cfg.path] = (cfg.excludePatterns || []).join(', ')
   excludePatternErrors.value[cfg.path] = ''
+  includeExtensionDrafts.value[cfg.path] = (cfg.includeExtensions || []).join(', ')
+  includeExtensionErrors.value[cfg.path] = ''
   minSizeMbDrafts.value[cfg.path] = bytesToMbString(cfg.minFileSizeBytes)
   maxSizeMbDrafts.value[cfg.path] = bytesToMbString(cfg.maxFileSizeBytes)
   sizeBoundsErrors.value[cfg.path] = ''
+}
+
+const LIVE_PHOTO_STILL_EXTENSIONS = new Set(['heic', 'heif', 'jpg', 'jpeg'])
+const INCLUDE_EXTENSION_RE = /^[a-z0-9]{1,16}$/
+
+function parseIncludeExtensionsDraft(raw: string): {
+  extensions: string[]
+  errorKey: '' | 'folders.includeExtensionsInvalid' | 'folders.includeExtensionsMaxCount'
+} {
+  const seen = new Set<string>()
+  const normalized: string[] = []
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const cleaned = trimmed.replace(/^\./, '').toLowerCase()
+    if (!INCLUDE_EXTENSION_RE.test(cleaned)) {
+      return { extensions: [], errorKey: 'folders.includeExtensionsInvalid' }
+    }
+    if (!seen.has(cleaned)) {
+      seen.add(cleaned)
+      normalized.push(cleaned)
+    }
+  }
+  if (normalized.length > 32) {
+    return { extensions: [], errorKey: 'folders.includeExtensionsMaxCount' }
+  }
+  return { extensions: normalized, errorKey: '' }
+}
+
+function hasLivePhotoExtensionMismatch(cfg: WatchedFolderConfig): boolean {
+  if (!globalPairLivePhotos.value) return false
+  const raw = includeExtensionDrafts.value[cfg.path]
+  const parsed =
+    raw !== undefined
+      ? parseIncludeExtensionsDraft(raw)
+      : { extensions: cfg.includeExtensions || [], errorKey: '' as const }
+  if (parsed.errorKey || parsed.extensions.length === 0) return false
+  const hasPhoto = parsed.extensions.some((ext) => LIVE_PHOTO_STILL_EXTENSIONS.has(ext))
+  const hasMov = parsed.extensions.includes('mov')
+  return (hasPhoto && !hasMov) || (hasMov && !hasPhoto)
+}
+
+async function commitIncludeExtensions(cfg: WatchedFolderConfig) {
+  const raw = includeExtensionDrafts.value[cfg.path] ?? ''
+  const parsed = parseIncludeExtensionsDraft(raw)
+  if (parsed.errorKey) {
+    includeExtensionErrors.value[cfg.path] = t(parsed.errorKey)
+    return
+  }
+  includeExtensionErrors.value[cfg.path] = ''
+  const saved = await updateFolderField(cfg, { includeExtensions: parsed.extensions })
+  if (saved) {
+    includeExtensionDrafts.value[cfg.path] = parsed.extensions.join(', ')
+  }
 }
 
 function mediaFilterLabel(filter?: string): string {
@@ -360,6 +419,7 @@ async function loadData() {
     isLoading.value = true
     const settings = await ConfigManager.GetSettings()
     watchFoldersEnabled.value = !!settings?.watchFoldersEnabled
+    globalPairLivePhotos.value = !!settings?.pairLivePhotos
 
     const accounts = await ConfigManager.GetAccounts()
     selectedAccount.value = accounts?.selected || ''
@@ -458,7 +518,7 @@ async function confirmBacklog(uploadBacklog: boolean) {
     await ConfigManager.AddWatchedFolderWithAccount(folder, account)
     await loadData()
     if (uploadBacklog) {
-      emit('uploadFolder', folder)
+      await ConfigManager.StartWatchedFolderUpload(folder)
       toast.success(t('folders.toastFolderBackupStarted', { name: folderBasename(folder) }))
     } else {
       toast.success(t('folders.toastFolderWatched', { name: folderBasename(folder) }))
@@ -513,18 +573,19 @@ function cancelBroadFolder() {
   showBroadWarning.value = false
 }
 
-async function updateFolderField(cfg: WatchedFolderConfig, patch: Partial<WatchedFolderConfig>) {
+async function updateFolderField(cfg: WatchedFolderConfig, patch: Partial<WatchedFolderConfig>): Promise<boolean> {
   const prevSnapshot = { ...cfg }
   Object.assign(cfg, patch)
   syncNicknameDraft(cfg)
-  await saveFolderConfig(cfg, prevSnapshot)
+  return await saveFolderConfig(cfg, prevSnapshot)
 }
 
-async function saveFolderConfig(cfg: WatchedFolderConfig, prevSnapshot?: WatchedFolderConfig) {
+async function saveFolderConfig(cfg: WatchedFolderConfig, prevSnapshot?: WatchedFolderConfig): Promise<boolean> {
   try {
     await ConfigManager.UpdateWatchedFolderConfig(cfg)
     syncNicknameDraft(cfg)
     inotifyError.value = (await ConfigManager.GetInotifyError()) || ''
+    return true
   } catch (err) {
     if (prevSnapshot) {
       Object.assign(cfg, prevSnapshot)
@@ -534,6 +595,7 @@ async function saveFolderConfig(cfg: WatchedFolderConfig, prevSnapshot?: Watched
     }
     console.error('Failed to update folder configuration:', err)
     toast.error(t('folders.toastSettingsError'))
+    return false
   }
 }
 
@@ -545,6 +607,8 @@ async function removeFolder(cfg: WatchedFolderConfig) {
     delete nicknameDrafts.value[cfg.path]
     delete excludePatternDrafts.value[cfg.path]
     delete excludePatternErrors.value[cfg.path]
+    delete includeExtensionDrafts.value[cfg.path]
+    delete includeExtensionErrors.value[cfg.path]
     delete minSizeMbDrafts.value[cfg.path]
     delete maxSizeMbDrafts.value[cfg.path]
     delete sizeBoundsErrors.value[cfg.path]
@@ -1213,6 +1277,40 @@ onUnmounted(() => {
                       leading-icon="filter_alt_off"
                       @change="commitExcludePatterns(cfg)"
                     />
+                  </div>
+
+                  <!-- Include Extensions Whitelist -->
+                  <div class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container)] p-3.5">
+                    <M3TextField
+                      :id="`include-extensions-${cfg.path}`"
+                      v-model="includeExtensionDrafts[cfg.path]"
+                      :label="t('folders.includeExtensionsLabel')"
+                      label-bg="var(--md-sys-color-surface-container)"
+                      style="--m3-field-bg: var(--md-sys-color-surface-container)"
+                      :placeholder="t('folders.includeExtensionsPlaceholder')"
+                      :supporting-text="t('folders.includeExtensionsHint')"
+                      :error="!!includeExtensionErrors[cfg.path]"
+                      :error-text="includeExtensionErrors[cfg.path]"
+                      variant="outlined"
+                      leading-icon="filter_alt"
+                      @change="commitIncludeExtensions(cfg)"
+                    />
+                    <div
+                      v-if="hasLivePhotoExtensionMismatch(cfg)"
+                      data-testid="live-photo-ext-warning"
+                      role="status"
+                      class="flex items-start gap-2.5 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-warning-container)] text-[var(--md-sys-color-on-warning-container)] px-3 py-2.5"
+                    >
+                      <M3Icon
+                        name="warning"
+                        :filled="true"
+                        :size="18"
+                        class="shrink-0 mt-0.5"
+                      />
+                      <p class="m3-body-small !text-[var(--md-sys-color-on-warning-container)] leading-relaxed">
+                        {{ t('folders.includeExtensionsLivePhotoWarning') }}
+                      </p>
+                    </div>
                   </div>
 
                   <!-- File Size Bounds (Min MB / Max MB) -->

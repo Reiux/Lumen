@@ -445,6 +445,7 @@ export class Preferences {
     "updateExistingPhotosToLive": boolean;
     "uploadThreads": number;
     "deleteFromHost": boolean;
+    "trashOnDelete": boolean;
     "disableUnsupportedFilesFilter": boolean;
     "setDateFromFilename": boolean;
     "excludePattern": string;
@@ -508,6 +509,9 @@ export class Preferences {
         }
         if (!("deleteFromHost" in $$source)) {
             this["deleteFromHost"] = false;
+        }
+        if (!("trashOnDelete" in $$source) || $$source["trashOnDelete"] === undefined) {
+            this["trashOnDelete"] = true;
         }
         if (!("disableUnsupportedFilesFilter" in $$source)) {
             this["disableUnsupportedFilesFilter"] = false;
@@ -874,6 +878,7 @@ export class WatchedFolderConfig {
     "albumNameOrKey": string;
     "mediaFilter"?: 'all' | 'photos_only' | 'videos_only' | 'skip_raw';
     "excludePatterns"?: string[];
+    "includeExtensions"?: string[];
     "minFileSizeBytes"?: number | null;
     "maxFileSizeBytes"?: number | null;
     "deleteAfterBackup"?: boolean;
@@ -904,6 +909,9 @@ export class WatchedFolderConfig {
         if (!("excludePatterns" in $$source) || !Array.isArray($$source["excludePatterns"])) {
             this["excludePatterns"] = [];
         }
+        if (!("includeExtensions" in $$source) || !Array.isArray($$source["includeExtensions"])) {
+            this["includeExtensions"] = [];
+        }
         if (!("minFileSizeBytes" in $$source)) {
             this["minFileSizeBytes"] = null;
         }
@@ -925,6 +933,9 @@ export class WatchedFolderConfig {
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("excludePatterns" in $$parsedSource && Array.isArray($$parsedSource["excludePatterns"])) {
             $$parsedSource["excludePatterns"] = $$createField6_0($$parsedSource["excludePatterns"]);
+        }
+        if ("includeExtensions" in $$parsedSource && Array.isArray($$parsedSource["includeExtensions"])) {
+            $$parsedSource["includeExtensions"] = $$createField6_0($$parsedSource["includeExtensions"]);
         }
         return new WatchedFolderConfig($$parsedSource as Partial<WatchedFolderConfig>);
     }

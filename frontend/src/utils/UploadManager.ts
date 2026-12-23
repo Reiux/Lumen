@@ -620,12 +620,17 @@ class UploadManager {
   public async upload(paths: string[]) {
     if (!paths || paths.length === 0) return;
     if (this.isUploadBlocked()) return;
-    this.resetUploadResults();
-    this.beginPreparation();
+    const wasUploading = this.state.isUploading;
+    if (!wasUploading) {
+      this.resetUploadResults();
+      this.beginPreparation();
+    }
     try {
       await Events.Emit("startUpload", { files: paths, dryRun: false });
     } catch (e) {
-      this.endPreparation();
+      if (!wasUploading) {
+        this.endPreparation();
+      }
       throw e;
     }
   }
