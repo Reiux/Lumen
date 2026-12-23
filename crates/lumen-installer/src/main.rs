@@ -1508,7 +1508,7 @@ fn remove_file_safe(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Ok(()),
+        Err(e) => Err(format!("Could not remove '{}': {}", path.display(), e)),
     }
 }
 
@@ -3058,6 +3058,69 @@ mod tests {
         symlink(&target_file, &link_file).unwrap();
         assert!(remove_file_safe(&link_file).is_err());
         assert!(target_file.exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_remove_file_safe_ignores_not_found() {
+        let missing = env::temp_dir().join(format!(
+            "lumen_missing_file_test_{}_absent.txt",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&missing);
+        assert_eq!(remove_file_safe(&missing), Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_remove_file_safe_returns_err_on_non_not_found_and_rejects_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        struct RestoreDirMode {
+            dir: PathBuf,
+            mode: u32,
+        }
+
+        impl Drop for RestoreDirMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(self.mode));
+            }
+        }
+
+        let base = env::temp_dir().join(format!("lumen_rm_err_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let locked_dir = base.join("locked");
+        fs::create_dir_all(&locked_dir).unwrap();
+        let locked_file = locked_dir.join("binary");
+        fs::write(&locked_file, b"keep").unwrap();
+
+        // Missing file returns Ok(()).
+        assert_eq!(remove_file_safe(&base.join("missing")), Ok(()));
+
+        // Symlink is rejected and target stays intact.
+        let link_file = base.join("link");
+        symlink(&locked_file, &link_file).unwrap();
+        assert!(remove_file_safe(&link_file).is_err());
+        assert!(locked_file.exists());
+
+        // Read-only parent directory causes a non-NotFound error (PermissionDenied).
+        fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let restore_guard = RestoreDirMode {
+            dir: locked_dir.clone(),
+            mode: 0o755,
+        };
+
+        let result = remove_file_safe(&locked_file);
+        drop(restore_guard);
+        assert!(
+            result.is_err(),
+            "expected remove_file_safe to return Err on non-NotFound error, got {:?}",
+            result
+        );
+        assert!(locked_file.exists());
 
         let _ = fs::remove_dir_all(&base);
     }
