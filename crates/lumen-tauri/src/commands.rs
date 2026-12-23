@@ -11,8 +11,8 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 use lumen_core::album::{
-    parse_album_link, sync_folder_to_album as core_sync_folder_to_album, AlbumRegistry,
-    AlbumSyncResult, TrackedAlbum,
+    parse_album_link, sync_folder_to_album_with_rules as core_sync_folder_to_album_with_rules,
+    AlbumRegistry, AlbumSyncResult, TrackedAlbum,
 };
 use lumen_core::api::{Api, ApiOptions};
 use lumen_core::auth::{
@@ -20,7 +20,8 @@ use lumen_core::auth::{
     looks_like_auth_string, normalize_oauth_token, TokenManager, EMBEDDED_SETUP_AUTH_ENDPOINT,
 };
 use lumen_core::config::{
-    paths_equal as core_paths_equal, path_starts_with as core_path_starts_with,
+    normalize_include_extensions, path_starts_with as core_path_starts_with,
+    paths_equal as core_paths_equal, sort_watched_folder_configs_by_specificity,
     strip_windows_verbatim_prefix, validate_folder_rules, ConfigManager, MediaFilter,
     TimestampSource,
 };
@@ -52,6 +53,7 @@ pub struct PendingUploadBatch {
     pub recursive_override: Option<bool>,
     pub source: &'static str,
     pub account_override: Option<String>,
+    pub allow_disabled_watched_folder: bool,
 }
 
 #[derive(Clone)]
@@ -146,6 +148,7 @@ pub(crate) fn core_watched_folder_to_model(
         album_mode: c.album_mode.clone(),
         album_name_or_key: c.album_name_or_key.clone(),
         media_filter: media_filter_to_string(c.media_filter),
+        include_extensions: c.include_extensions.clone(),
         exclude_patterns: c.exclude_patterns.clone(),
         min_file_size_bytes: c.min_file_size_bytes,
         max_file_size_bytes: c.max_file_size_bytes,
@@ -164,6 +167,7 @@ pub(crate) fn model_watched_folder_to_core(
         album_mode: c.album_mode.clone(),
         album_name_or_key: c.album_name_or_key.clone(),
         media_filter: parse_media_filter(&c.media_filter)?,
+        include_extensions: c.include_extensions.clone(),
         exclude_patterns: c.exclude_patterns.clone(),
         min_file_size_bytes: c.min_file_size_bytes,
         max_file_size_bytes: c.max_file_size_bytes,
@@ -262,6 +266,7 @@ pub fn get_settings(state: tauri::State<AppState>) -> Preferences {
         locale: cfg.preferences.locale,
         onboarding_completed: cfg.preferences.onboarding_completed,
         timestamp_source: timestamp_source_to_string(effective_ts),
+        trash_on_delete: cfg.preferences.trash_on_delete,
         album_name: cfg.preferences.album_name,
         album_auto_mode: cfg.preferences.album_auto_mode,
     }
@@ -372,6 +377,18 @@ pub fn set_delete_from_host(delete_from_host: bool, state: tauri::State<AppState
     state.config_manager.update(|cfg| {
         cfg.preferences.delete_from_host = delete_from_host;
     })
+}
+
+#[tauri::command]
+pub fn set_trash_on_delete(enabled: bool, state: tauri::State<AppState>) -> Result<(), String> {
+    state.config_manager.update(|cfg| {
+        cfg.preferences.trash_on_delete = enabled;
+    })
+}
+
+#[tauri::command]
+pub fn get_trash_on_delete(state: tauri::State<AppState>) -> bool {
+    state.config_manager.get_config().preferences.trash_on_delete
 }
 
 #[tauri::command]
@@ -1040,9 +1057,13 @@ pub async fn sync_folder_to_album(
 
     let recursive = include_subfolders.unwrap_or(cfg.preferences.recursive);
     let filter_unsupported = !cfg.preferences.disable_unsupported_files_filter;
+    let folder_rules =
+        find_core_watched_folder_config_for_path_inner(&trimmed_folder, &state, false)
+            .as_ref()
+            .map(FolderFilterRules::from);
 
     let cancel_flag = state.album_sync_cancel.clone();
-    core_sync_folder_to_album(
+    core_sync_folder_to_album_with_rules(
         Arc::new(api),
         &state.album_registry,
         cache,
@@ -1052,6 +1073,7 @@ pub async fn sync_folder_to_album(
         recursive,
         filter_unsupported,
         &cfg.preferences.exclude_pattern,
+        folder_rules,
         &cancel_flag,
         |progress| {
             let _ = app.emit("album-sync:progress", &progress);
@@ -1180,19 +1202,27 @@ pub fn remove_watched_folder(
     res
 }
 
+fn prepare_watched_folder_config_for_save(
+    cfg: &WatchedFolderConfig,
+) -> Result<lumen_core::config::WatchedFolderConfig, String> {
+    let mut core_cfg = model_watched_folder_to_core(cfg)?;
+    validate_folder_rules(&core_cfg)?;
+    core_cfg.include_extensions = normalize_include_extensions(&core_cfg.include_extensions)?;
+    core_cfg.exclude_patterns = core_cfg
+        .exclude_patterns
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .collect();
+    Ok(core_cfg)
+}
+
 #[tauri::command]
 pub fn update_watched_folder_config(
     cfg: WatchedFolderConfig,
     app: AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<(), String> {
-    let mut core_cfg = model_watched_folder_to_core(&cfg)?;
-    validate_folder_rules(&core_cfg)?;
-    core_cfg.exclude_patterns = core_cfg
-        .exclude_patterns
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .collect();
+    let core_cfg = prepare_watched_folder_config_for_save(&cfg)?;
 
     let res = state.config_manager.update(|c| {
         for item in &mut c.preferences.watched_folder_configs {
@@ -1203,6 +1233,7 @@ pub fn update_watched_folder_config(
                 item.album_mode = core_cfg.album_mode.clone();
                 item.album_name_or_key = core_cfg.album_name_or_key.clone();
                 item.media_filter = core_cfg.media_filter;
+                item.include_extensions = core_cfg.include_extensions.clone();
                 item.exclude_patterns = core_cfg.exclude_patterns.clone();
                 item.min_file_size_bytes = core_cfg.min_file_size_bytes;
                 item.max_file_size_bytes = core_cfg.max_file_size_bytes;
@@ -1226,21 +1257,16 @@ pub fn path_starts_with_case_insensitive(path: &Path, prefix: &Path) -> bool {
     core_path_starts_with(path, prefix)
 }
 
-fn find_core_watched_folder_config_for_path_inner(
+fn find_core_watched_folder_config_in_slice(
     file_path: &str,
-    state: &AppState,
+    configs: &[lumen_core::config::WatchedFolderConfig],
     require_enabled: bool,
 ) -> Option<lumen_core::config::WatchedFolderConfig> {
     let p = Path::new(file_path);
-    let cfg = state.config_manager.get_config();
-    let mut configs = cfg.preferences.watched_folder_configs.clone();
-    // Sort descending by path length to ensure the most specific folder config matches first
-    configs.sort_by_key(|a| std::cmp::Reverse(a.path.len()));
+    let mut sorted = configs.to_vec();
+    sort_watched_folder_configs_by_specificity(&mut sorted);
 
-    for folder_cfg in configs {
-        if require_enabled && !folder_cfg.enabled {
-            continue;
-        }
+    for folder_cfg in sorted {
         let folder_path = Path::new(&folder_cfg.path);
         if path_starts_with_case_insensitive(p, folder_path) {
             let is_exact_folder = paths_equal(p, folder_path);
@@ -1251,10 +1277,26 @@ fn find_core_watched_folder_config_for_path_inner(
                     }
                 }
             }
+            if require_enabled && !folder_cfg.enabled {
+                return None;
+            }
             return Some(folder_cfg);
         }
     }
     None
+}
+
+fn find_core_watched_folder_config_for_path_inner(
+    file_path: &str,
+    state: &AppState,
+    require_enabled: bool,
+) -> Option<lumen_core::config::WatchedFolderConfig> {
+    let cfg = state.config_manager.get_config();
+    find_core_watched_folder_config_in_slice(
+        file_path,
+        &cfg.preferences.watched_folder_configs,
+        require_enabled,
+    )
 }
 
 fn find_watched_folder_config_for_path_inner(
@@ -2025,6 +2067,36 @@ pub fn cancel_update_download(state: tauri::State<'_, AppState>) -> Result<(), S
     Ok(())
 }
 
+async fn run_with_cached_verified_update<F, R>(
+    verified_update: &std::sync::Mutex<Option<VerifiedUpdateArtifact>>,
+    apply_fn: F,
+) -> Result<R, String>
+where
+    F: FnOnce(VerifiedUpdateArtifact) -> Result<R, String> + Send + 'static,
+    R: Send + 'static,
+{
+    let artifact = {
+        let slot = verified_update.lock().unwrap_or_else(|e| e.into_inner());
+        slot.clone()
+            .ok_or_else(|| "No verified update package is ready to install.".to_string())?
+    };
+
+    let artifact_for_task = artifact.clone();
+    let outcome = tokio::task::spawn_blocking(move || apply_fn(artifact_for_task))
+        .await
+        .map_err(|e| format!("Install task failed: {}", e))??;
+
+    let mut slot = verified_update.lock().unwrap_or_else(|e| e.into_inner());
+    if slot
+        .as_ref()
+        .map(|a| (a.tag.as_str(), a.sha256.as_str()))
+        == Some((artifact.tag.as_str(), artifact.sha256.as_str()))
+    {
+        *slot = None;
+    }
+    Ok(outcome)
+}
+
 #[tauri::command]
 pub async fn install_downloaded_update(
     app: AppHandle,
@@ -2045,15 +2117,9 @@ pub async fn install_downloaded_update(
         return Err("An update download is currently in progress.".to_string());
     }
 
-    let artifact = {
-        let mut slot = state.verified_update.lock().unwrap_or_else(|e| e.into_inner());
-        slot.take()
-            .ok_or_else(|| "No verified update package is ready to install.".to_string())?
-    };
-
-    let outcome = tokio::task::spawn_blocking(move || apply_verified_update(&artifact))
-        .await
-        .map_err(|e| format!("Install task failed: {}", e))??;
+    let outcome =
+        run_with_cached_verified_update(&state.verified_update, |a| apply_verified_update(&a))
+            .await?;
 
     if outcome.should_exit {
         let app_clone = app.clone();
@@ -2145,6 +2211,90 @@ pub async fn pick_watched_folder(app: AppHandle) -> String {
 // Upload Orchestration & Events
 // -------------------------------------------------------------
 
+fn resolve_delete_policy(
+    is_watched: bool,
+    effective_dry_run: bool,
+    pref_delete_from_host: bool,
+    pref_trash_on_delete: bool,
+    folder_delete_after_backup: Option<bool>,
+) -> (bool, bool) {
+    if is_watched {
+        let delete = folder_delete_after_backup.unwrap_or(false) && !effective_dry_run;
+        (delete, delete)
+    } else {
+        let delete = pref_delete_from_host && !effective_dry_run;
+        (delete, delete && pref_trash_on_delete)
+    }
+}
+
+fn filter_and_group_watched_files(
+    files: Vec<String>,
+    configs: &[lumen_core::config::WatchedFolderConfig],
+    allow_disabled: bool,
+) -> Vec<(Option<lumen_core::config::WatchedFolderConfig>, Vec<String>)> {
+    let require_enabled = !allow_disabled;
+    let mut group_order: Vec<Option<String>> = Vec::new();
+    let mut groups: std::collections::HashMap<
+        Option<String>,
+        (Option<lumen_core::config::WatchedFolderConfig>, Vec<String>),
+    > = std::collections::HashMap::new();
+
+    for f in files {
+        let matched = find_core_watched_folder_config_in_slice(&f, configs, require_enabled);
+        if require_enabled && matched.is_none() {
+            continue;
+        }
+        let key = matched.as_ref().map(|fc| fc.path.clone());
+        if !groups.contains_key(&key) {
+            group_order.push(key.clone());
+            groups.insert(key.clone(), (matched, Vec::new()));
+        }
+        if let Some((_, bucket)) = groups.get_mut(&key) {
+            bucket.push(f);
+        }
+    }
+
+    group_order
+        .into_iter()
+        .filter_map(|k| groups.remove(&k))
+        .filter(|(_, bucket)| !bucket.is_empty())
+        .collect()
+}
+
+fn pop_next_ready_pending_batch(
+    pending: &mut Vec<PendingUploadBatch>,
+    cfg: &lumen_core::config::Config,
+    watch_allowed: bool,
+) -> Option<PendingUploadBatch> {
+    if !cfg.preferences.watch_folders_enabled {
+        pending.retain(|b| !b.is_watched || b.allow_disabled_watched_folder);
+    }
+    while let Some(idx) = pending
+        .iter()
+        .position(|b| !b.is_watched || b.allow_disabled_watched_folder || watch_allowed)
+    {
+        let mut batch = pending.remove(idx);
+        if batch.is_watched && !batch.allow_disabled_watched_folder {
+            batch.files.retain(|f| {
+                find_core_watched_folder_config_in_slice(
+                    f,
+                    &cfg.preferences.watched_folder_configs,
+                    true,
+                )
+                .is_some()
+            });
+            if batch.files.is_empty() {
+                tracing::info!(
+                    "Folder watcher: dropping queued batch because matched watched folders are disabled"
+                );
+                continue;
+            }
+        }
+        return Some(batch);
+    }
+    None
+}
+
 pub fn drain_ready_pending_batches(app: &AppHandle, state: &AppState) {
     loop {
         if state.is_uploading.load(Ordering::SeqCst) {
@@ -2165,20 +2315,14 @@ pub fn drain_ready_pending_batches(app: &AppHandle, state: &AppState) {
                 .pending_watch_files
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if !cfg.preferences.watch_folders_enabled {
-                pending.retain(|b| !b.is_watched);
-            }
-            pending
-                .iter()
-                .position(|b| !b.is_watched || watch_allowed)
-                .map(|idx| pending.remove(idx))
+            pop_next_ready_pending_batch(&mut pending, &cfg, watch_allowed)
         };
 
         let Some(batch) = next_batch else {
             return;
         };
 
-        match execute_upload_inner_with_source(
+        match execute_upload_inner_full(
             batch.files,
             app.clone(),
             state.clone(),
@@ -2188,8 +2332,13 @@ pub fn drain_ready_pending_batches(app: &AppHandle, state: &AppState) {
             batch.recursive_override,
             batch.source,
             batch.account_override,
+            batch.allow_disabled_watched_folder,
         ) {
-            Ok(()) => return,
+            Ok(()) => {
+                if state.is_uploading.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
             Err(e) => {
                 tracing::warn!("Pending upload batch failed to start: {}", e);
                 let _ = app.emit("upload:error", e);
@@ -2259,6 +2408,33 @@ pub fn execute_upload_inner_with_source(
     source: &'static str,
     account_override: Option<String>,
 ) -> Result<(), String> {
+    execute_upload_inner_full(
+        files,
+        app,
+        state,
+        is_watched,
+        notify_watch_detected,
+        dry_run_override,
+        recursive_override,
+        source,
+        account_override,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_upload_inner_full(
+    files: Vec<String>,
+    app: AppHandle,
+    state: AppState,
+    is_watched: bool,
+    notify_watch_detected: bool,
+    dry_run_override: Option<bool>,
+    recursive_override: Option<bool>,
+    source: &'static str,
+    account_override: Option<String>,
+    allow_disabled_watched_folder: bool,
+) -> Result<(), String> {
     if files.is_empty() {
         return Ok(());
     }
@@ -2281,6 +2457,7 @@ pub fn execute_upload_inner_with_source(
                 recursive_override,
                 source,
                 account_override,
+                allow_disabled_watched_folder,
             });
         }
         if !state.is_uploading.load(Ordering::SeqCst) {
@@ -2289,55 +2466,48 @@ pub fn execute_upload_inner_with_source(
         return Ok(());
     }
 
+    let cfg = state.config_manager.get_config();
     let mut files = files;
-    if is_watched && files.len() > 1 {
-        let mut group_order: Vec<(String, String, String, String, bool)> = Vec::new();
-        let mut groups: std::collections::HashMap<(String, String, String, String, bool), Vec<String>> =
-            std::collections::HashMap::new();
-        for f in files {
-            let key = match find_watched_folder_config_for_path(&f, &state) {
-                Some(fc) => (
-                    fc.path,
-                    fc.account_email,
-                    fc.album_mode,
-                    fc.album_name_or_key,
-                    fc.include_subfolders,
-                ),
-                None => (String::new(), String::new(), String::new(), String::new(), false),
-            };
-            if !groups.contains_key(&key) {
-                group_order.push(key.clone());
+    let mut matched_folder_cfg: Option<lumen_core::config::WatchedFolderConfig> = None;
+    if is_watched {
+        let grouped = filter_and_group_watched_files(
+            files,
+            &cfg.preferences.watched_folder_configs,
+            allow_disabled_watched_folder,
+        );
+        let mut iter = grouped.into_iter();
+        let Some((first_cfg, first_files)) = iter.next() else {
+            tracing::info!(
+                "Folder watcher: skipping batch because no files belong to an enabled watched folder"
+            );
+            state.is_uploading.store(false, Ordering::SeqCst);
+            crate::tray::reset_upload_progress(&app);
+            return Ok(());
+        };
+        matched_folder_cfg = first_cfg;
+        files = first_files;
+
+        let remaining: Vec<PendingUploadBatch> = iter
+            .map(|(_, g)| PendingUploadBatch {
+                files: g,
+                is_watched: true,
+                notify_watch_detected,
+                dry_run_override,
+                recursive_override,
+                source,
+                account_override: account_override.clone(),
+                allow_disabled_watched_folder,
+            })
+            .collect();
+        if !remaining.is_empty() {
+            let mut pending = state
+                .pending_watch_files
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for (offset, b) in remaining.into_iter().enumerate() {
+                let insert_at = offset.min(pending.len());
+                pending.insert(insert_at, b);
             }
-            groups.entry(key).or_default().push(f);
-        }
-        let mut iter = group_order.into_iter();
-        if let Some(first_key) = iter.next() {
-            files = groups.remove(&first_key).unwrap_or_default();
-            let remaining: Vec<PendingUploadBatch> = iter
-                .filter_map(|k| groups.remove(&k))
-                .filter(|g| !g.is_empty())
-                .map(|g| PendingUploadBatch {
-                    files: g,
-                    is_watched: true,
-                    notify_watch_detected,
-                    dry_run_override,
-                    recursive_override,
-                    source,
-                    account_override: account_override.clone(),
-                })
-                .collect();
-            if !remaining.is_empty() {
-                let mut pending = state
-                    .pending_watch_files
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                for (offset, b) in remaining.into_iter().enumerate() {
-                    let insert_at = offset.min(pending.len());
-                    pending.insert(insert_at, b);
-                }
-            }
-        } else {
-            files = Vec::new();
         }
     }
 
@@ -2345,7 +2515,6 @@ pub fn execute_upload_inner_with_source(
     state.upload_pause.store(false, Ordering::SeqCst);
     state.scan_cancel.store(false, Ordering::SeqCst);
 
-    let cfg = state.config_manager.get_config();
     let mut account = account_override
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| cfg.account.selected.clone());
@@ -2355,40 +2524,34 @@ pub fn execute_upload_inner_with_source(
     let mut recursive = recursive_override.unwrap_or(cfg.preferences.recursive);
     let effective_dry_run =
         dry_run_override.unwrap_or(if is_watched { false } else { cfg.preferences.dry_run });
-    let mut delete_from_host = cfg.preferences.delete_from_host && !effective_dry_run;
-    let mut trash_on_delete = false;
+    let (delete_from_host, trash_on_delete) = resolve_delete_policy(
+        is_watched,
+        effective_dry_run,
+        cfg.preferences.delete_from_host,
+        cfg.preferences.trash_on_delete,
+        matched_folder_cfg.as_ref().map(|fc| fc.delete_after_backup),
+    );
     let mut folder_rules: Option<FolderFilterRules> = None;
 
     if is_watched {
-        delete_from_host = false; // Watcher NEVER permanently unlinks local files
-        if let Some(first_path) = files.first() {
-            let folder_cfg = find_core_watched_folder_config_for_path_inner(first_path, &state, true)
-                .or_else(|| {
-                    find_core_watched_folder_config_for_path_inner(first_path, &state, false)
-                });
-            if let Some(ref folder_cfg) = folder_cfg {
-                if !folder_cfg.account_email.is_empty() {
-                    account = folder_cfg.account_email.clone();
-                }
-                if folder_cfg.album_mode == "auto" {
-                    album_auto_mode = true;
-                    album_name = String::new();
-                } else if folder_cfg.album_mode == "custom"
-                    && !folder_cfg.album_name_or_key.is_empty()
-                {
-                    album_auto_mode = false;
-                    album_name = folder_cfg.album_name_or_key.clone();
-                } else if folder_cfg.album_mode == "none" {
-                    album_auto_mode = false;
-                    album_name = String::new();
-                }
-                recursive = recursive_override.unwrap_or(folder_cfg.include_subfolders);
-                if folder_cfg.delete_after_backup && !effective_dry_run {
-                    delete_from_host = true;
-                    trash_on_delete = true;
-                }
-                folder_rules = Some(FolderFilterRules::from(folder_cfg));
+        if let Some(ref folder_cfg) = matched_folder_cfg {
+            if !folder_cfg.account_email.is_empty() {
+                account = folder_cfg.account_email.clone();
             }
+            if folder_cfg.album_mode == "auto" {
+                album_auto_mode = true;
+                album_name = String::new();
+            } else if folder_cfg.album_mode == "custom"
+                && !folder_cfg.album_name_or_key.is_empty()
+            {
+                album_auto_mode = false;
+                album_name = folder_cfg.album_name_or_key.clone();
+            } else if folder_cfg.album_mode == "none" {
+                album_auto_mode = false;
+                album_name = String::new();
+            }
+            recursive = recursive_override.unwrap_or(folder_cfg.include_subfolders);
+            folder_rules = Some(FolderFilterRules::from(folder_cfg));
         }
     } else if recursive_override.is_none() {
         // Auto-enable recursion when a folder is selected — but only when
@@ -2528,14 +2691,22 @@ pub fn execute_upload_inner_with_source(
         };
 
         // For watched folder triggers, ensure each work item maps to its watched folder's account
+        // and drop items whose folder was disabled mid-scan for background watcher batches.
         if is_watched {
-            for item in &mut items {
-                let primary = item.primary_path().to_string_lossy();
-                let folder_cfg = find_watched_folder_config_for_path(&primary, &state)
-                    .or_else(|| find_watched_folder_config_for_path_inner(&primary, &state, false));
+            let mut kept_items = Vec::with_capacity(items.len());
+            for mut item in items {
+                let primary = item.primary_path().to_string_lossy().into_owned();
+                let folder_cfg = find_core_watched_folder_config_for_path_inner(
+                    &primary,
+                    &state,
+                    !allow_disabled_watched_folder,
+                );
+                if !allow_disabled_watched_folder && folder_cfg.is_none() {
+                    continue;
+                }
                 if let Some(folder_cfg) = folder_cfg {
                     if !folder_cfg.account_email.is_empty() {
-                        match item {
+                        match &mut item {
                             lumen_core::livephoto::UploadWorkItem::Single { account_email, .. } => {
                                 *account_email = folder_cfg.account_email;
                             }
@@ -2545,7 +2716,9 @@ pub fn execute_upload_inner_with_source(
                         }
                     }
                 }
+                kept_items.push(item);
             }
+            items = kept_items;
 
             // Re-check per-account block status after per-item reassignment
             let mut blocked_accounts_logged = std::collections::HashSet::new();
@@ -3002,10 +3175,9 @@ pub async fn start_watched_folder_upload(
     if !Path::new(&trimmed).is_dir() {
         return Err(format!("'{}' is not an accessible directory", trimmed));
     }
-    let recursive_override = find_watched_folder_config_for_path(&trimmed, &state)
-        .or_else(|| find_watched_folder_config_for_path_inner(&trimmed, &state, false))
+    let recursive_override = find_watched_folder_config_for_path_inner(&trimmed, &state, false)
         .map(|fc| fc.include_subfolders);
-    execute_upload_inner(
+    execute_upload_inner_full(
         vec![trimmed],
         app,
         (*state).clone(),
@@ -3013,6 +3185,9 @@ pub async fn start_watched_folder_upload(
         false,
         None,
         recursive_override,
+        "watched",
+        None,
+        true,
     )
 }
 
@@ -4008,9 +4183,26 @@ pub async fn retry_run_failures(
     Ok(count)
 }
 
+fn resolve_retry_history_account_override(
+    account_email: Option<String>,
+    config_manager: &ConfigManager,
+) -> Result<Option<String>, String> {
+    let Some(acct) = account_email
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    config_manager
+        .get_credential_for_account(Some(&acct))
+        .map_err(|e| format!("Could not retrieve credentials for {}: {}", acct, e))?;
+    Ok(Some(acct))
+}
+
 #[tauri::command]
 pub async fn retry_history_item(
     file_path: String,
+    account_email: Option<String>,
     app: AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
@@ -4024,6 +4216,8 @@ pub async fn retry_history_item(
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err("Path is not a regular file on disk".to_string());
     }
+    let account_override =
+        resolve_retry_history_account_override(account_email, &state.config_manager)?;
     execute_upload_inner_with_source(
         vec![trimmed],
         app,
@@ -4033,7 +4227,7 @@ pub async fn retry_history_item(
         None,
         None,
         "retry",
-        None,
+        account_override,
     )
 }
 
@@ -4638,6 +4832,7 @@ mod tests {
             album_mode: "custom".to_string(),
             album_name_or_key: "AF1QipTestKey".to_string(),
             media_filter: MediaFilter::SkipRaw,
+            include_extensions: vec!["jpg".to_string(), "png".to_string()],
             exclude_patterns: vec!["*.tmp".to_string(), "*/Screenshots/*".to_string()],
             min_file_size_bytes: Some(1024),
             max_file_size_bytes: Some(10_485_760),
@@ -4646,6 +4841,7 @@ mod tests {
 
         let model = core_watched_folder_to_model(&core);
         assert_eq!(model.media_filter, "skip_raw");
+        assert_eq!(model.include_extensions, vec!["jpg", "png"]);
         assert_eq!(model.exclude_patterns, vec!["*.tmp", "*/Screenshots/*"]);
         assert_eq!(model.min_file_size_bytes, Some(1024));
         assert_eq!(model.max_file_size_bytes, Some(10_485_760));
@@ -4653,10 +4849,21 @@ mod tests {
 
         // JSON camelCase roundtrip
         let json = serde_json::to_string(&model).unwrap();
+        assert!(json.contains("\"includeExtensions\":[\"jpg\",\"png\"]"));
         let parsed: WatchedFolderConfig = serde_json::from_str(&json).unwrap();
         let back_to_core = model_watched_folder_to_core(&parsed).unwrap();
         assert_eq!(back_to_core, core);
         assert!(validate_folder_rules(&back_to_core).is_ok());
+
+        // Normalization & validation when preparing to save
+        let mut raw_ext = model.clone();
+        raw_ext.include_extensions = vec![" .JPG ".to_string(), "jpg".to_string(), "Png".to_string()];
+        let prepared = prepare_watched_folder_config_for_save(&raw_ext).unwrap();
+        assert_eq!(prepared.include_extensions, vec!["jpg", "png"]);
+
+        let mut bad_ext = model.clone();
+        bad_ext.include_extensions = vec!["bad ext!".to_string()];
+        assert!(prepare_watched_folder_config_for_save(&bad_ext).is_err());
 
         // Backward compatibility: legacy JSON missing Wave 1/2 fields deserializes with defaults
         let legacy_json = r#"{
@@ -4669,6 +4876,7 @@ mod tests {
         }"#;
         let legacy_model: WatchedFolderConfig = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(legacy_model.media_filter, "all");
+        assert!(legacy_model.include_extensions.is_empty());
         assert!(legacy_model.exclude_patterns.is_empty());
         assert_eq!(legacy_model.min_file_size_bytes, None);
         assert_eq!(legacy_model.max_file_size_bytes, None);
@@ -4720,6 +4928,13 @@ mod tests {
         let prefs: Preferences = serde_json::from_str(minimal_json).unwrap();
         assert!(!prefs.onboarding_completed);
         assert_eq!(prefs.timestamp_source, "auto_metadata");
+        assert!(prefs.trash_on_delete);
+
+        let serialized = serde_json::to_string(&prefs).unwrap();
+        assert!(serialized.contains("\"trashOnDelete\":true"));
+        let explicit_false_json = serialized.replace("\"trashOnDelete\":true", "\"trashOnDelete\":false");
+        let parsed_false: Preferences = serde_json::from_str(&explicit_false_json).unwrap();
+        assert!(!parsed_false.trash_on_delete);
     }
 
     #[test]
@@ -4808,5 +5023,362 @@ mod tests {
             std::fs::create_dir_all(&sub).unwrap();
             assert!(validate_reclaim_allowed_root(sub.to_str().unwrap()).is_ok());
         }
+    }
+
+    fn make_test_app_state(dir: &Path) -> AppState {
+        let keyring = Arc::new(lumen_core::keyring::KeyringStorage::new(Arc::new(
+            lumen_core::keyring::MockKeyringProvider::new(),
+        )));
+        let config_manager = Arc::new(ConfigManager::new(dir.join("config.yaml"), keyring));
+        AppState {
+            config_manager,
+            hash_cache: None,
+            backup_history: None,
+            album_registry: AlbumRegistry::in_memory(),
+            logs: Arc::new(std::sync::RwLock::new(Vec::new())),
+            upload_cancel: Arc::new(AtomicBool::new(false)),
+            upload_pause: Arc::new(AtomicBool::new(false)),
+            scan_cancel: Arc::new(AtomicBool::new(false)),
+            review_scan_cancel: Arc::new(AtomicBool::new(false)),
+            is_uploading: Arc::new(AtomicBool::new(false)),
+            account_blocked: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            pending_watch_files: Arc::new(std::sync::Mutex::new(Vec::new())),
+            pending_launch_files: Arc::new(std::sync::Mutex::new(Vec::new())),
+            external_files_listener_ready: Arc::new(AtomicBool::new(false)),
+            watcher: Arc::new(tokio::sync::Mutex::new(None)),
+            inotify_error: Arc::new(std::sync::RwLock::new(String::new())),
+            tray_available: Arc::new(AtomicBool::new(false)),
+            initial_show_done: Arc::new(AtomicBool::new(false)),
+            start_minimized: Arc::new(AtomicBool::new(false)),
+            update_checker: Arc::new(std::sync::Mutex::new((
+                String::new(),
+                UpdateChecker::new(),
+            ))),
+            album_sync_cancel: Arc::new(AtomicBool::new(false)),
+            is_album_syncing: Arc::new(AtomicBool::new(false)),
+            update_download_cancel: Arc::new(AtomicBool::new(false)),
+            is_update_downloading: Arc::new(AtomicBool::new(false)),
+            is_update_installing: Arc::new(AtomicBool::new(false)),
+            verified_update: Arc::new(std::sync::Mutex::new(None)),
+            run_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            log_seq: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+        }
+    }
+
+    #[test]
+    fn test_find_watched_folder_config_prefers_canonical_depth_over_raw_path_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("real");
+        let child = parent.join("nested");
+        std::fs::create_dir_all(&child).unwrap();
+        let target = child.join("photo.jpg");
+        std::fs::write(&target, b"x").unwrap();
+
+        let padded_parent = format!("{}/./././././././././real", dir.path().display());
+        assert!(padded_parent.len() > child.to_string_lossy().len());
+
+        let state = make_test_app_state(dir.path());
+        state
+            .config_manager
+            .update(|cfg| {
+                cfg.preferences.watched_folder_configs = vec![
+                    lumen_core::config::WatchedFolderConfig {
+                        path: padded_parent.clone(),
+                        account_email: "parent@example.com".to_string(),
+                        enabled: true,
+                        include_subfolders: true,
+                        ..Default::default()
+                    },
+                    lumen_core::config::WatchedFolderConfig {
+                        path: child.to_string_lossy().to_string(),
+                        account_email: "child@example.com".to_string(),
+                        enabled: true,
+                        include_subfolders: false,
+                        ..Default::default()
+                    },
+                ];
+            })
+            .unwrap();
+
+        let matched = find_core_watched_folder_config_for_path_inner(
+            target.to_str().unwrap(),
+            &state,
+            true,
+        )
+        .expect("should match watched folder");
+        assert_eq!(matched.account_email, "child@example.com");
+    }
+
+    #[test]
+    fn test_disabled_child_watched_folder_does_not_fall_back_to_enabled_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("photos");
+        let child = parent.join("private");
+        std::fs::create_dir_all(&child).unwrap();
+        let target = child.join("secret.jpg");
+        std::fs::write(&target, b"x").unwrap();
+
+        let state = make_test_app_state(dir.path());
+        state
+            .config_manager
+            .update(|cfg| {
+                cfg.preferences.watched_folder_configs = vec![
+                    lumen_core::config::WatchedFolderConfig {
+                        path: parent.to_string_lossy().to_string(),
+                        account_email: "parent@example.com".to_string(),
+                        enabled: true,
+                        include_subfolders: true,
+                        ..Default::default()
+                    },
+                    lumen_core::config::WatchedFolderConfig {
+                        path: child.to_string_lossy().to_string(),
+                        account_email: "private@example.com".to_string(),
+                        enabled: false,
+                        include_subfolders: false,
+                        delete_after_backup: true,
+                        ..Default::default()
+                    },
+                ];
+            })
+            .unwrap();
+
+        let matched = find_core_watched_folder_config_for_path_inner(
+            target.to_str().unwrap(),
+            &state,
+            true,
+        );
+        assert!(
+            matched.is_none(),
+            "disabled child folder must not fall back to enabled parent, got {:?}",
+            matched
+        );
+    }
+
+    #[test]
+    fn test_resolve_delete_policy_manual_vs_watched() {
+        // Manual uploads honor trash_on_delete when delete_from_host is true and not dry_run
+        assert_eq!(resolve_delete_policy(false, false, true, true, None), (true, true));
+        assert_eq!(resolve_delete_policy(false, false, true, false, None), (true, false));
+        assert_eq!(resolve_delete_policy(false, false, false, true, None), (false, false));
+        assert_eq!(resolve_delete_policy(false, true, true, true, None), (false, false));
+
+        // Watched uploads strictly use delete_after_backup && !dry_run and ALWAYS trash (never unlink)
+        assert_eq!(resolve_delete_policy(true, false, true, false, Some(true)), (true, true));
+        assert_eq!(resolve_delete_policy(true, false, true, true, Some(false)), (false, false));
+        assert_eq!(resolve_delete_policy(true, true, true, false, Some(true)), (false, false));
+        assert_eq!(resolve_delete_policy(true, false, true, false, None), (false, false));
+    }
+
+    #[test]
+    fn test_filter_and_group_watched_files_drops_disabled_and_separates_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("folder_a");
+        let b = dir.path().join("folder_b");
+        let c = dir.path().join("folder_c");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::create_dir_all(&c).unwrap();
+        let fa = a.join("a.jpg").to_string_lossy().to_string();
+        let fb = b.join("b.jpg").to_string_lossy().to_string();
+        let fc = c.join("c.jpg").to_string_lossy().to_string();
+        let configs = vec![
+            lumen_core::config::WatchedFolderConfig {
+                path: a.to_string_lossy().to_string(),
+                account_email: "a@example.com".to_string(),
+                enabled: false,
+                delete_after_backup: true,
+                ..Default::default()
+            },
+            lumen_core::config::WatchedFolderConfig {
+                path: b.to_string_lossy().to_string(),
+                account_email: "b@example.com".to_string(),
+                enabled: false,
+                delete_after_backup: false,
+                ..Default::default()
+            },
+            lumen_core::config::WatchedFolderConfig {
+                path: c.to_string_lossy().to_string(),
+                account_email: "c@example.com".to_string(),
+                enabled: true,
+                delete_after_backup: false,
+                ..Default::default()
+            },
+        ];
+
+        // Background watcher drops both disabled folders instead of collapsing them together
+        let bg = filter_and_group_watched_files(
+            vec![fa.clone(), fb.clone(), fc.clone()],
+            &configs,
+            false,
+        );
+        assert_eq!(bg.len(), 1);
+        assert_eq!(
+            bg[0].0.as_ref().map(|c| c.account_email.as_str()),
+            Some("c@example.com")
+        );
+        assert_eq!(bg[0].1, vec![fc.clone()]);
+
+        // When only disabled folders are queued, background watcher drops everything
+        let bg_disabled_only =
+            filter_and_group_watched_files(vec![fa.clone(), fb.clone()], &configs, false);
+        assert!(bg_disabled_only.is_empty());
+
+        // Explicit user-initiated start_watched_folder_upload keeps each disabled folder isolated
+        let explicit =
+            filter_and_group_watched_files(vec![fa.clone(), fb.clone()], &configs, true);
+        assert_eq!(explicit.len(), 2);
+        assert_eq!(explicit[0].0.as_ref().unwrap().account_email, "a@example.com");
+        assert_eq!(explicit[1].0.as_ref().unwrap().account_email, "b@example.com");
+    }
+
+    #[test]
+    fn test_pop_next_ready_pending_batch_drops_disabled_and_never_cross_contaminates() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("folder_a");
+        let b = dir.path().join("folder_b");
+        let c = dir.path().join("folder_c");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::create_dir_all(&c).unwrap();
+        let fa = a.join("a.jpg").to_string_lossy().to_string();
+        let fb = b.join("b.jpg").to_string_lossy().to_string();
+        let fc = c.join("c.jpg").to_string_lossy().to_string();
+
+        let mut cfg = lumen_core::config::Config::default();
+        cfg.preferences.watch_folders_enabled = true;
+        cfg.preferences.watched_folder_configs = vec![
+            lumen_core::config::WatchedFolderConfig {
+                path: a.to_string_lossy().to_string(),
+                account_email: "a@example.com".to_string(),
+                enabled: false,
+                delete_after_backup: true,
+                ..Default::default()
+            },
+            lumen_core::config::WatchedFolderConfig {
+                path: b.to_string_lossy().to_string(),
+                account_email: "b@example.com".to_string(),
+                enabled: false,
+                delete_after_backup: false,
+                ..Default::default()
+            },
+            lumen_core::config::WatchedFolderConfig {
+                path: c.to_string_lossy().to_string(),
+                account_email: "c@example.com".to_string(),
+                enabled: true,
+                delete_after_backup: false,
+                ..Default::default()
+            },
+        ];
+
+        let mut pending = vec![
+            PendingUploadBatch {
+                files: vec![fa.clone(), fb.clone()],
+                is_watched: true,
+                notify_watch_detected: true,
+                dry_run_override: None,
+                recursive_override: None,
+                source: "watched",
+                account_override: None,
+                allow_disabled_watched_folder: false,
+            },
+            PendingUploadBatch {
+                files: vec![fa.clone(), fc.clone()],
+                is_watched: true,
+                notify_watch_detected: true,
+                dry_run_override: None,
+                recursive_override: None,
+                source: "watched",
+                account_override: None,
+                allow_disabled_watched_folder: false,
+            },
+        ];
+
+        let next = pop_next_ready_pending_batch(&mut pending, &cfg, true)
+            .expect("enabled folder C should still drain");
+        assert_eq!(next.files, vec![fc]);
+        assert!(pending.is_empty());
+
+        // When global watch_folders_enabled is false, background watched batches are dropped
+        // while explicit user-initiated watched-folder uploads are preserved.
+        cfg.preferences.watch_folders_enabled = false;
+        let mut pending_global_off = vec![
+            PendingUploadBatch {
+                files: vec![fa.clone()],
+                is_watched: true,
+                notify_watch_detected: true,
+                dry_run_override: None,
+                recursive_override: None,
+                source: "watched",
+                account_override: None,
+                allow_disabled_watched_folder: false,
+            },
+            PendingUploadBatch {
+                files: vec![fb.clone()],
+                is_watched: true,
+                notify_watch_detected: false,
+                dry_run_override: None,
+                recursive_override: None,
+                source: "watched",
+                account_override: None,
+                allow_disabled_watched_folder: true,
+            },
+        ];
+        let explicit_next = pop_next_ready_pending_batch(&mut pending_global_off, &cfg, false)
+            .expect("explicit user-initiated watched folder upload must be preserved");
+        assert_eq!(explicit_next.files, vec![fb]);
+        assert!(pending_global_off.is_empty());
+    }
+
+    #[test]
+    fn test_retry_history_account_override_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let keyring = Arc::new(lumen_core::keyring::KeyringStorage::new(Arc::new(
+            lumen_core::keyring::MockKeyringProvider::new(),
+        )));
+        let cfg_mgr = ConfigManager::new(dir.path().join("config.yaml"), keyring);
+        cfg_mgr
+            .save_credential("b@example.com", "Email=b@example.com&Token=fake_tok")
+            .unwrap();
+
+        assert_eq!(
+            resolve_retry_history_account_override(None, &cfg_mgr).unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_retry_history_account_override(Some("   ".to_string()), &cfg_mgr).unwrap(),
+            None
+        );
+        assert_eq!(
+            resolve_retry_history_account_override(Some(" b@example.com ".to_string()), &cfg_mgr)
+                .unwrap(),
+            Some("b@example.com".to_string())
+        );
+        assert!(resolve_retry_history_account_override(
+            Some("missing@example.com".to_string()),
+            &cfg_mgr,
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn test_run_with_cached_verified_update_preserves_artifact_on_error_and_clears_on_success() {
+        let artifact = VerifiedUpdateArtifact {
+            tag: "v2.3.0".to_string(),
+            asset_name: "Lumen.AppImage".to_string(),
+            file_path: PathBuf::from("/tmp/lumen.AppImage"),
+            sha256: "abc123".to_string(),
+            bytes_downloaded: 42,
+        };
+        let slot = std::sync::Mutex::new(Some(artifact.clone()));
+
+        let err = run_with_cached_verified_update(&slot, |_| Err::<(), String>("boom".to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "boom");
+        assert_eq!(slot.lock().unwrap().as_ref(), Some(&artifact));
+
+        let ok = run_with_cached_verified_update(&slot, |a| Ok(a.tag)).await.unwrap();
+        assert_eq!(ok, "v2.3.0");
+        assert!(slot.lock().unwrap().is_none());
     }
 }

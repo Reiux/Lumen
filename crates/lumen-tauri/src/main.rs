@@ -502,6 +502,8 @@ fn main() {
             commands::set_skip_incomplete_live_photos,
             commands::set_update_existing_photos_to_live,
             commands::set_delete_from_host,
+            commands::set_trash_on_delete,
+            commands::get_trash_on_delete,
             commands::set_disable_unsupported_files_filter,
             commands::set_set_date_from_filename,
             commands::set_exclude_pattern,
@@ -816,6 +818,7 @@ fn main() {
                             recursive_override: None,
                             source: "watched",
                             account_override: None,
+                            allow_disabled_watched_folder: false,
                         });
                         return;
                     }
@@ -834,6 +837,7 @@ fn main() {
                             recursive_override: None,
                             source: "watched",
                             account_override: None,
+                            allow_disabled_watched_folder: false,
                         });
                         return;
                     }

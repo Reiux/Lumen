@@ -54,10 +54,13 @@ pub struct Preferences {
     pub onboarding_completed: bool,
     #[serde(default = "default_timestamp_source")]
     pub timestamp_source: String,
+    #[serde(default = "default_true")]
+    pub trash_on_delete: bool,
     pub album_name: String,
     pub album_auto_mode: bool,
 }
 
+fn default_true() -> bool { true }
 fn default_locale() -> String { "en".to_string() }
 fn default_sched_start() -> u8 { 1 }
 fn default_sched_end() -> u8 { 7 }
@@ -91,6 +94,8 @@ pub struct WatchedFolderConfig {
     #[serde(default = "default_media_filter")]
     pub media_filter: String,
     #[serde(default)]
+    pub include_extensions: Vec<String>,
+    #[serde(default)]
     pub exclude_patterns: Vec<String>,
     #[serde(default)]
     pub min_file_size_bytes: Option<u64>,
@@ -110,6 +115,7 @@ impl Default for WatchedFolderConfig {
             album_mode: String::new(),
             album_name_or_key: String::new(),
             media_filter: default_media_filter(),
+            include_extensions: Vec::new(),
             exclude_patterns: Vec::new(),
             min_file_size_bytes: None,
             max_file_size_bytes: None,

@@ -31,8 +31,23 @@ struct ActiveWebviewSession {
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+static CANCEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 static SIGNIN_RUN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static ACTIVE_SIGNIN_SESSION: Mutex<Option<ActiveWebviewSession>> = Mutex::new(None);
+
+fn try_register_active_session(
+    slot: &Mutex<Option<ActiveWebviewSession>>,
+    cancel_generation: &AtomicU64,
+    start_gen: u64,
+    session: ActiveWebviewSession,
+) -> bool {
+    let mut active = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if cancel_generation.load(Ordering::SeqCst) != start_gen {
+        return false;
+    }
+    *active = Some(session);
+    true
+}
 
 struct SigninSessionCleanupGuard {
     app: AppHandle,
@@ -62,10 +77,13 @@ fn close_signin_window(app: &AppHandle, label: &str) {
 }
 
 pub fn cancel_active_sign_in(app: &AppHandle) {
-    let session = ACTIVE_SIGNIN_SESSION
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take();
+    let session = {
+        let mut active = ACTIVE_SIGNIN_SESSION
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        CANCEL_GENERATION.fetch_add(1, Ordering::SeqCst);
+        active.take()
+    };
     if let Some(session) = session {
         session.cancel_token.store(true, Ordering::SeqCst);
         close_signin_window(app, &session.label);
@@ -170,7 +188,7 @@ fn parse_supported_webview_proxy(proxy: Option<&str>) -> Result<Option<Url>> {
     if parsed.host_str().filter(|h| !h.is_empty()).is_none() {
         anyhow::bail!("Proxy URL must specify a valid host.");
     }
-    if parsed.port().is_none() {
+    if parsed.port_or_known_default().is_none() {
         anyhow::bail!("Proxy URL must specify an explicit port for embedded WebView sign-in.");
     }
     Ok(Some(parsed))
@@ -182,6 +200,7 @@ pub async fn run_webview_sign_in(app: &AppHandle, proxy: Option<&str>) -> Result
     // Cancel any prior active sign-in session so the serialized lock is released promptly.
     cancel_active_sign_in(app);
     let _run_guard = SIGNIN_RUN_LOCK.lock().await;
+    let start_cancel_gen = CANCEL_GENERATION.load(Ordering::SeqCst);
 
     let cancel_token = Arc::new(AtomicBool::new(false));
     let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::SeqCst);
@@ -230,16 +249,21 @@ pub async fn run_webview_sign_in(app: &AppHandle, proxy: Option<&str>) -> Result
         .build()
         .context("Failed to open Google sign-in window")?;
 
-    *ACTIVE_SIGNIN_SESSION
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(ActiveWebviewSession {
-        label: label.clone(),
-        cancel_token: Arc::clone(&cancel_token),
-    });
     let _cleanup_guard = SigninSessionCleanupGuard {
         app: app.clone(),
         label: label.clone(),
     };
+    if !try_register_active_session(
+        &ACTIVE_SIGNIN_SESSION,
+        &CANCEL_GENERATION,
+        start_cancel_gen,
+        ActiveWebviewSession {
+            label: label.clone(),
+            cancel_token: Arc::clone(&cancel_token),
+        },
+    ) {
+        return Err(anyhow::anyhow!("Sign-in cancelled by user."));
+    }
 
     let window_closed = Arc::new(AtomicBool::new(false));
     let window_closed_cb = Arc::clone(&window_closed);
@@ -441,9 +465,57 @@ mod tests {
         // Unsupported scheme must return explicit Err instead of silently bypassing
         assert!(parse_supported_webview_proxy(Some("https://127.0.0.1:7890")).is_err());
 
-        // Missing port or missing host must return Err
-        assert!(parse_supported_webview_proxy(Some("http://127.0.0.1")).is_err());
+        // Default HTTP port is known (80); missing port without known default or missing host must return Err
+        assert!(parse_supported_webview_proxy(Some("http://127.0.0.1"))
+            .unwrap()
+            .is_some());
         assert!(parse_supported_webview_proxy(Some("socks5://127.0.0.1")).is_err());
         assert!(parse_supported_webview_proxy(Some("http://:7890")).is_err());
+    }
+
+    #[test]
+    fn validates_webview_proxy_accepts_explicit_default_port_http() {
+        let parsed = parse_supported_webview_proxy(Some("http://127.0.0.1:80"))
+            .unwrap()
+            .expect("expected proxy URL");
+        assert_eq!(parsed.port_or_known_default(), Some(80));
+    }
+
+    #[test]
+    fn cancel_generation_blocks_stale_session_registration() {
+        let slot: Mutex<Option<ActiveWebviewSession>> = Mutex::new(None);
+        let cancel_gen = AtomicU64::new(3);
+        let start_gen = cancel_gen.load(Ordering::SeqCst);
+
+        // Cancel fires while window is being built, before registration
+        cancel_gen.fetch_add(1, Ordering::SeqCst);
+        let registered = try_register_active_session(
+            &slot,
+            &cancel_gen,
+            start_gen,
+            ActiveWebviewSession {
+                label: "google-signin-stale".to_string(),
+                cancel_token: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        assert!(!registered);
+        assert!(slot.lock().unwrap().is_none());
+
+        // A fresh session observing the new generation registers cleanly
+        let fresh_gen = cancel_gen.load(Ordering::SeqCst);
+        let registered_fresh = try_register_active_session(
+            &slot,
+            &cancel_gen,
+            fresh_gen,
+            ActiveWebviewSession {
+                label: "google-signin-fresh".to_string(),
+                cancel_token: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        assert!(registered_fresh);
+        assert_eq!(
+            slot.lock().unwrap().as_ref().map(|s| s.label.as_str()),
+            Some("google-signin-fresh")
+        );
     }
 }
