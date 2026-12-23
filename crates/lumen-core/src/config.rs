@@ -712,27 +712,54 @@ pub struct SaveCredentialResult {
     pub fallback_saved: bool,
 }
 
+fn corrupt_backup_path(config_path: &Path) -> PathBuf {
+    let mut base_os = config_path.as_os_str().to_os_string();
+    base_os.push(".corrupt");
+    let base_path = PathBuf::from(&base_os);
+    if !base_path.exists() {
+        return base_path;
+    }
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let seq = CONFIG_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut ts_os = base_os.clone();
+    ts_os.push(format!(".{}", ts));
+    let ts_path = PathBuf::from(ts_os);
+    if !ts_path.exists() {
+        return ts_path;
+    }
+    base_os.push(format!(".{}.{}", ts, seq));
+    PathBuf::from(base_os)
+}
+
 pub struct ConfigManager {
     config: RwLock<Config>,
     config_path: RwLock<PathBuf>,
     keyring: Arc<KeyringStorage>,
+    load_failed_error: RwLock<Option<String>>,
 }
 
 static GLOBAL_CONFIG_MANAGER: OnceLock<ConfigManager> = OnceLock::new();
 
 impl ConfigManager {
     pub fn new(config_path: PathBuf, keyring: Arc<KeyringStorage>) -> Self {
+        let mut load_failed_error = None;
         let config = match Self::load_from_path(&config_path) {
             Ok(cfg) => cfg,
             Err(err) => {
                 tracing::error!("Failed to load config from {:?}: {}", config_path, err);
-                if config_path.is_file() {
-                    let mut bak_os = config_path.as_os_str().to_os_string();
-                    bak_os.push(".corrupt");
-                    let bak_path = PathBuf::from(bak_os);
-                    if !bak_path.exists() {
+                let path_absent = matches!(
+                    fs::symlink_metadata(&config_path),
+                    Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+                );
+                if !path_absent {
+                    if config_path.is_file() {
+                        let bak_path = corrupt_backup_path(&config_path);
                         let _ = secure_copy_file(&config_path, &bak_path);
                     }
+                    load_failed_error = Some(err);
                 }
                 Config::default()
             }
@@ -741,7 +768,12 @@ impl ConfigManager {
             config: RwLock::new(config),
             config_path: RwLock::new(config_path),
             keyring,
+            load_failed_error: RwLock::new(load_failed_error),
         }
+    }
+
+    pub fn load_error(&self) -> Option<String> {
+        self.load_failed_error.read().unwrap().clone()
     }
 
     pub fn new_with_mock_keyring(config_path: PathBuf) -> Self {
@@ -776,6 +808,12 @@ impl ConfigManager {
         F: FnOnce(&mut Config),
     {
         let mut cfg = self.config.write().unwrap();
+        if let Some(ref load_err) = *self.load_failed_error.read().unwrap() {
+            return Err(format!(
+                "Refusing to overwrite unreadable or corrupt configuration file: {}",
+                load_err
+            ));
+        }
         let mut next_cfg = cfg.clone();
         f(&mut next_cfg);
         let path = self.config_path.read().unwrap().clone();
@@ -1011,6 +1049,15 @@ impl ConfigManager {
         if email.is_empty() {
             return Err("email cannot be empty".to_string());
         }
+        if let Some(ref load_err) = *self.load_failed_error.read().unwrap() {
+            return Err(format!(
+                "Refusing to modify credentials while configuration file is unreadable or corrupt: {}",
+                load_err
+            ));
+        }
+
+        // Snapshot prior keyring value so we can roll back if writing lumen.config fails.
+        let prior_keyring = self.keyring.get_credential(email);
 
         // Try saving to keyring; if keyring storage fails, delete any stale entry
         // so an older keyring token cannot shadow the fallback credential on disk.
@@ -1021,7 +1068,7 @@ impl ConfigManager {
             let _ = self.keyring.delete_credential(email);
         }
 
-        self.update(|cfg| {
+        let update_res = self.update(|cfg| {
             cfg.account.selected = email.to_string();
             // Remove existing entry for same email if present
             cfg.account.credentials.retain(|c| {
@@ -1043,7 +1090,20 @@ impl ConfigManager {
                     .finish();
                 cfg.account.credentials.push(sanitized);
             }
-        })?;
+        });
+        if let Err(err) = update_res {
+            if keyring_saved {
+                match prior_keyring {
+                    Ok(Some(prev)) => {
+                        let _ = self.keyring.store_credential(email, &prev);
+                    }
+                    Ok(None) | Err(_) => {
+                        let _ = self.keyring.delete_credential(email);
+                    }
+                }
+            }
+            return Err(err);
+        }
 
         Ok(SaveCredentialResult {
             keyring_saved,
@@ -1058,21 +1118,68 @@ impl ConfigManager {
 
     pub fn remove_credential_if_present(&self, email: &str) -> Result<bool, String> {
         let email = email.trim();
-        let had_selected = {
-            let cfg = self.config.read().unwrap();
-            cfg.account.selected.eq_ignore_ascii_case(email)
-                || cfg.account.credentials.iter().any(|c| {
-                    url::form_urlencoded::parse(c.as_bytes())
-                        .find(|(k, _)| k == "Email")
-                        .map(|(_, e)| e.eq_ignore_ascii_case(email))
-                        .unwrap_or(false)
-                })
-        };
-        let keyring_existed = matches!(self.keyring.get_credential(email), Ok(Some(_)));
-        if !had_selected && !keyring_existed {
-            return Ok(false);
+        if let Some(ref load_err) = *self.load_failed_error.read().unwrap() {
+            return Err(format!(
+                "Refusing to modify credentials while configuration file is unreadable or corrupt: {}",
+                load_err
+            ));
         }
-        let _ = self.keyring.delete_credential(email);
+        let (had_selected, has_fallback_token) = {
+            let cfg = self.config.read().unwrap();
+            let selected = cfg.account.selected.eq_ignore_ascii_case(email);
+            let mut matched_entry = false;
+            let mut fallback_token = false;
+            for c in &cfg.account.credentials {
+                let is_match = url::form_urlencoded::parse(c.as_bytes())
+                    .find(|(k, _)| k == "Email")
+                    .map(|(_, e)| e.eq_ignore_ascii_case(email))
+                    .unwrap_or(false);
+                if is_match {
+                    matched_entry = true;
+                    if url::form_urlencoded::parse(c.as_bytes())
+                        .any(|(k, v)| k == "Token" && !v.trim().is_empty())
+                    {
+                        fallback_token = true;
+                    }
+                }
+            }
+            (selected || matched_entry, fallback_token)
+        };
+        match self.keyring.get_credential(email) {
+            Ok(Some(_)) => {
+                self.keyring.delete_credential(email).map_err(|e| {
+                    format!(
+                        "Failed to delete credential from OS keyring for '{}': {}",
+                        email, e
+                    )
+                })?;
+            }
+            Ok(None) => {
+                if !had_selected {
+                    return Ok(false);
+                }
+            }
+            Err(get_err) => {
+                if !had_selected {
+                    return Ok(false);
+                }
+                if has_fallback_token {
+                    tracing::warn!(
+                        "OS keyring unavailable while removing fallback credential for '{}': {}",
+                        email,
+                        get_err
+                    );
+                    let _ = self.keyring.delete_credential(email);
+                } else {
+                    self.keyring.delete_credential(email).map_err(|del_err| {
+                        format!(
+                            "Failed to delete credential from OS keyring for '{}': {} (lookup error: {})",
+                            email, del_err, get_err
+                        )
+                    })?;
+                }
+            }
+        }
 
         self.update(|cfg| {
             cfg.account.credentials.retain(|c| {
@@ -1662,5 +1769,146 @@ preferences:
                 expected_shallow.as_str(),
             ]
         );
+    }
+
+    #[test]
+    fn test_corrupt_config_update_refused_and_timestamped_backup_created() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lumen.config");
+        let existing_bak = PathBuf::from(format!("{}.corrupt", path.display()));
+        fs::write(&existing_bak, "older corrupt backup").unwrap();
+        fs::write(&path, ":::newer corrupt payload").unwrap();
+
+        let mgr = ConfigManager::new_with_mock_keyring(path.clone());
+        let err = mgr.update(|cfg| cfg.preferences.upload_threads = 9);
+        assert!(err.is_err(), "update() must refuse to overwrite failed config");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            ":::newer corrupt payload",
+            "original corrupt config file must remain intact"
+        );
+        assert_eq!(
+            fs::read_to_string(&existing_bak).unwrap(),
+            "older corrupt backup",
+            "pre-existing .corrupt backup must not be overwritten"
+        );
+
+        let timestamped_backups: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                name.starts_with("lumen.config.corrupt.")
+            })
+            .collect();
+        assert!(
+            !timestamped_backups.is_empty(),
+            "expected timestamped .corrupt.* backup for newer corrupt file"
+        );
+    }
+
+    #[test]
+    fn test_remove_credential_if_present_propagates_keyring_delete_error() {
+        use crate::keyring::KeyringProvider;
+        use std::sync::Mutex;
+
+        struct DeleteFailKeyring {
+            store: Mutex<std::collections::HashMap<String, String>>,
+        }
+        impl KeyringProvider for DeleteFailKeyring {
+            fn set(&self, _service: &str, key: &str, value: &str) -> Result<(), String> {
+                self.store
+                    .lock()
+                    .unwrap()
+                    .insert(key.to_string(), value.to_string());
+                Ok(())
+            }
+            fn get(&self, _service: &str, key: &str) -> Result<Option<String>, String> {
+                Ok(self.store.lock().unwrap().get(key).cloned())
+            }
+            fn delete(&self, _service: &str, _key: &str) -> Result<(), String> {
+                Err("keyring locked".to_string())
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lumen.config");
+        let keyring = Arc::new(KeyringStorage::new(Arc::new(DeleteFailKeyring {
+            store: Mutex::new(std::collections::HashMap::new()),
+        })));
+        let mgr = ConfigManager::new(path, keyring.clone());
+        let email = "locked@example.com";
+        let cred = "androidId=1&Email=locked@example.com&Token=live_secret";
+        mgr.save_credential(email, cred).unwrap();
+
+        let err = mgr.remove_credential_if_present(email);
+        assert!(
+            err.is_err(),
+            "failing OS keyring delete for existing entry must return Err"
+        );
+        assert_eq!(
+            mgr.get_config().account.selected,
+            email,
+            "config entry must remain intact when keyring delete fails"
+        );
+        assert_eq!(
+            keyring.get_credential(email).unwrap().as_deref(),
+            Some(cred)
+        );
+    }
+
+    #[test]
+    fn test_save_credential_rolls_back_keyring_on_config_update_failure() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lumen.config");
+        let keyring = Arc::new(KeyringStorage::new(Arc::new(MockKeyringProvider::new())));
+        let mgr = ConfigManager::new(path.clone(), keyring.clone());
+
+        let email = "alice@example.com";
+        let old_cred = "androidId=1&Email=alice@example.com&Token=old_tok";
+        let new_cred = "androidId=1&Email=alice@example.com&Token=new_tok";
+        mgr.save_credential(email, old_cred).unwrap();
+
+        // Replace config path with a non-empty directory so atomic_rename fails deterministically
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("blocker"), b"x").unwrap();
+
+        // Overwriting existing account must roll back to old_cred
+        assert!(mgr.save_credential(email, new_cred).is_err());
+        assert_eq!(
+            keyring.get_credential(email).unwrap().as_deref(),
+            Some(old_cred),
+            "keyring must roll back to prior credential on config write failure"
+        );
+
+        // Saving brand-new account must delete newly stored keyring entry on failure
+        let bob = "bob@example.com";
+        let bob_cred = "androidId=2&Email=bob@example.com&Token=bob_tok";
+        assert!(mgr.save_credential(bob, bob_cred).is_err());
+        assert_eq!(
+            keyring.get_credential(bob).unwrap(),
+            None,
+            "newly written keyring entry must be rolled back on config write failure"
+        );
+    }
+
+    #[test]
+    fn test_remove_fallback_credential_succeeds_when_keyring_unavailable() {
+        use crate::keyring::FailingKeyringProvider;
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lumen.config");
+        let keyring = Arc::new(KeyringStorage::new(Arc::new(FailingKeyringProvider)));
+        let mgr = ConfigManager::new(path, keyring);
+
+        let email = "fallback_rm@example.com";
+        let cred = "androidId=9&Email=fallback_rm@example.com&Token=disk_secret";
+        let saved = mgr.save_credential(email, cred).unwrap();
+        assert!(saved.fallback_saved);
+
+        assert!(mgr.remove_credential_if_present(email).unwrap());
+        assert_eq!(mgr.get_config().account.selected, "");
+        assert!(!mgr.remove_credential_if_present("missing@example.com").unwrap());
     }
 }

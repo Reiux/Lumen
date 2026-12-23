@@ -308,6 +308,58 @@ impl HashCache {
         let clamped_limit = limit.clamp(1, 500) as i64;
         let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
         let trimmed_q = query.trim();
+
+        // SQLite LOWER() / LIKE only fold ASCII A-Z; stream and fold in Rust for non-ASCII queries.
+        if !trimmed_q.is_empty() && !trimmed_q.is_ascii() {
+            let needle = trimmed_q.to_lowercase();
+            let (where_clause, bind_values): (&str, Vec<rusqlite::types::Value>) = match account_filter {
+                Some(ref acc) => (
+                    "WHERE account_email = ?",
+                    vec![rusqlite::types::Value::Text(acc.clone())],
+                ),
+                None => ("", Vec::new()),
+            };
+            let select_sql = format!(
+                "SELECT account_email, sha1_b64, media_key, file_size, mtime, created_at, file_path
+                 FROM file_hashes {}
+                 ORDER BY created_at DESC, rowid DESC",
+                where_clause
+            );
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(&select_sql)?;
+            let mut rows = stmt.query(params_from_iter(bind_values))?;
+            let max_entries = clamped_limit as usize;
+            let mut total_count = 0i64;
+            let mut entries = Vec::new();
+            while let Some(row) = rows.next()? {
+                let sha1_b64: String = row.get(1)?;
+                let media_key: String = row.get(2)?;
+                let file_path: String = row.get(6)?;
+                if file_path.to_lowercase().contains(&needle)
+                    || sha1_b64.to_lowercase().contains(&needle)
+                    || media_key.to_lowercase().contains(&needle)
+                {
+                    let match_idx = total_count;
+                    total_count += 1;
+                    if match_idx >= offset_i64 && entries.len() < max_entries {
+                        entries.push(HashCacheEntry {
+                            account_email: row.get(0)?,
+                            sha1_b64,
+                            media_key,
+                            file_size: row.get(3)?,
+                            mtime: row.get(4)?,
+                            created_at: row.get(5)?,
+                            file_path,
+                        });
+                    }
+                }
+            }
+            return Ok(HashCacheSearchResult {
+                entries,
+                total_count,
+            });
+        }
+
         let like_pattern = if trimmed_q.is_empty() {
             None
         } else {
@@ -762,5 +814,34 @@ mod tests {
         assert_eq!(cache.count(Some("alice@example.com")).unwrap(), 1);
         assert_eq!(cache.get("BOB@example.com", "h2", 200).unwrap(), Some("mk_bob".to_string()));
         assert_eq!(cache.get_upload_session("bob@example.com", "h2", 200).unwrap(), Some("tok_bob".to_string()));
+    }
+
+    #[test]
+    fn test_search_hash_entries_non_ascii_case_insensitive() {
+        let cache = HashCache::in_memory().unwrap();
+        cache
+            .put_with_path("alice@example.com", "h_cafe", "mk_cafe", 100, 1, "/photos/CAFÉ_été.jpg")
+            .unwrap();
+        cache
+            .put_with_path("alice@example.com", "h_cyr", "mk_cyr", 100, 2, "/photos/Привет.png")
+            .unwrap();
+        cache
+            .put_with_path("alice@example.com", "h_pct", "mk_pct", 100, 3, "/photos/café_100%.jpg")
+            .unwrap();
+
+        for q in ["CAFÉ", "café", "ПРИВЕТ", "привет"] {
+            let res = cache.search_hash_entries(Some("alice@example.com"), q, 50, 0).unwrap();
+            let expected = if q.eq_ignore_ascii_case("CAFÉ") || q.to_lowercase() == "café" {
+                2
+            } else {
+                1
+            };
+            assert_eq!(res.total_count, expected, "query '{}' failed", q);
+        }
+
+        // Literal '%' in non-ASCII query must not act as wildcard
+        let pct = cache.search_hash_entries(Some("alice@example.com"), "café_100%", 50, 0).unwrap();
+        assert_eq!(pct.total_count, 1);
+        assert_eq!(pct.entries[0].sha1_b64, "h_pct");
     }
 }

@@ -43,6 +43,8 @@ impl FileSnapshot {
 }
 
 const MAX_TRANSIENT_RETRIES: usize = 3;
+const MAX_HASH_CHECK_RATE_LIMIT_RETRIES: usize = 2;
+const HASH_CHECK_RATE_LIMIT_PAUSE: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn resolve_timestamp_source(opts: &UploadOptions) -> TimestampSource {
     match opts.timestamp_source {
@@ -673,14 +675,15 @@ impl UploadEngine {
             } else {
                 count_uploaded += 1;
                 if !opts.dry_run && !res.media_key.is_empty() && res.skip_code != "dry-run" {
+                    let trimmed_album = opts.album_name.trim();
                     let target_album = if opts.album_auto_mode {
                         res.path.parent()
                             .and_then(|p| p.file_name())
                             .and_then(|n| n.to_str())
                             .unwrap_or("")
                             .to_string()
-                    } else if !opts.album_name.is_empty() {
-                        opts.album_name.clone()
+                    } else if !trimmed_album.is_empty() {
+                        trimmed_album.to_string()
                     } else {
                         String::new()
                     };
@@ -1010,7 +1013,15 @@ impl UploadEngine {
                 attempt: 1,
             })).await;
 
-            match api.find_remote_media_by_hash(&sha1_bytes).await {
+            match Self::find_remote_media_with_rate_limit_retry(
+                api,
+                &sha1_bytes,
+                account_email,
+                breaker,
+                cancelled.as_ref(),
+            )
+            .await
+            {
                 Ok(Some(remote_key)) => {
                     if opts.use_local_hash_cache {
                         if let Some(cache) = hash_cache {
@@ -1057,20 +1068,36 @@ impl UploadEngine {
                 Err(e) => {
                     let err_str = e.to_string();
                     let kind = classify_error(&err_str);
-                    if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) {
-                        breaker.trip(kind, account_email, &err_str);
-                    } else if matches!(e, ApiError::Auth(_)) {
-                        breaker.trip(ErrorKind::SignInRequired, account_email, &err_str);
-                    } else if kind == ErrorKind::RateLimited {
-                        breaker.pause(std::time::Duration::from_secs(30), account_email, &err_str);
-                    }
-                    if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) || matches!(e, ApiError::Auth(_)) {
+                    if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted)
+                        || matches!(e, ApiError::Auth(_))
+                    {
                         return FileUploadResult {
                             media_key: String::new(),
                             is_error: true,
                             is_live_photo: false,
                             skipped: false,
                             skip_code: "auth-failure".to_string(),
+                            skip_reason: String::new(),
+                            error_message: err_str,
+                            path: path.to_path_buf(),
+                            paths: vec![path.to_path_buf()],
+                            size_bytes: file_size,
+                            duration_ms: 0,
+                            account_email: account_email.to_string(),
+                        };
+                    }
+                    if kind == ErrorKind::RateLimited {
+                        let skip_code = if cancelled.load(Ordering::Relaxed) {
+                            "cancelled"
+                        } else {
+                            "rate-limited"
+                        };
+                        return FileUploadResult {
+                            media_key: String::new(),
+                            is_error: true,
+                            is_live_photo: false,
+                            skipped: false,
+                            skip_code: skip_code.to_string(),
                             skip_reason: String::new(),
                             error_message: err_str,
                             path: path.to_path_buf(),
@@ -1491,7 +1518,15 @@ impl UploadEngine {
             }
 
             if photo_remote.is_none() {
-                match api.find_remote_media_by_hash(&photo_sha1).await {
+                match Self::find_remote_media_with_rate_limit_retry(
+                    api,
+                    &photo_sha1,
+                    account_email,
+                    breaker,
+                    cancelled.as_ref(),
+                )
+                .await
+                {
                     Ok(res) => {
                         if let Some(ref key) = res {
                             if opts.use_local_hash_cache {
@@ -1515,14 +1550,9 @@ impl UploadEngine {
                     Err(e) => {
                         let err_str = e.to_string();
                         let kind = classify_error(&err_str);
-                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) {
-                            breaker.trip(kind, account_email, &err_str);
-                        } else if matches!(e, ApiError::Auth(_)) {
-                            breaker.trip(ErrorKind::SignInRequired, account_email, &err_str);
-                        } else if kind == ErrorKind::RateLimited {
-                            breaker.pause(std::time::Duration::from_secs(30), account_email, &err_str);
-                        }
-                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) || matches!(e, ApiError::Auth(_)) {
+                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted)
+                            || matches!(e, ApiError::Auth(_))
+                        {
                             return FileUploadResult {
                                 media_key: String::new(),
                                 is_error: true,
@@ -1538,12 +1568,41 @@ impl UploadEngine {
                                 account_email: account_email.to_string(),
                             };
                         }
+                        if kind == ErrorKind::RateLimited {
+                            let skip_code = if cancelled.load(Ordering::Relaxed) {
+                                "cancelled"
+                            } else {
+                                "rate-limited"
+                            };
+                            return FileUploadResult {
+                                media_key: String::new(),
+                                is_error: true,
+                                is_live_photo: true,
+                                skipped: false,
+                                skip_code: skip_code.to_string(),
+                                skip_reason: String::new(),
+                                error_message: err_str,
+                                path: pair.photo_path.clone(),
+                                paths: vec![pair.photo_path.clone(), pair.video_path.clone()],
+                                size_bytes: total_size,
+                                duration_ms: 0,
+                                account_email: account_email.to_string(),
+                            };
+                        }
                         warn!("Remote photo hash check warning: {}, proceeding with upload", e);
                     }
                 }
             }
             if video_remote.is_none() {
-                match api.find_remote_media_by_hash(&video_sha1).await {
+                match Self::find_remote_media_with_rate_limit_retry(
+                    api,
+                    &video_sha1,
+                    account_email,
+                    breaker,
+                    cancelled.as_ref(),
+                )
+                .await
+                {
                     Ok(res) => {
                         if let Some(ref key) = res {
                             if opts.use_local_hash_cache {
@@ -1567,20 +1626,36 @@ impl UploadEngine {
                     Err(e) => {
                         let err_str = e.to_string();
                         let kind = classify_error(&err_str);
-                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) {
-                            breaker.trip(kind, account_email, &err_str);
-                        } else if matches!(e, ApiError::Auth(_)) {
-                            breaker.trip(ErrorKind::SignInRequired, account_email, &err_str);
-                        } else if kind == ErrorKind::RateLimited {
-                            breaker.pause(std::time::Duration::from_secs(30), account_email, &err_str);
-                        }
-                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) || matches!(e, ApiError::Auth(_)) {
+                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted)
+                            || matches!(e, ApiError::Auth(_))
+                        {
                             return FileUploadResult {
                                 media_key: String::new(),
                                 is_error: true,
                                 is_live_photo: true,
                                 skipped: false,
                                 skip_code: "auth-failure".to_string(),
+                                skip_reason: String::new(),
+                                error_message: err_str,
+                                path: pair.photo_path.clone(),
+                                paths: vec![pair.photo_path.clone(), pair.video_path.clone()],
+                                size_bytes: total_size,
+                                duration_ms: 0,
+                                account_email: account_email.to_string(),
+                            };
+                        }
+                        if kind == ErrorKind::RateLimited {
+                            let skip_code = if cancelled.load(Ordering::Relaxed) {
+                                "cancelled"
+                            } else {
+                                "rate-limited"
+                            };
+                            return FileUploadResult {
+                                media_key: String::new(),
+                                is_error: true,
+                                is_live_photo: true,
+                                skipped: false,
+                                skip_code: skip_code.to_string(),
                                 skip_reason: String::new(),
                                 error_message: err_str,
                                 path: pair.photo_path.clone(),
@@ -1996,6 +2071,69 @@ impl UploadEngine {
         }
     }
 
+    async fn find_remote_media_with_rate_limit_retry(
+        api: &Api,
+        sha1: &[u8],
+        account_email: &str,
+        breaker: &CircuitBreaker,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<String>, ApiError> {
+        Self::find_remote_media_with_rate_limit_retry_pause(
+            api,
+            sha1,
+            account_email,
+            breaker,
+            cancelled,
+            HASH_CHECK_RATE_LIMIT_PAUSE,
+        )
+        .await
+    }
+
+    async fn find_remote_media_with_rate_limit_retry_pause(
+        api: &Api,
+        sha1: &[u8],
+        account_email: &str,
+        breaker: &CircuitBreaker,
+        cancelled: &AtomicBool,
+        pause_duration: std::time::Duration,
+    ) -> Result<Option<String>, ApiError> {
+        let mut attempt = 0usize;
+        loop {
+            match api.find_remote_media_by_hash(sha1).await {
+                Ok(res) => return Ok(res),
+                Err(e) => {
+                    let err_str = e.to_string();
+                    let kind = classify_error(&err_str);
+                    if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) {
+                        breaker.trip(kind, account_email, &err_str);
+                        return Err(e);
+                    }
+                    if matches!(e, ApiError::Auth(_)) {
+                        breaker.trip(ErrorKind::SignInRequired, account_email, &err_str);
+                        return Err(e);
+                    }
+                    if kind == ErrorKind::RateLimited {
+                        breaker.pause(pause_duration, account_email, &err_str);
+                        if cancelled.load(Ordering::Relaxed)
+                            || attempt >= MAX_HASH_CHECK_RATE_LIMIT_RETRIES
+                        {
+                            return Err(e);
+                        }
+                        attempt += 1;
+                        if let Some(remaining) = breaker.pause_remaining() {
+                            Self::sleep_cancellable(remaining, cancelled).await;
+                        }
+                        if cancelled.load(Ordering::Relaxed) {
+                            return Err(e);
+                        }
+                        continue;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn obtain_and_upload_resumable<F>(
         api: &Api,
@@ -2246,6 +2384,110 @@ mod tests {
         assert!(
             single.exists() && live_photo.exists() && live_video.exists(),
             "trasher mock did not unlink files, proving fs::remove_file was not called"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_find_remote_media_rate_limit_retries_then_succeeds_and_bounds_exhaustion() {
+        use std::sync::atomic::AtomicUsize;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+        struct SequenceResponder {
+            hits: Arc<AtomicUsize>,
+            fail_count: usize,
+        }
+        impl Respond for SequenceResponder {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                let idx = self.hits.fetch_add(1, Ordering::SeqCst);
+                if idx < self.fail_count {
+                    ResponseTemplate::new(429).set_body_string("Too Many Requests")
+                } else {
+                    ResponseTemplate::new(200).set_body_bytes(Vec::<u8>::new())
+                }
+            }
+        }
+
+        // Case 1: 429 once -> waits pause -> retries -> succeeds
+        let server_ok = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=tok\nExpiry=3600\n"))
+            .mount(&server_ok)
+            .await;
+        let hits_ok = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("POST"))
+            .and(path("/5084965799730810217"))
+            .respond_with(SequenceResponder {
+                hits: hits_ok.clone(),
+                fail_count: 1,
+            })
+            .mount(&server_ok)
+            .await;
+        let api_ok = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server_ok.uri()),
+                ..Default::default()
+            },
+            "androidId=1&Email=alice@example.com&Token=tok",
+        )
+        .unwrap();
+        let breaker_ok = CircuitBreaker::new(|_| {});
+        let cancelled = AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        let res_ok = UploadEngine::find_remote_media_with_rate_limit_retry_pause(
+            &api_ok,
+            &[1u8; 20],
+            "alice@example.com",
+            &breaker_ok,
+            &cancelled,
+            std::time::Duration::from_millis(25),
+        )
+        .await;
+        assert!(res_ok.is_ok(), "expected retry after 429 to succeed: {:?}", res_ok);
+        assert_eq!(hits_ok.load(Ordering::SeqCst), 2);
+        assert!(started.elapsed() >= std::time::Duration::from_millis(20));
+
+        // Case 2: persistent 429 -> bounded to MAX_HASH_CHECK_RATE_LIMIT_RETRIES + 1 attempts
+        let server_fail = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=tok\nExpiry=3600\n"))
+            .mount(&server_fail)
+            .await;
+        let hits_fail = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("POST"))
+            .and(path("/5084965799730810217"))
+            .respond_with(SequenceResponder {
+                hits: hits_fail.clone(),
+                fail_count: 10,
+            })
+            .mount(&server_fail)
+            .await;
+        let api_fail = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server_fail.uri()),
+                ..Default::default()
+            },
+            "androidId=1&Email=alice@example.com&Token=tok",
+        )
+        .unwrap();
+        let breaker_fail = CircuitBreaker::new(|_| {});
+        let res_fail = UploadEngine::find_remote_media_with_rate_limit_retry_pause(
+            &api_fail,
+            &[1u8; 20],
+            "alice@example.com",
+            &breaker_fail,
+            &cancelled,
+            std::time::Duration::from_millis(10),
+        )
+        .await;
+        assert!(matches!(res_fail, Err(ApiError::HttpStatus { status: 429, .. })));
+        assert_eq!(
+            hits_fail.load(Ordering::SeqCst),
+            MAX_HASH_CHECK_RATE_LIMIT_RETRIES + 1
         );
     }
 }

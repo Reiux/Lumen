@@ -39,7 +39,7 @@ impl From<ApiError> for AlbumError {
     fn from(err: ApiError) -> Self {
         match err {
             ApiError::AlbumNotFound(k) => AlbumError::NotFound(k),
-            ApiError::HttpStatus { status, body } if status == 404 || body.to_lowercase().contains("not found") => {
+            ApiError::HttpStatus { status: 404, body } => {
                 AlbumError::NotFound(body)
             }
             _ => AlbumError::Api(err.to_string()),
@@ -1282,7 +1282,7 @@ impl AlbumApi for Api {
             if !status.is_success() {
                 self.invalidate_token_if_unauthorized(status.as_u16(), &bearer);
                 let body = String::from_utf8_lossy(&resp_bytes).to_string();
-                if status == reqwest::StatusCode::NOT_FOUND || body.to_lowercase().contains("not found") {
+                if status == reqwest::StatusCode::NOT_FOUND {
                     return Err(AlbumError::NotFound(album_name.to_string()));
                 }
                 return Err(AlbumError::Api(format!("HTTP {}: {}", status.as_u16(), body)));
@@ -1362,7 +1362,7 @@ impl AlbumApi for Api {
                     .await
                     .unwrap_or_default();
                 let body = String::from_utf8_lossy(&body_bytes).to_string();
-                if status == reqwest::StatusCode::NOT_FOUND || body.to_lowercase().contains("not found") {
+                if status == reqwest::StatusCode::NOT_FOUND {
                     return Err(AlbumError::NotFound(album_media_key.to_string()));
                 }
                 return Err(AlbumError::Api(format!("HTTP {}: {}", status.as_u16(), body)));
@@ -1512,5 +1512,99 @@ mod tests {
         let truncated = truncate_error_body(&payload);
         assert_eq!(truncated.len(), 4095);
         assert!(truncated.bytes().all(|b| b == b'a'));
+    }
+
+    #[tokio::test]
+    async fn test_album_not_found_only_on_http_404() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        // From<ApiError> for AlbumError
+        assert!(matches!(
+            AlbumError::from(ApiError::HttpStatus {
+                status: 500,
+                body: "upstream route not found".to_string(),
+            }),
+            AlbumError::Api(_)
+        ));
+        assert!(matches!(
+            AlbumError::from(ApiError::HttpStatus {
+                status: 404,
+                body: "missing".to_string(),
+            }),
+            AlbumError::NotFound(_)
+        ));
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=tok\nExpiry=3600\n"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/8386163679468898444"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("media key not found"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/484917746253879292"))
+            .respond_with(ResponseTemplate::new(502).set_body_string("upstream route not found"))
+            .mount(&server)
+            .await;
+
+        let api = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server.uri()),
+                ..Default::default()
+            },
+            "androidId=123&Email=alice@example.com&Token=tok",
+        )
+        .unwrap();
+
+        let create_err = api
+            .create_album("Trip", &["mk1".to_string()])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(create_err, AlbumError::Api(_)),
+            "HTTP 500 containing 'not found' must be AlbumError::Api, got {:?}",
+            create_err
+        );
+
+        let add_err = api
+            .add_media_to_album("AF1Qip_valid", &["mk1".to_string()])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(add_err, AlbumError::Api(_)),
+            "HTTP 502 containing 'not found' must be AlbumError::Api, got {:?}",
+            add_err
+        );
+
+        let server_404 = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=tok\nExpiry=3600\n"))
+            .mount(&server_404)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/484917746253879292"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("album missing"))
+            .mount(&server_404)
+            .await;
+        let api_404 = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server_404.uri()),
+                ..Default::default()
+            },
+            "androidId=123&Email=alice@example.com&Token=tok",
+        )
+        .unwrap();
+        assert!(matches!(
+            api_404.add_media_to_album("AF1Qip_gone", &["mk1".to_string()]).await,
+            Err(AlbumError::NotFound(_))
+        ));
     }
 }
