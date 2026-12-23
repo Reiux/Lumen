@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 
 use lumen_core::album::{
-    sync_files_to_album, sync_folder_to_album, AlbumRegistry, AlbumSyncResult, RemoteAlbumsResult,
+    sync_folder_to_album_with_rules, AlbumRegistry, AlbumSyncResult, RemoteAlbumsResult,
     TrackedAlbum,
 };
 use lumen_core::api::{Api, ApiOptions};
@@ -24,8 +24,10 @@ use lumen_core::auth::{
     looks_like_auth_string, normalize_oauth_token, TokenManager, EMBEDDED_SETUP_AUTH_ENDPOINT,
 };
 use lumen_core::config::{
-    determine_album_registry_path, determine_config_path, determine_hash_cache_path, paths_equal,
-    Config, ConfigManager, TimestampSource, WatchedFolderConfig,
+    canonicalize_lossy, determine_album_registry_path, determine_config_path,
+    determine_hash_cache_path, path_starts_with, paths_equal,
+    sort_watched_folder_configs_by_specificity, Config, ConfigManager, TimestampSource,
+    WatchedFolderConfig,
 };
 use lumen_core::dedup::HashCache;
 use lumen_core::diagnostics::{
@@ -39,7 +41,7 @@ use lumen_core::keyring::KeyringStorage;
 use lumen_core::livephoto::{classify_upload_work, LivePhotoClassificationOptions};
 use lumen_core::net::create_http_client;
 use lumen_core::scanner::{
-    scan_directories_incremental, scan_media_files, FolderFilterRules, ScanOptions,
+    scan_directories_incremental, validate_exclude_pattern, FolderFilterRules, ScanOptions,
 };
 use lumen_core::upload::{FileUploadResult, UploadEngine, UploadEvent, UploadOptions};
 
@@ -160,9 +162,17 @@ pub struct UploadArgs {
     #[arg(long)]
     pub ignore_apple_metadata: bool,
 
-    /// Delete local files from computer upon successful upload
+    /// Delete local files from computer upon successful upload (uses Trash or permanent delete per config / --trash / --permanent-delete)
     #[arg(short = 'd', long = "delete-from-host", alias = "delete", default_missing_value = "true", num_args = 0..=1, require_equals = true)]
     pub delete_from_host: Option<bool>,
+
+    /// Move local files to Trash instead of permanently deleting (applies when --delete-from-host is active)
+    #[arg(long, conflicts_with = "permanent_delete")]
+    pub trash: bool,
+
+    /// Permanently delete local files instead of moving to Trash (applies when --delete-from-host is active)
+    #[arg(long = "permanent-delete", conflicts_with = "trash")]
+    pub permanent_delete: bool,
 
     /// Upload all files regardless of Google Photos supported formats
     #[arg(long = "disable-unsupported-files-filter", alias = "disable-filter", default_missing_value = "true", num_args = 0..=1, require_equals = true)]
@@ -493,6 +503,24 @@ pub fn redact_diagnostics_report(mut report: DiagnosticsReport) -> DiagnosticsRe
     report
 }
 
+fn resolve_upload_delete_flags(
+    delete_from_host_arg: Option<bool>,
+    trash_arg: bool,
+    permanent_delete_arg: bool,
+    cfg_delete_from_host: bool,
+    cfg_trash_on_delete: bool,
+) -> (bool, bool) {
+    let effective_delete = delete_from_host_arg.unwrap_or(cfg_delete_from_host);
+    let effective_trash = if permanent_delete_arg {
+        false
+    } else if trash_arg {
+        true
+    } else {
+        cfg_trash_on_delete
+    };
+    (effective_delete, effective_delete && effective_trash)
+}
+
 pub async fn handle_upload(
     args: UploadArgs,
     config_manager: Arc<ConfigManager>,
@@ -500,6 +528,14 @@ pub async fn handle_upload(
 ) -> Result<()> {
     let cfg = config_manager.get_config();
     let json_mode = args.json;
+
+    let effective_exclude_pattern = args
+        .exclude_pattern
+        .clone()
+        .unwrap_or_else(|| cfg.preferences.exclude_pattern.clone());
+    validate_exclude_pattern(&effective_exclude_pattern).map_err(|e| {
+        anyhow::anyhow!("Invalid exclude pattern '{}': {}", effective_exclude_pattern, e)
+    })?;
 
     // Determine account
     let selected_account = resolve_account_email(args.account.as_deref(), &cfg)?;
@@ -529,10 +565,7 @@ pub async fn handle_upload(
     let scan_opts = ScanOptions {
         recursive: effective_recursive,
         filter_unsupported_files: !effective_disable_filter,
-        exclude_pattern: args
-            .exclude_pattern
-            .clone()
-            .unwrap_or_else(|| cfg.preferences.exclude_pattern.clone()),
+        exclude_pattern: effective_exclude_pattern.clone(),
         ..Default::default()
     };
 
@@ -630,14 +663,21 @@ pub async fn handle_upload(
     // Upload options
     let threads = args.threads.unwrap_or(cfg.preferences.upload_threads);
     let speed_limit = args.speed_limit.unwrap_or(cfg.preferences.upload_speed_limit_kbps);
+    let (effective_delete_from_host, effective_trash_on_delete) = resolve_upload_delete_flags(
+        args.delete_from_host,
+        args.trash,
+        args.permanent_delete,
+        cfg.preferences.delete_from_host,
+        cfg.preferences.trash_on_delete,
+    );
     let upload_opts = UploadOptions {
         threads,
         saver: args.saver.unwrap_or(cfg.preferences.saver),
         use_quota: args.use_quota.unwrap_or(cfg.preferences.use_quota),
         recursive: effective_recursive,
         force_upload: args.force_upload.unwrap_or(cfg.preferences.force_upload),
-        delete_from_host: args.delete_from_host.unwrap_or(cfg.preferences.delete_from_host),
-        trash_on_delete: false,
+        delete_from_host: effective_delete_from_host,
+        trash_on_delete: effective_trash_on_delete,
         pair_live_photos: effective_pair_live,
         skip_incomplete_live_photos: effective_skip_incomplete,
         update_existing_photos_to_live: args
@@ -649,10 +689,15 @@ pub async fn handle_upload(
             .unwrap_or(cfg.preferences.set_date_from_filename),
         timestamp_source: Some(effective_timestamp_source),
         disable_unsupported_files_filter: effective_disable_filter,
-        exclude_pattern: args.exclude_pattern.unwrap_or(cfg.preferences.exclude_pattern),
+        exclude_pattern: effective_exclude_pattern,
         use_local_hash_cache: cfg.preferences.use_local_hash_cache,
         upload_speed_limit_kbps: speed_limit,
-        album_name: args.album.unwrap_or_default(),
+        album_name: args
+            .album
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string(),
         album_auto_mode: args.album_auto,
         custom_endpoint_base: args.endpoint_base,
         dry_run: args.dry_run,
@@ -745,39 +790,7 @@ pub async fn handle_upload(
                         bar.set_message(format!("{}: {}", st.status, st.file_name));
                     }
                 }
-                UploadEvent::FileCompleted(res) => {
-                    if let Some(ref hist) = hist_for_ev {
-                        let status = if res.is_error {
-                            "FAILED"
-                        } else if res.skipped {
-                            "SKIPPED"
-                        } else {
-                            "UPLOADED"
-                        };
-                        let file_name = res
-                            .path
-                            .file_name()
-                            .map(|f| f.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        let _ = hist.record_item(&NewBackupItem {
-                            run_id: run_id_for_ev.clone(),
-                            account_email: if res.account_email.is_empty() {
-                                acct_for_ev.clone()
-                            } else {
-                                res.account_email.clone()
-                            },
-                            file_path: res.path.to_string_lossy().to_string(),
-                            file_name,
-                            status: status.to_string(),
-                            media_key: res.media_key.clone(),
-                            error_message: res.error_message.clone(),
-                            skip_reason: res.skip_reason.clone(),
-                            album_name: album_for_ev.clone(),
-                            size_bytes: res.size_bytes.max(0) as u64,
-                            duration_ms: res.duration_ms.max(0) as u64,
-                            timestamp_ms: now_epoch_ms(),
-                        });
-                    }
+                UploadEvent::FileCompleted(_res) => {
                     if let Some((_, ref total_bar)) = progress_ui {
                         total_bar.inc(1);
                     }
@@ -816,21 +829,52 @@ pub async fn handle_upload(
 
     for r in &results {
         total_bytes_done = total_bytes_done.saturating_add(r.size_bytes.max(0) as u64);
-        if r.is_error {
+        let status_label = if r.is_error {
             failed += 1;
             if !json_mode {
                 eprintln!("FAILED: {} - {}", r.path.display(), r.error_message);
             }
+            "FAILED"
         } else if r.skipped {
             skipped += 1;
             if !json_mode {
                 println!("SKIPPED [{}]: {}", r.skip_code, r.path.display());
             }
+            "SKIPPED"
         } else {
             uploaded += 1;
             if !json_mode {
                 println!("UPLOADED: {} (key: {})", r.path.display(), r.media_key);
             }
+            "UPLOADED"
+        };
+
+        // Record backup_items from the final post-album results so album attachment
+        // failures are persisted consistently with backup_runs counts.
+        if let Some(ref hist) = backup_history {
+            let file_name = r
+                .path
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let _ = hist.record_item(&NewBackupItem {
+                run_id: cli_run_id.clone(),
+                account_email: if r.account_email.is_empty() {
+                    selected_account.clone()
+                } else {
+                    r.account_email.clone()
+                },
+                file_path: r.path.to_string_lossy().to_string(),
+                file_name,
+                status: status_label.to_string(),
+                media_key: r.media_key.clone(),
+                error_message: r.error_message.clone(),
+                skip_reason: r.skip_reason.clone(),
+                album_name: run_album.clone(),
+                size_bytes: r.size_bytes.max(0) as u64,
+                duration_ms: r.duration_ms.max(0) as u64,
+                timestamp_ms: now_epoch_ms(),
+            });
         }
     }
 
@@ -876,6 +920,15 @@ pub async fn handle_upload(
         println!("Uploaded:    {}", uploaded);
         println!("Skipped:     {}", skipped);
         println!("Failed:      {}", failed);
+        if effective_delete_from_host {
+            let mode = match (args.dry_run, effective_trash_on_delete) {
+                (true, true) => "Would move uploaded files to Trash",
+                (true, false) => "Would permanently delete uploaded files",
+                (false, true) => "Move uploaded files to Trash",
+                (false, false) => "Permanently delete uploaded files",
+            };
+            println!("Local files: {}", mode);
+        }
         println!("=========================================");
     }
 
@@ -1292,88 +1345,34 @@ pub async fn handle_albums(
                 Some(pb)
             };
 
-            let res: AlbumSyncResult = if let Some(rules) = folder_rules {
-                let folder_str = folder.to_string_lossy().to_string();
-                let meta = std::fs::symlink_metadata(&folder)
-                    .with_context(|| format!("Failed to inspect '{}'", folder.display()))?;
-                if !meta.is_dir() || meta.file_type().is_symlink() {
-                    sig_task.abort();
-                    if let Some(pb) = progress_bar {
-                        pb.finish_and_clear();
+            let res: AlbumSyncResult = sync_folder_to_album_with_rules(
+                api_arc,
+                &registry,
+                &hash_cache,
+                &target_account,
+                &folder,
+                album_trimmed,
+                effective_recursive,
+                filter_unsupported,
+                &exclude_pattern,
+                folder_rules,
+                &cancel,
+                |p| {
+                    if let Some(ref pb) = progress_bar {
+                        pb.set_message(format!(
+                            "{}: {}/{} scanned, {} matched, {} attached",
+                            p.phase,
+                            p.scanned_files,
+                            p.total_files,
+                            p.matched_cached,
+                            p.attached_count
+                        ));
+                        pb.tick();
                     }
-                    bail!("'{}' is not an accessible directory", folder.display());
-                }
-
-                let scan_opts = ScanOptions {
-                    recursive: effective_recursive,
-                    filter_unsupported_files: filter_unsupported,
-                    exclude_pattern,
-                    folder_rules: Some(rules),
-                    ..Default::default()
-                };
-                let folder_owned = folder.clone();
-                let scan_cancel = cancel.clone();
-                let files = tokio::task::spawn_blocking(move || {
-                    scan_media_files(&folder_owned, &scan_opts, scan_cancel)
-                })
-                .await
-                .map_err(|e| anyhow::anyhow!("{}", e))?
-                .map_err(|e| anyhow::anyhow!("{}", e))?;
-
-                sync_files_to_album(
-                    api_arc,
-                    &registry,
-                    &hash_cache,
-                    &target_account,
-                    &folder_str,
-                    &files,
-                    album_trimmed,
-                    &cancel,
-                    |p| {
-                        if let Some(ref pb) = progress_bar {
-                            pb.set_message(format!(
-                                "{}: {}/{} scanned, {} matched, {} attached",
-                                p.phase,
-                                p.scanned_files,
-                                p.total_files,
-                                p.matched_cached,
-                                p.attached_count
-                            ));
-                            pb.tick();
-                        }
-                    },
-                )
-                .await
-                .map_err(|e| anyhow::anyhow!("{}", e))?
-            } else {
-                sync_folder_to_album(
-                    api_arc,
-                    &registry,
-                    &hash_cache,
-                    &target_account,
-                    &folder,
-                    album_trimmed,
-                    effective_recursive,
-                    filter_unsupported,
-                    &exclude_pattern,
-                    &cancel,
-                    |p| {
-                        if let Some(ref pb) = progress_bar {
-                            pb.set_message(format!(
-                                "{}: {}/{} scanned, {} matched, {} attached",
-                                p.phase,
-                                p.scanned_files,
-                                p.total_files,
-                                p.matched_cached,
-                                p.attached_count
-                            ));
-                            pb.tick();
-                        }
-                    },
-                )
-                .await
-                .map_err(|e| anyhow::anyhow!("{}", e))?
-            };
+                },
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
 
             sig_task.abort();
             if let Some(pb) = progress_bar {
@@ -1418,20 +1417,6 @@ pub fn handle_service(args: ServiceArgs, config_override: Option<&Path>) -> Resu
     }
 }
 
-fn canonicalize_lossy(path: &Path) -> PathBuf {
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| {
-        if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-            if let Ok(cp) = std::fs::canonicalize(parent) {
-                return cp.join(name);
-            }
-        }
-        path.to_path_buf()
-    });
-    PathBuf::from(lumen_core::config::strip_windows_verbatim_prefix(
-        &resolved.to_string_lossy(),
-    ))
-}
-
 fn watched_folder_matches_file(
     file: &Path,
     folder_path: &Path,
@@ -1456,28 +1441,90 @@ fn watched_folder_matches_file(
     }
 }
 
-pub async fn handle_watch(
-    args: WatchArgs,
-    config_manager: Arc<ConfigManager>,
-    config_path: &Path,
-) -> Result<()> {
-    let cfg = config_manager.get_config();
-
-    let selected_account = resolve_account_email(args.account.as_deref(), &cfg)?;
-
-    if let Err(e) = config_manager.get_credential_for_account(Some(&selected_account)) {
-        bail!("No credentials found for account '{}': {}", selected_account, e);
+fn find_matching_enabled_folder_config_for_dir<'a>(
+    dir: &Path,
+    enabled_cfgs: &[&'a WatchedFolderConfig],
+    preferred_account: &str,
+) -> Option<&'a WatchedFolderConfig> {
+    let norm_dir = canonicalize_lossy(dir);
+    let exact = enabled_cfgs
+        .iter()
+        .copied()
+        .filter(|c| paths_equal(&canonicalize_lossy(Path::new(&c.path)), &norm_dir))
+        .max_by_key(|c| {
+            if !c.account_email.is_empty() && c.account_email.eq_ignore_ascii_case(preferred_account)
+            {
+                2u8
+            } else if c.account_email.is_empty() {
+                1u8
+            } else {
+                0u8
+            }
+        });
+    if exact.is_some() {
+        return exact;
     }
 
+    enabled_cfgs.iter().copied().find(|c| {
+        c.include_subfolders && path_starts_with(&norm_dir, &canonicalize_lossy(Path::new(&c.path)))
+    })
+}
+
+fn build_watch_folders_with_rules(
+    args: &WatchArgs,
+    cfg: &Config,
+    selected_account: &str,
+) -> Result<HashMap<PathBuf, (bool, FolderFilterRules)>> {
     let mut folders_with_rules: HashMap<PathBuf, (bool, FolderFilterRules)> = HashMap::new();
     if !args.paths.is_empty() {
+        let mut sorted_cfgs = cfg.preferences.watched_folder_configs.clone();
+        sort_watched_folder_configs_by_specificity(&mut sorted_cfgs);
+        let enabled_cfgs: Vec<&WatchedFolderConfig> =
+            sorted_cfgs.iter().filter(|c| c.enabled).collect();
+
         for p in &args.paths {
-            folders_with_rules.insert(
-                p.clone(),
-                (args.recursive.unwrap_or(true), FolderFilterRules::default()),
-            );
+            let matched =
+                find_matching_enabled_folder_config_for_dir(p, &enabled_cfgs, selected_account);
+            let inc = args
+                .recursive
+                .unwrap_or_else(|| matched.map(|c| c.include_subfolders).unwrap_or(true));
+            let rules = matched.map(FolderFilterRules::from).unwrap_or_default();
+            folders_with_rules.insert(p.clone(), (inc, rules));
         }
-    } else if cfg.preferences.watch_folders_enabled && !cfg.preferences.watched_folder_configs.is_empty() {
+
+        // Preserve nested enabled watched-folder rules when watching an explicit parent directory
+        // recursively so FolderWatcher applies the most specific rules instead of the parent's.
+        for p in &args.paths {
+            let Some((true, _)) = folders_with_rules.get(p) else {
+                continue;
+            };
+            let norm_p = canonicalize_lossy(p);
+            for c in &enabled_cfgs {
+                let norm_c = canonicalize_lossy(Path::new(&c.path));
+                if !path_starts_with(&norm_c, &norm_p) || paths_equal(&norm_c, &norm_p) {
+                    continue;
+                }
+                if folders_with_rules
+                    .keys()
+                    .any(|existing| paths_equal(&canonicalize_lossy(existing), &norm_c))
+                {
+                    continue;
+                }
+                let chosen = find_matching_enabled_folder_config_for_dir(
+                    Path::new(&c.path),
+                    &enabled_cfgs,
+                    selected_account,
+                )
+                .unwrap_or(c);
+                folders_with_rules.insert(
+                    PathBuf::from(&chosen.path),
+                    (chosen.include_subfolders, FolderFilterRules::from(chosen)),
+                );
+            }
+        }
+    } else if cfg.preferences.watch_folders_enabled
+        && !cfg.preferences.watched_folder_configs.is_empty()
+    {
         for c in &cfg.preferences.watched_folder_configs {
             if c.enabled {
                 folders_with_rules.insert(
@@ -1497,6 +1544,97 @@ pub async fn handle_watch(
     if folders_with_rules.is_empty() {
         bail!("No enabled watched folders found. Enable a folder in configuration or pass paths as arguments.");
     }
+
+    Ok(folders_with_rules)
+}
+
+fn group_watch_ready_files(
+    ready_files: &[PathBuf],
+    explicit_paths: bool,
+    account_override: bool,
+    selected_account: &str,
+    dry_run: bool,
+    cfg: &Config,
+) -> HashMap<(String, String, bool, bool), Vec<PathBuf>> {
+    let mut grouped_batches: HashMap<(String, String, bool, bool), Vec<PathBuf>> = HashMap::new();
+    let mut folder_cfgs = cfg.preferences.watched_folder_configs.clone();
+    sort_watched_folder_configs_by_specificity(&mut folder_cfgs);
+    let allow_config_match = explicit_paths || cfg.preferences.watch_folders_enabled;
+
+    for file in ready_files {
+        let matched = if allow_config_match && !folder_cfgs.is_empty() {
+            folder_cfgs.iter().find(|c| {
+                c.enabled
+                    && watched_folder_matches_file(
+                        file,
+                        Path::new(&c.path),
+                        c.include_subfolders,
+                    )
+            })
+        } else {
+            None
+        };
+
+        let Some(fc) = matched else {
+            let matches_legacy = cfg
+                .preferences
+                .watched_folders
+                .iter()
+                .any(|p| watched_folder_matches_file(file, Path::new(p), true));
+            if explicit_paths || matches_legacy {
+                grouped_batches
+                    .entry((selected_account.to_string(), String::new(), false, false))
+                    .or_default()
+                    .push(file.clone());
+            }
+            continue;
+        };
+
+        let target_account = if account_override {
+            selected_account.to_string()
+        } else if !fc.account_email.is_empty() {
+            fc.account_email.clone()
+        } else {
+            selected_account.to_string()
+        };
+        let account_mismatch =
+            !fc.account_email.is_empty() && !fc.account_email.eq_ignore_ascii_case(&target_account);
+
+        let (album_name, album_auto_mode) = if fc.album_mode == "auto" {
+            (String::new(), true)
+        } else if fc.album_mode == "custom" && !account_mismatch {
+            let trimmed = fc.album_name_or_key.trim();
+            if !trimmed.is_empty() {
+                (trimmed.to_string(), false)
+            } else {
+                (String::new(), false)
+            }
+        } else {
+            (String::new(), false)
+        };
+        let trash_after_backup = !dry_run && fc.delete_after_backup;
+        grouped_batches
+            .entry((target_account, album_name, album_auto_mode, trash_after_backup))
+            .or_default()
+            .push(file.clone());
+    }
+    grouped_batches
+}
+
+pub async fn handle_watch(
+    args: WatchArgs,
+    config_manager: Arc<ConfigManager>,
+    config_path: &Path,
+) -> Result<()> {
+    let cfg = config_manager.get_config();
+
+    let selected_account = resolve_account_email(args.account.as_deref(), &cfg)?;
+
+    if let Err(e) = config_manager.get_credential_for_account(Some(&selected_account)) {
+        bail!("No credentials found for account '{}': {}", selected_account, e);
+    }
+
+    let folders_with_rules = build_watch_folders_with_rules(&args, &cfg, &selected_account)?;
 
     println!("Lumen Watch Mode active for account: {}", selected_account);
     for (dir, (rec, _)) in &folders_with_rules {
@@ -1550,55 +1688,14 @@ pub async fn handle_watch(
                 }
                 println!("[watch] Detected {} new or modified file(s).", ready_files.len());
 
-                let mut grouped_batches: HashMap<(String, String, bool, bool), Vec<PathBuf>> = HashMap::new();
-                if args.paths.is_empty() {
-                    let mut folder_cfgs = cfg.preferences.watched_folder_configs.clone();
-                    folder_cfgs.sort_by_key(|c| std::cmp::Reverse(canonicalize_lossy(Path::new(&c.path)).components().count()));
-                    for file in &ready_files {
-                        let matched = if cfg.preferences.watch_folders_enabled && !folder_cfgs.is_empty() {
-                            folder_cfgs
-                                .iter()
-                                .find(|c| c.enabled && watched_folder_matches_file(file, Path::new(&c.path), c.include_subfolders))
-                        } else {
-                            None
-                        };
-                        if matched.is_none() {
-                            if let Some((legacy_dir, rec)) = cfg.preferences.watched_folders.iter().find_map(|p| {
-                                let d = Path::new(p);
-                                watched_folder_matches_file(file, d, true).then_some((d, true))
-                            }) {
-                                let _ = (legacy_dir, rec);
-                                grouped_batches
-                                    .entry((selected_account.clone(), String::new(), false, false))
-                                    .or_default()
-                                    .push(file.clone());
-                            }
-                            continue;
-                        }
-                        let target_account = if args.account.is_some() {
-                            selected_account.clone()
-                        } else if let Some(fc) = matched.filter(|fc| !fc.account_email.is_empty()) {
-                            fc.account_email.clone()
-                        } else {
-                            selected_account.clone()
-                        };
-                        let (album_name, album_auto_mode) = match matched {
-                            Some(fc) if fc.album_mode == "auto" => (String::new(), true),
-                            Some(fc) if fc.album_mode == "custom" && !fc.album_name_or_key.is_empty() => {
-                                (fc.album_name_or_key.clone(), false)
-                            }
-                            _ => (String::new(), false),
-                        };
-                        let trash_after_backup = !args.dry_run
-                            && matched.map(|fc| fc.delete_after_backup).unwrap_or(false);
-                        grouped_batches
-                            .entry((target_account, album_name, album_auto_mode, trash_after_backup))
-                            .or_default()
-                            .push(file.clone());
-                    }
-                } else {
-                    grouped_batches.insert((selected_account.clone(), String::new(), false, false), ready_files);
-                }
+                let grouped_batches = group_watch_ready_files(
+                    &ready_files,
+                    !args.paths.is_empty(),
+                    args.account.is_some(),
+                    &selected_account,
+                    args.dry_run,
+                    &cfg,
+                );
 
                 for ((batch_account, batch_album, batch_album_auto, batch_trash_after_backup), batch_files) in grouped_batches {
                     if cancelled.load(Ordering::Relaxed) {
@@ -2263,17 +2360,23 @@ mod tests {
         let sync_folder = dir.path().join("WatchSync");
         std::fs::create_dir_all(&sync_folder).unwrap();
         let jpg = sync_folder.join("keep.jpg");
+        let png = sync_folder.join("skip_ext.png");
         let mp4 = sync_folder.join("skip_video.mp4");
         std::fs::write(&jpg, b"keep photo bytes").unwrap();
+        std::fs::write(&png, b"skip png bytes").unwrap();
         std::fs::write(&mp4, b"skip video bytes").unwrap();
 
-        // Cache BOTH in HashCache, then configure PhotosOnly rule on WatchSync
+        // Cache ALL THREE in HashCache, then configure PhotosOnly + include_extensions=["jpg"]
         let db_path = determine_hash_cache_path(dir.path());
         let cache = HashCache::open(&db_path).unwrap();
         let (_, h_jpg) = calculate_file_sha1(&jpg).unwrap();
+        let (_, h_png) = calculate_file_sha1(&png).unwrap();
         let (_, h_mp4) = calculate_file_sha1(&mp4).unwrap();
         cache
             .put("alice@example.com", &h_jpg, "media_jpg_1", 16, 1)
+            .unwrap();
+        cache
+            .put("alice@example.com", &h_png, "media_png_1", 14, 1)
             .unwrap();
         cache
             .put("alice@example.com", &h_mp4, "media_mp4_1", 16, 1)
@@ -2289,6 +2392,7 @@ mod tests {
                     album_mode: "none".to_string(),
                     album_name_or_key: String::new(),
                     media_filter: MediaFilter::PhotosOnly,
+                    include_extensions: vec!["jpg".to_string()],
                     exclude_patterns: Vec::new(),
                     min_file_size_bytes: None,
                     max_file_size_bytes: None,
@@ -2336,5 +2440,300 @@ mod tests {
         let tracked = reg.list_tracked(Some("alice@example.com"));
         assert_eq!(tracked.len(), 1);
         assert_eq!(tracked[0].album_key, "AF1Qip_synced_cli");
+
+        let received = server.received_requests().await.unwrap();
+        let create_req = received
+            .iter()
+            .find(|r| r.url.path() == "/8386163679468898444")
+            .expect("expected create_album call");
+        assert!(create_req.body.windows("media_jpg_1".len()).any(|w| w == b"media_jpg_1"));
+        assert!(!create_req.body.windows("media_png_1".len()).any(|w| w == b"media_png_1"));
+        assert!(!create_req.body.windows("media_mp4_1".len()).any(|w| w == b"media_mp4_1"));
+    }
+
+    #[test]
+    fn test_resolve_upload_delete_flags_precedence() {
+        assert_eq!(resolve_upload_delete_flags(None, false, false, false, true), (false, false));
+        assert_eq!(resolve_upload_delete_flags(None, true, false, false, false), (false, false));
+        assert_eq!(resolve_upload_delete_flags(Some(false), true, false, true, true), (false, false));
+        assert_eq!(resolve_upload_delete_flags(Some(true), false, false, false, true), (true, true));
+        assert_eq!(resolve_upload_delete_flags(Some(true), false, false, false, false), (true, false));
+        assert_eq!(resolve_upload_delete_flags(Some(true), true, false, false, false), (true, true));
+        assert_eq!(resolve_upload_delete_flags(Some(true), false, true, false, true), (true, false));
+        assert_eq!(resolve_upload_delete_flags(None, false, true, true, true), (true, false));
+    }
+
+    #[test]
+    fn test_watch_explicit_path_applies_configured_folder_rules() {
+        use lumen_core::config::MediaFilter;
+
+        let dir = tempfile::tempdir().unwrap();
+        let configured = dir.path().join("Configured");
+        let nested = configured.join("Nested");
+        let unconfigured = dir.path().join("Unconfigured");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&unconfigured).unwrap();
+        let file_in_configured = configured.join("a.jpg");
+        let file_in_nested = nested.join("b.mp4");
+        let file_in_unconfigured = unconfigured.join("c.jpg");
+        std::fs::write(&file_in_configured, b"a").unwrap();
+        std::fs::write(&file_in_nested, b"b").unwrap();
+        std::fs::write(&file_in_unconfigured, b"c").unwrap();
+
+        let mut cfg = Config::default();
+        cfg.preferences.watch_folders_enabled = false;
+        cfg.preferences.watched_folder_configs = vec![
+            WatchedFolderConfig {
+                path: configured.to_string_lossy().to_string(),
+                account_email: "alice@example.com".to_string(),
+                enabled: true,
+                include_subfolders: true,
+                album_mode: "custom".to_string(),
+                album_name_or_key: "Configured Album".to_string(),
+                media_filter: MediaFilter::PhotosOnly,
+                include_extensions: vec!["jpg".to_string()],
+                exclude_patterns: vec!["skip_me".to_string()],
+                min_file_size_bytes: Some(10),
+                max_file_size_bytes: Some(10_000),
+                delete_after_backup: true,
+            },
+            WatchedFolderConfig {
+                path: nested.to_string_lossy().to_string(),
+                account_email: "alice@example.com".to_string(),
+                enabled: true,
+                include_subfolders: false,
+                album_mode: "custom".to_string(),
+                album_name_or_key: "Nested Album".to_string(),
+                media_filter: MediaFilter::VideosOnly,
+                include_extensions: vec!["mp4".to_string()],
+                exclude_patterns: Vec::new(),
+                min_file_size_bytes: None,
+                max_file_size_bytes: None,
+                delete_after_backup: false,
+            },
+        ];
+
+        let args = WatchArgs {
+            paths: vec![configured.clone(), unconfigured.clone()],
+            recursive: None,
+            threads: None,
+            saver: None,
+            account: None,
+            dry_run: false,
+        };
+
+        let folders = build_watch_folders_with_rules(&args, &cfg, "alice@example.com").unwrap();
+        let (cfg_rec, cfg_rules) = folders.get(&configured).expect("configured path missing");
+        assert!(*cfg_rec);
+        assert_eq!(cfg_rules.media_filter, MediaFilter::PhotosOnly);
+        assert_eq!(cfg_rules.include_extensions, vec!["jpg".to_string()]);
+        assert_eq!(cfg_rules.exclude_patterns, vec!["skip_me".to_string()]);
+        assert_eq!(cfg_rules.min_file_size_bytes, Some(10));
+        assert_eq!(cfg_rules.max_file_size_bytes, Some(10_000));
+
+        let (nested_rec, nested_rules) = folders.get(&nested).expect("nested configured path missing");
+        assert!(!*nested_rec);
+        assert_eq!(nested_rules.media_filter, MediaFilter::VideosOnly);
+        assert_eq!(nested_rules.include_extensions, vec!["mp4".to_string()]);
+
+        let (unc_rec, unc_rules) = folders.get(&unconfigured).expect("unconfigured path missing");
+        assert!(*unc_rec);
+        assert_eq!(*unc_rules, FolderFilterRules::default());
+
+        let ready = vec![
+            file_in_configured.clone(),
+            file_in_nested.clone(),
+            file_in_unconfigured.clone(),
+        ];
+        let grouped = group_watch_ready_files(&ready, true, false, "alice@example.com", false, &cfg);
+        assert_eq!(
+            grouped.get(&("alice@example.com".to_string(), "Configured Album".to_string(), false, true)),
+            Some(&vec![file_in_configured])
+        );
+        assert_eq!(
+            grouped.get(&("alice@example.com".to_string(), "Nested Album".to_string(), false, false)),
+            Some(&vec![file_in_nested])
+        );
+        assert_eq!(
+            grouped.get(&("alice@example.com".to_string(), String::new(), false, false)),
+            Some(&vec![file_in_unconfigured])
+        );
+    }
+
+    #[test]
+    fn test_watch_explicit_path_ignores_disabled_folder_config() {
+        use lumen_core::config::MediaFilter;
+
+        let dir = tempfile::tempdir().unwrap();
+        let disabled_dir = dir.path().join("Disabled");
+        std::fs::create_dir_all(&disabled_dir).unwrap();
+        let file = disabled_dir.join("a.jpg");
+        std::fs::write(&file, b"a").unwrap();
+
+        let mut cfg = Config::default();
+        cfg.preferences.watched_folder_configs = vec![WatchedFolderConfig {
+            path: disabled_dir.to_string_lossy().to_string(),
+            account_email: "alice@example.com".to_string(),
+            enabled: false,
+            include_subfolders: false,
+            album_mode: "custom".to_string(),
+            album_name_or_key: "Disabled Album".to_string(),
+            media_filter: MediaFilter::VideosOnly,
+            include_extensions: vec!["mp4".to_string()],
+            exclude_patterns: Vec::new(),
+            min_file_size_bytes: None,
+            max_file_size_bytes: None,
+            delete_after_backup: true,
+        }];
+
+        let args = WatchArgs {
+            paths: vec![disabled_dir.clone()],
+            recursive: None,
+            threads: None,
+            saver: None,
+            account: None,
+            dry_run: false,
+        };
+        let folders = build_watch_folders_with_rules(&args, &cfg, "alice@example.com").unwrap();
+        let (rec, rules) = folders.get(&disabled_dir).unwrap();
+        assert!(*rec);
+        assert_eq!(*rules, FolderFilterRules::default());
+
+        let grouped = group_watch_ready_files(
+            std::slice::from_ref(&file),
+            true,
+            false,
+            "alice@example.com",
+            false,
+            &cfg,
+        );
+        assert_eq!(
+            grouped.get(&("alice@example.com".to_string(), String::new(), false, false)),
+            Some(&vec![file])
+        );
+    }
+
+    #[test]
+    fn test_watch_trims_whitespace_album_name_or_key() {
+        use lumen_core::config::MediaFilter;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ws_dir = dir.path().join("WhitespaceAlbum");
+        let padded_dir = dir.path().join("PaddedAlbum");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::create_dir_all(&padded_dir).unwrap();
+        let ws_file = ws_dir.join("a.jpg");
+        let padded_file = padded_dir.join("b.jpg");
+        std::fs::write(&ws_file, b"a").unwrap();
+        std::fs::write(&padded_file, b"b").unwrap();
+
+        let mut cfg = Config::default();
+        cfg.preferences.watch_folders_enabled = true;
+        cfg.preferences.watched_folder_configs = vec![
+            WatchedFolderConfig {
+                path: ws_dir.to_string_lossy().to_string(),
+                account_email: "alice@example.com".to_string(),
+                enabled: true,
+                include_subfolders: true,
+                album_mode: "custom".to_string(),
+                album_name_or_key: "   ".to_string(),
+                media_filter: MediaFilter::All,
+                include_extensions: Vec::new(),
+                exclude_patterns: Vec::new(),
+                min_file_size_bytes: None,
+                max_file_size_bytes: None,
+                delete_after_backup: false,
+            },
+            WatchedFolderConfig {
+                path: padded_dir.to_string_lossy().to_string(),
+                account_email: "alice@example.com".to_string(),
+                enabled: true,
+                include_subfolders: true,
+                album_mode: "custom".to_string(),
+                album_name_or_key: "  Vacation  ".to_string(),
+                media_filter: MediaFilter::All,
+                include_extensions: Vec::new(),
+                exclude_patterns: Vec::new(),
+                min_file_size_bytes: None,
+                max_file_size_bytes: None,
+                delete_after_backup: false,
+            },
+        ];
+
+        let grouped = group_watch_ready_files(
+            &[ws_file.clone(), padded_file.clone()],
+            false,
+            false,
+            "alice@example.com",
+            false,
+            &cfg,
+        );
+        assert_eq!(
+            grouped.get(&("alice@example.com".to_string(), String::new(), false, false)),
+            Some(&vec![ws_file]),
+            "whitespace-only album_name_or_key must be treated as empty"
+        );
+        assert_eq!(
+            grouped.get(&("alice@example.com".to_string(), "Vacation".to_string(), false, false)),
+            Some(&vec![padded_file]),
+            "album_name_or_key must be trimmed"
+        );
+    }
+
+    #[test]
+    fn test_watch_account_override_skips_mismatched_folder_album_key() {
+        use lumen_core::config::MediaFilter;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bob_dir = dir.path().join("BobFolder");
+        std::fs::create_dir_all(&bob_dir).unwrap();
+        let file = bob_dir.join("a.jpg");
+        std::fs::write(&file, b"a").unwrap();
+
+        let mut cfg = Config::default();
+        cfg.preferences.watch_folders_enabled = true;
+        cfg.preferences.watched_folder_configs = vec![WatchedFolderConfig {
+            path: bob_dir.to_string_lossy().to_string(),
+            account_email: "bob@example.com".to_string(),
+            enabled: true,
+            include_subfolders: true,
+            album_mode: "custom".to_string(),
+            album_name_or_key: "AF1QipBobKey".to_string(),
+            media_filter: MediaFilter::All,
+            include_extensions: Vec::new(),
+            exclude_patterns: Vec::new(),
+            min_file_size_bytes: None,
+            max_file_size_bytes: None,
+            delete_after_backup: false,
+        }];
+
+        // Overriding with alice@example.com must NOT attach to bob's album key.
+        let grouped_override = group_watch_ready_files(
+            std::slice::from_ref(&file),
+            false,
+            true,
+            "alice@example.com",
+            false,
+            &cfg,
+        );
+        assert_eq!(
+            grouped_override.get(&("alice@example.com".to_string(), String::new(), false, false)),
+            Some(&vec![file.clone()]),
+            "overridden account must skip mismatched folder custom album key"
+        );
+
+        // Overriding with the matching account (case-insensitive) keeps the album key.
+        let grouped_same = group_watch_ready_files(
+            std::slice::from_ref(&file),
+            false,
+            true,
+            "BOB@example.com",
+            false,
+            &cfg,
+        );
+        assert_eq!(
+            grouped_same.get(&("BOB@example.com".to_string(), "AF1QipBobKey".to_string(), false, false)),
+            Some(&vec![file])
+        );
     }
 }
