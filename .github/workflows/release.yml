@@ -535,7 +535,7 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: release-${{ needs.get-version.outputs.tag }}
+      group: release-publish-${{ needs.get-version.outputs.tag }}
       cancel-in-progress: false
     needs: [get-version, build-macos, build-linux, build-windows-x64, build-windows-arm64]
     runs-on: ubuntu-latest
