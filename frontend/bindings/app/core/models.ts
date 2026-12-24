@@ -373,6 +373,11 @@ export class LogEntry {
      * e.g. "Run 1"
      */
     "runId"?: string;
+
+    /**
+     * Owning Google account email when scoped to an account
+     */
+    "accountEmail"?: string;
     "fileName"?: string;
     "filePath"?: string;
     "sizeBytes"?: number;

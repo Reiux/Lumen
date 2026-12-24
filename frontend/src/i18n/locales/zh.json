@@ -290,6 +290,7 @@
     "toastRetryStarted": "正在重試 {count} 個失敗的檔案",
     "toastRetryItemStarted": "正在重試 {name}",
     "toastRetryFailed": "無法開始重試",
+    "retryMissingAccount": "無法判斷此項目所屬的 Google 帳戶。請從備份紀錄中重試。",
     "toastRevealFailed": "無法開啟資料夾",
     "toastDeleteRunFailed": "無法刪除備份紀錄",
     "toastClearHistoryFailed": "無法清除備份紀錄",

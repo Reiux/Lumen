@@ -14,6 +14,9 @@ const {
   mockRetryRunFailures,
   mockRetryHistoryItem,
   mockRevealInFolder,
+  mockToastSuccess,
+  mockToastError,
+  mockToastWarning,
 } = vi.hoisted(() => ({
   mockGetBackupHistory: vi.fn(),
   mockGetBackupRunItems: vi.fn(),
@@ -24,6 +27,17 @@ const {
   mockRetryRunFailures: vi.fn(),
   mockRetryHistoryItem: vi.fn(),
   mockRevealInFolder: vi.fn(),
+  mockToastSuccess: vi.fn(),
+  mockToastError: vi.fn(),
+  mockToastWarning: vi.fn(),
+}))
+
+vi.mock('vue-sonner', () => ({
+  toast: {
+    success: mockToastSuccess,
+    error: mockToastError,
+    warning: mockToastWarning,
+  },
 }))
 
 vi.mock('../bindings/app/core', () => ({
@@ -356,6 +370,152 @@ describe('ActivityView', () => {
     expect(text).not.toContain('Unrecognized codec header or invalid EXIF stream.')
     expect(text).not.toContain('Resource temporarily locked by another local process.')
     expect(text).not.toContain('Close other applications accessing this file and retry.')
+
+    wrapper.unmount()
+  })
+
+  it('displays prob.accountEmail on problem cards and passes it to RetryHistoryItem even when runs does not contain runId', async () => {
+    mockGetBackupHistory.mockResolvedValueOnce({
+      runs: [],
+      totalRuns: 0,
+      totalUploaded: 0,
+      totalSkipped: 0,
+      totalFailed: 0,
+    })
+    mockGetProblemLogs.mockResolvedValueOnce([
+      {
+        id: 'prob-acct-1',
+        timestamp: new Date().toISOString(),
+        level: 'ERROR',
+        category: 'Upload',
+        runId: 'missing-run-99',
+        accountEmail: 'owner.two@example.com',
+        fileName: 'orphan_photo.jpg',
+        filePath: '/photos/orphan_photo.jpg',
+        reasonCode: 'SERVER_ERROR',
+        userMessage: 'Temporary upload failure',
+      },
+    ])
+
+    const wrapper = mount(ActivityView, {
+      global: {
+        plugins: [i18n],
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('owner.two@example.com')
+
+    const retryBtn = wrapper.find('button[aria-label^="Retry backing up orphan_photo.jpg"]')
+    expect(retryBtn.exists()).toBe(true)
+    await retryBtn.trigger('click')
+    await flushPromises()
+
+    expect(mockRetryHistoryItem).toHaveBeenCalledTimes(1)
+    expect(mockRetryHistoryItem).toHaveBeenCalledWith('/photos/orphan_photo.jpg', 'owner.two@example.com')
+    expect(mockToastWarning).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('falls back to matching run accountEmail when prob.accountEmail is empty', async () => {
+    mockGetProblemLogs.mockResolvedValueOnce([
+      {
+        id: 'prob-fallback-1',
+        timestamp: new Date().toISOString(),
+        level: 'ERROR',
+        category: 'Upload',
+        runId: 'run-2',
+        accountEmail: '   ',
+        fileName: 'fallback_photo.jpg',
+        filePath: '/photos/fallback_photo.jpg',
+        reasonCode: 'NETWORK_TIMEOUT',
+        userMessage: 'Timed out',
+      },
+    ])
+
+    const wrapper = mount(ActivityView, {
+      global: {
+        plugins: [i18n],
+      },
+    })
+
+    await flushPromises()
+
+    const retryBtn = wrapper.find('button[aria-label^="Retry backing up fallback_photo.jpg"]')
+    expect(retryBtn.exists()).toBe(true)
+    await retryBtn.trigger('click')
+    await flushPromises()
+
+    expect(mockRetryHistoryItem).toHaveBeenCalledTimes(1)
+    expect(mockRetryHistoryItem).toHaveBeenCalledWith('/photos/fallback_photo.jpg', 'clara.oswald@gmail.com')
+    expect(mockToastWarning).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('blocks problem card retry and shows warning toast when owning account cannot be resolved', async () => {
+    mockGetBackupHistory.mockResolvedValueOnce({
+      runs: [
+        {
+          ...sampleRuns[0],
+          id: '',
+          accountEmail: 'should-not-match-empty-run-id@example.com',
+        },
+      ],
+      totalRuns: 1,
+      totalUploaded: 0,
+      totalSkipped: 0,
+      totalFailed: 0,
+    })
+    mockGetProblemLogs.mockResolvedValueOnce([
+      {
+        id: 'prob-no-acct-1',
+        timestamp: new Date().toISOString(),
+        level: 'ERROR',
+        category: 'Upload',
+        runId: 'unknown-run',
+        fileName: 'mystery_a.jpg',
+        filePath: '/photos/mystery_a.jpg',
+        reasonCode: 'SERVER_ERROR',
+        userMessage: 'Failed without account',
+      },
+      {
+        id: 'prob-no-acct-2',
+        timestamp: new Date().toISOString(),
+        level: 'ERROR',
+        category: 'Upload',
+        runId: '',
+        accountEmail: '   ',
+        fileName: 'mystery_b.jpg',
+        filePath: '/photos/mystery_b.jpg',
+        reasonCode: 'SERVER_ERROR',
+        userMessage: 'Failed with blank runId and account',
+      },
+    ])
+
+    const wrapper = mount(ActivityView, {
+      global: {
+        plugins: [i18n],
+      },
+    })
+
+    await flushPromises()
+
+    const retryA = wrapper.find('button[aria-label^="Retry backing up mystery_a.jpg"]')
+    const retryB = wrapper.find('button[aria-label^="Retry backing up mystery_b.jpg"]')
+    expect(retryA.exists()).toBe(true)
+    expect(retryB.exists()).toBe(true)
+
+    await retryA.trigger('click')
+    await flushPromises()
+    await retryB.trigger('click')
+    await flushPromises()
+
+    expect(mockRetryHistoryItem).not.toHaveBeenCalled()
+    expect(mockToastWarning).toHaveBeenCalledTimes(2)
+    expect(mockToastWarning).toHaveBeenCalledWith(i18n.global.t('activity.retryMissingAccount'))
 
     wrapper.unmount()
   })

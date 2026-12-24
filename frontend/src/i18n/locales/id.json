@@ -290,6 +290,7 @@
     "toastRetryStarted": "Mengulang {count} file gagal",
     "toastRetryItemStarted": "Mengulang {name}",
     "toastRetryFailed": "Tidak dapat memulai ulang",
+    "retryMissingAccount": "Tidak dapat menentukan akun Google pemilik item ini. Ulangi dari riwayat pencadangan.",
     "toastRevealFailed": "Tidak dapat membuka folder",
     "toastDeleteRunFailed": "Tidak dapat menghapus riwayat pencadangan",
     "toastClearHistoryFailed": "Tidak dapat membersihkan riwayat pencadangan",

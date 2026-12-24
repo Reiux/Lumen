@@ -156,6 +156,7 @@
     "toastRetryStarted": "Retrying {count} failed file | Retrying {count} failed files",
     "toastRetryItemStarted": "Retrying {name}",
     "toastRetryFailed": "Could not start retry",
+    "retryMissingAccount": "Could not determine which Google account owns this item. Retry it from Backup history instead.",
     "toastRevealFailed": "Could not open folder",
     "toastDeleteRunFailed": "Could not delete backup run",
     "toastClearHistoryFailed": "Could not clear backup history",

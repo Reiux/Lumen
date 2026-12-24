@@ -156,6 +156,7 @@
     "toastRetryStarted": "Reintentando {count} archivo con error | Reintentando {count} archivos con error",
     "toastRetryItemStarted": "Reintentando {name}",
     "toastRetryFailed": "No se pudo iniciar el reintento",
+    "retryMissingAccount": "No se pudo determinar qué cuenta de Google es propietaria de este elemento. Vuelve a intentarlo desde el historial de copias.",
     "toastRevealFailed": "No se pudo abrir la carpeta",
     "toastDeleteRunFailed": "No se pudo eliminar la ejecución",
     "toastClearHistoryFailed": "No se pudo limpiar el historial",

@@ -78,6 +78,10 @@ describe('i18n locale bundles', () => {
       const notesLoadFailed = i18n.global.t('updater.notesLoadFailed')
       expect(notesLoadFailed, `[${locale}] updater.notesLoadFailed`).toBeTruthy()
       expect(notesLoadFailed, `[${locale}] updater.notesLoadFailed`).not.toBe('updater.notesLoadFailed')
+
+      const retryMissingAccount = i18n.global.t('activity.retryMissingAccount')
+      expect(retryMissingAccount, `[${locale}] activity.retryMissingAccount`).toBeTruthy()
+      expect(retryMissingAccount, `[${locale}] activity.retryMissingAccount`).not.toBe('activity.retryMissingAccount')
     }
   })
 })

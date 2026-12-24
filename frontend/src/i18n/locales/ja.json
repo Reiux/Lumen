@@ -290,6 +290,7 @@
     "toastRetryStarted": "{count} 件の失敗ファイルを再試行しています",
     "toastRetryItemStarted": "{name} を再試行しています",
     "toastRetryFailed": "再試行を開始できませんでした",
+    "retryMissingAccount": "この項目の所有 Google アカウントを特定できませんでした。バックアップ履歴から再試行してください。",
     "toastRevealFailed": "フォルダーを開けませんでした",
     "toastDeleteRunFailed": "バックアップ履歴を削除できませんでした",
     "toastClearHistoryFailed": "バックアップ履歴を消去できませんでした",
