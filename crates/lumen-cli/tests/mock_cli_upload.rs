@@ -565,3 +565,115 @@ preferences:
     );
     assert!(!pic.exists(), "file must be permanently deleted when --permanent-delete is passed");
 }
+
+#[test]
+fn test_cli_creds_add_rejects_positional_secret_and_supports_stdin() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = tempdir().unwrap();
+    let cfg_path = dir.path().join("lumen.config");
+    let bin = env!("CARGO_BIN_EXE_lumen-cli");
+
+    // 1. Raw positional secret without --unsafe-allow-cli-arg must be rejected without echoing it.
+    let secret = "super_secret_argv_sentinel_xyz";
+    let rejected = Command::new(bin)
+        .arg("--config")
+        .arg(&cfg_path)
+        .args(["creds", "add", secret])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success(), "positional credential must be rejected by default");
+    let err = String::from_utf8_lossy(&rejected.stderr);
+    let err_lower = err.to_lowercase();
+    assert!(
+        err_lower.contains("argv") && err_lower.contains("history") && err_lower.contains("stdin"),
+        "error should explain argv/history exposure and stdin alternative, got: {err}"
+    );
+    assert!(
+        !err.contains(secret),
+        "error message must never echo the supplied secret: {err}"
+    );
+    assert!(
+        err.contains("lumen-cli creds add -"),
+        "error message should suggest piped stdin usage, got: {err}"
+    );
+
+    // 2. Passing '-' reads credential from piped stdin.
+    let mut dash_child = Command::new(bin)
+        .arg("--config")
+        .arg(&cfg_path)
+        .args(["creds", "add", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    dash_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"Email=unknown@example.com&Token=dummy123\n")
+        .unwrap();
+    let dash_out = dash_child.wait_with_output().unwrap();
+    let dash_err = String::from_utf8_lossy(&dash_out.stderr);
+    assert!(
+        dash_err.contains("Valid Google account Email is required"),
+        "expected '-' to read stdin and reach auth validation, got: {dash_err}"
+    );
+
+    // 3. Omitting credential reads from piped stdin when non-interactive.
+    let mut omitted_child = Command::new(bin)
+        .arg("--config")
+        .arg(&cfg_path)
+        .args(["creds", "add"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    omitted_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"Email=unknown@example.com&Token=dummy123\n")
+        .unwrap();
+    let omitted_out = omitted_child.wait_with_output().unwrap();
+    let omitted_err = String::from_utf8_lossy(&omitted_out.stderr);
+    assert!(
+        omitted_err.contains("Valid Google account Email is required"),
+        "expected omitted credential to read stdin and reach auth validation, got: {omitted_err}"
+    );
+
+    // 4. --unsafe-allow-cli-arg explicitly opts into positional credential.
+    let opt_in = Command::new(bin)
+        .arg("--config")
+        .arg(&cfg_path)
+        .args([
+            "creds",
+            "add",
+            "--unsafe-allow-cli-arg",
+            "Email=unknown@example.com&Token=dummy123",
+        ])
+        .output()
+        .unwrap();
+    let opt_in_err = String::from_utf8_lossy(&opt_in.stderr);
+    assert!(
+        opt_in_err.contains("Valid Google account Email is required"),
+        "expected --unsafe-allow-cli-arg to reach auth validation, got: {opt_in_err}"
+    );
+
+    // 5. Empty creds list must not instruct users to run `creds add <token>`.
+    let list_out = Command::new(bin)
+        .arg("--config")
+        .arg(&cfg_path)
+        .args(["creds", "list"])
+        .output()
+        .unwrap();
+    assert!(list_out.status.success());
+    let list_stdout = String::from_utf8_lossy(&list_out.stdout);
+    assert!(
+        !list_stdout.contains("<token>"),
+        "creds list hint must not suggest positional <token>, got: {list_stdout}"
+    );
+}

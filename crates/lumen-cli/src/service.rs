@@ -52,8 +52,12 @@ const EMAIL_DISALLOWED_SHELL_CHARS: &[char] = &[
 ];
 
 const WINDOWS_CMD_PS_DISALLOWED_CHARS: &[char] = &[
-    '"', '$', '`', '%', '&', '|', ';', '<', '>', '^', '!', '\'',
+    '"', '$', '`', '%', '&', '|', ';', '<', '>', '^', '!', '\'', '{', '}', '#',
 ];
+
+fn is_unicode_smart_quote_or_line_sep(c: char) -> bool {
+    matches!(c, '\u{2018}'..='\u{201F}' | '\u{2028}' | '\u{2029}')
+}
 
 pub fn validate_account_email(email: &str) -> Result<String> {
     validate_no_control_chars("Account email", email)?;
@@ -78,14 +82,14 @@ fn validate_windows_instruction_arg(label: &str, value: &str) -> Result<()> {
     if value.ends_with('\\') {
         bail!("{} must not end with a trailing backslash.", label);
     }
-    if let Some(ch) = value
-        .chars()
-        .find(|c| WINDOWS_CMD_PS_DISALLOWED_CHARS.contains(c))
-    {
+    if let Some(ch) = value.chars().find(|&c| {
+        WINDOWS_CMD_PS_DISALLOWED_CHARS.contains(&c) || is_unicode_smart_quote_or_line_sep(c)
+    }) {
         bail!(
-            "{} contains disallowed Windows shell metacharacter '{}'.",
+            "{} contains disallowed Windows shell metacharacter '{}' (U+{:04X}).",
             label,
-            ch
+            ch,
+            ch as u32
         );
     }
     Ok(())
@@ -277,6 +281,10 @@ fn escape_windows_schtasks_inner(raw: &str) -> String {
     }
 }
 
+fn format_powershell_single_quoted(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "''"))
+}
+
 pub fn render_windows_install_instructions(
     exe_path: &Path,
     config_path: Option<&Path>,
@@ -292,21 +300,6 @@ pub fn render_windows_install_instructions(
         validate_windows_instruction_arg("Account email", acct)?;
     }
 
-    let mut cmd_args = Vec::new();
-    if let Some(ref cfg) = cfg_opt {
-        cmd_args.push(format!("--config \\\"{}\\\"", escape_windows_schtasks_inner(cfg)));
-    }
-    cmd_args.push("watch".to_string());
-    if let Some(ref acct) = acct_opt {
-        cmd_args.push(format!("--account \\\"{}\\\"", escape_windows_schtasks_inner(acct)));
-    }
-
-    let tr_value = format!(
-        "\\\"{}\\\" {}",
-        escape_windows_schtasks_inner(exe_str),
-        cmd_args.join(" ")
-    );
-
     let mut gui_args = Vec::new();
     if let Some(ref cfg) = cfg_opt {
         gui_args.push(format!("--config \"{}\"", cfg));
@@ -316,14 +309,38 @@ pub fn render_windows_install_instructions(
         gui_args.push(format!("--account \"{}\"", acct));
     }
 
+    let ps_tr_raw = format!("\"{}\" {}", exe_str, gui_args.join(" "));
+    let ps_tr = format_powershell_single_quoted(&ps_tr_raw);
+
+    let mut cmd_args = Vec::new();
+    if let Some(ref cfg) = cfg_opt {
+        cmd_args.push(format!("--config \\\"{}\\\"", escape_windows_schtasks_inner(cfg)));
+    }
+    cmd_args.push("watch".to_string());
+    if let Some(ref acct) = acct_opt {
+        cmd_args.push(format!("--account \\\"{}\\\"", escape_windows_schtasks_inner(acct)));
+    }
+
+    let cmd_tr_value = format!(
+        "\\\"{}\\\" {}",
+        escape_windows_schtasks_inner(exe_str),
+        cmd_args.join(" ")
+    );
+
     Ok(format!(
         "Windows Task Scheduler Setup Instructions (no system changes were made):\n\
          \n\
-         Option 1 — PowerShell / Command Prompt (schtasks):\n\
-           schtasks /Create /TN \"{task}\" /TR \"{tr}\" /SC ONLOGON /RL LIMITED /F\n\
+         Option 1 — PowerShell (schtasks):\n\
+           $tr = {ps_tr}\n\
+           if ($PSVersionTable.PSVersion -lt [version]'7.3') {{ $tr = $tr.Replace('\"', '\\\"') }}\n\
+           & schtasks.exe /Create /TN '{task}' /TR $tr /SC ONLOGON /RL LIMITED /F\n\
+           & schtasks.exe /Run /TN '{task}'\n\
+         \n\
+         Option 2 — Command Prompt (cmd.exe):\n\
+           schtasks /Create /TN \"{task}\" /TR \"{cmd_tr}\" /SC ONLOGON /RL LIMITED /F\n\
            schtasks /Run /TN \"{task}\"\n\
          \n\
-         Option 2 — Task Scheduler GUI (taskschd.msc):\n\
+         Option 3 — Task Scheduler GUI (taskschd.msc):\n\
            1. Open Task Scheduler (Win+R -> taskschd.msc) -> Create Task...\n\
            2. Name: {task}\n\
            3. Triggers -> New -> Begin the task: At log on (current user)\n\
@@ -332,7 +349,8 @@ pub fn render_windows_install_instructions(
               Add arguments:  {gui_args}\n\
            5. Settings -> Uncheck \"Stop the task if it runs longer than\" and enable \"If the task fails, restart every 1 minute\"\n",
         task = WINDOWS_TASK_NAME,
-        tr = tr_value,
+        ps_tr = ps_tr,
+        cmd_tr = cmd_tr_value,
         exe = exe_str,
         gui_args = gui_args.join(" "),
     ))
@@ -877,5 +895,119 @@ mod tests {
                 bad_win_path
             );
         }
+    }
+
+    #[test]
+    fn test_windows_install_splits_powershell_and_cmd_and_neutralizes_parens() {
+        let exe = Path::new("C:\\Program Files (x86)\\Lumen\\lumen-cli.exe");
+        let cfg = Path::new("C:\\a (Start-Process calc) b\\lumen.config");
+        let txt = render_windows_install_instructions(exe, Some(cfg), Some("alice@example.com"))
+            .expect("paths with parentheses must render safely");
+
+        assert!(txt.contains("Option 1 — PowerShell"), "missing PowerShell section:\n{txt}");
+        assert!(txt.contains("Option 2 — Command Prompt (cmd.exe)"), "missing cmd.exe section:\n{txt}");
+        assert!(txt.contains("Option 3 — Task Scheduler GUI (taskschd.msc)"), "missing GUI section:\n{txt}");
+
+        let ps_start = txt.find("Option 1 — PowerShell").unwrap();
+        let cmd_start = txt.find("Option 2 — Command Prompt (cmd.exe)").unwrap();
+        let gui_start = txt.find("Option 3 — Task Scheduler GUI").unwrap();
+        let ps_section = &txt[ps_start..cmd_start];
+        let cmd_section = &txt[cmd_start..gui_start];
+
+        // PowerShell must define $tr as a single-quoted literal and invoke & schtasks.exe with $tr.
+        let tr_line = ps_section
+            .lines()
+            .find(|l| l.trim_start().starts_with("$tr = '"))
+            .expect("PowerShell section must assign $tr with a single-quoted literal");
+        let tr_trimmed = tr_line.trim();
+        assert!(
+            tr_trimmed.ends_with('\''),
+            "$tr line must close with single quote: {tr_trimmed}"
+        );
+        let tr_inner = tr_trimmed
+            .strip_prefix("$tr = '")
+            .unwrap()
+            .strip_suffix('\'')
+            .unwrap();
+        assert!(
+            !tr_inner.contains("\\\""),
+            "PowerShell single-quoted $tr literal must not use backslash quote escaping: {tr_inner}"
+        );
+        assert!(tr_inner.contains("C:\\Program Files (x86)\\Lumen\\lumen-cli.exe"));
+        assert!(tr_inner.contains("C:\\a (Start-Process calc) b\\lumen.config"));
+        assert!(tr_inner.contains("alice@example.com"));
+        // Verify no unescaped single quote appears inside the single-quoted literal.
+        let without_doubled = tr_inner.replace("''", "");
+        assert!(
+            !without_doubled.contains('\''),
+            "unescaped single quote inside PowerShell $tr literal: {tr_inner}"
+        );
+        assert!(
+            ps_section.contains("& schtasks.exe /Create /TN 'LumenWatch' /TR $tr /SC ONLOGON /RL LIMITED /F"),
+            "PowerShell section must call & schtasks.exe with /TR $tr:\n{ps_section}"
+        );
+        let create_line = ps_section
+            .lines()
+            .find(|l| l.contains("& schtasks.exe /Create"))
+            .unwrap();
+        assert!(
+            !create_line.contains('(') && !create_line.contains(')'),
+            "PowerShell schtasks invocation line must contain no parentheses: {create_line}"
+        );
+
+        // cmd.exe section keeps \" inner quoting inside outer double quotes.
+        assert!(
+            cmd_section.contains(
+                "schtasks /Create /TN \"LumenWatch\" /TR \"\\\"C:\\Program Files (x86)\\Lumen\\lumen-cli.exe\\\" --config \\\"C:\\a (Start-Process calc) b\\lumen.config\\\" watch --account \\\"alice@example.com\\\"\""
+            ),
+            "unexpected cmd.exe command:\n{cmd_section}"
+        );
+    }
+
+    #[test]
+    fn test_windows_rejects_unicode_smart_quotes_and_ps_braces_hash() {
+        let payloads = [
+            "C:\\Users\\a\u{2018}b\\lumen.config",
+            "C:\\Users\\a\u{2019}b\\lumen.config",
+            "C:\\Users\\a\u{201A}b\\lumen.config",
+            "C:\\Users\\a\u{201B}b\\lumen.config",
+            "C:\\Users\\a\u{201C}b\\lumen.config",
+            "C:\\Users\\a\u{201D}b\\lumen.config",
+            "C:\\Users\\a\u{201E}b\\lumen.config",
+            "C:\\Users\\a\u{201F}b\\lumen.config",
+            "C:\\Users\\a\u{2028}b\\lumen.config",
+            "C:\\Users\\a\u{2029}b\\lumen.config",
+            "C:\\Users\\{calc}\\lumen.config",
+            "C:\\Users\\a#comment\\lumen.config",
+            "C:\\Users\\a\nb\\lumen.config",
+            "C:\\Users\\a\rb\\lumen.config",
+            "C:\\Users\\a\0b\\lumen.config",
+        ];
+
+        for bad in payloads {
+            assert!(
+                render_windows_install_instructions(Path::new(bad), None, None).is_err(),
+                "expected exe_path rejection for {:?}",
+                bad
+            );
+            assert!(
+                render_windows_install_instructions(
+                    Path::new("C:\\Program Files\\Lumen\\lumen-cli.exe"),
+                    Some(Path::new(bad)),
+                    None
+                )
+                .is_err(),
+                "expected config_path rejection for {:?}",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn test_powershell_single_quoted_doubles_apostrophe() {
+        assert_eq!(
+            format_powershell_single_quoted("\"C:\\Users\\O'Brien\\lumen-cli.exe\" watch"),
+            "'\"C:\\Users\\O''Brien\\lumen-cli.exe\" watch'"
+        );
     }
 }

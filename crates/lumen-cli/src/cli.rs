@@ -245,10 +245,15 @@ pub struct CredsArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum CredsCommands {
-    /// Add account credentials (oauth_token or key-value credential pair)
+    /// Add account credentials from stdin (hidden prompt on TTY) or '-'
     Add {
-        /// OAuth token or raw credential string
-        credential: String,
+        /// Omit or pass '-' to read the OAuth token or credential string from stdin.
+        /// Passing a raw secret as a positional argument is rejected unless --unsafe-allow-cli-arg is set.
+        credential: Option<String>,
+
+        /// Allow passing a raw credential directly in argv (unsafe: exposes secret in process listings and shell history)
+        #[arg(long = "unsafe-allow-cli-arg")]
+        unsafe_allow_cli_arg: bool,
 
         /// Overwrite existing credentials for this account without prompting
         #[arg(short, long)]
@@ -430,7 +435,7 @@ fn resolve_account_email(explicit: Option<&str>, cfg: &Config) -> Result<String>
     }
     let selected = cfg.account.selected.trim();
     if selected.is_empty() {
-        bail!("No account selected. Use 'lumen-cli creds add <token>' or specify '--account <email>'.");
+        bail!("No account selected. Run 'lumen-cli creds add' (or pipe via 'lumen-cli creds add -') or specify '--account <email>'.");
     }
     Ok(selected.to_string())
 }
@@ -942,17 +947,137 @@ pub async fn handle_upload(
     Ok(())
 }
 
+const ARGV_CREDENTIAL_REJECTED_MSG: &str = "Refusing to accept a credential as a CLI positional argument: passing secrets in argv exposes them in process listings and shell history. Pipe the credential via stdin instead (e.g., `echo '...' | lumen-cli creds add -` or run `lumen-cli creds add` interactively). If you understand the risk, pass `--unsafe-allow-cli-arg`.";
+
+fn resolve_credential_input_with<R, F>(
+    credential: Option<&str>,
+    unsafe_allow_cli_arg: bool,
+    is_tty: bool,
+    mut stdin_reader: R,
+    read_tty_hidden: F,
+) -> Result<String>
+where
+    R: std::io::Read,
+    F: FnOnce() -> Result<String>,
+{
+    match credential {
+        None => {
+            if is_tty {
+                read_tty_hidden()
+            } else {
+                let mut buf = String::new();
+                stdin_reader
+                    .read_to_string(&mut buf)
+                    .context("Failed to read credential from standard input")?;
+                Ok(buf)
+            }
+        }
+        Some(raw) if raw.trim() == "-" => {
+            if is_tty {
+                read_tty_hidden()
+            } else {
+                let mut buf = String::new();
+                stdin_reader
+                    .read_to_string(&mut buf)
+                    .context("Failed to read credential from standard input")?;
+                Ok(buf)
+            }
+        }
+        Some(raw) => {
+            if !unsafe_allow_cli_arg {
+                bail!("{}", ARGV_CREDENTIAL_REJECTED_MSG);
+            }
+            Ok(raw.to_string())
+        }
+    }
+}
+
+#[cfg(unix)]
+struct SttyRestoreGuard {
+    saved_mode: String,
+}
+
+#[cfg(unix)]
+impl Drop for SttyRestoreGuard {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("stty")
+            .arg(&self.saved_mode)
+            .stdin(std::process::Stdio::inherit())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(unix)]
+fn read_credential_hidden_from_tty() -> Result<String> {
+    use std::io::{BufRead, Write};
+    use std::process::{Command, Stdio};
+
+    let saved_out = Command::new("stty")
+        .arg("-g")
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::null())
+        .output()
+        .context("Failed to disable terminal echo to read credential securely; pipe via stdin instead (e.g., `echo '...' | lumen-cli creds add -`).")?;
+    if !saved_out.status.success() {
+        bail!("Failed to disable terminal echo to read credential securely; pipe via stdin instead (e.g., `echo '...' | lumen-cli creds add -`).");
+    }
+    let saved_mode = String::from_utf8_lossy(&saved_out.stdout).trim().to_string();
+    if saved_mode.is_empty() || saved_mode.starts_with('-') {
+        bail!("Failed to read terminal settings to disable echo; pipe via stdin instead (e.g., `echo '...' | lumen-cli creds add -`).");
+    }
+
+    let echo_off_status = Command::new("stty")
+        .arg("-echo")
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("Failed to disable terminal echo to read credential securely; pipe via stdin instead (e.g., `echo '...' | lumen-cli creds add -`).")?;
+    if !echo_off_status.success() {
+        bail!("Failed to disable terminal echo to read credential securely; pipe via stdin instead (e.g., `echo '...' | lumen-cli creds add -`).");
+    }
+    let _guard = SttyRestoreGuard { saved_mode };
+
+    eprint!("Enter OAuth token or credential string (input hidden): ");
+    std::io::stderr().flush()?;
+
+    let mut line = String::new();
+    let read_res = std::io::stdin().lock().read_line(&mut line);
+    drop(_guard);
+    eprintln!();
+    read_res.context("Failed to read credential from terminal")?;
+    Ok(line)
+}
+
+#[cfg(not(unix))]
+fn read_credential_hidden_from_tty() -> Result<String> {
+    bail!("Hidden interactive credential input is not supported on this platform; pipe via stdin instead (e.g., `lumen-cli creds add -`).")
+}
+
+fn resolve_credential_input(credential: Option<&str>, unsafe_allow_cli_arg: bool) -> Result<String> {
+    use std::io::IsTerminal;
+
+    let stdin = std::io::stdin();
+    let is_tty = stdin.is_terminal();
+    resolve_credential_input_with(
+        credential,
+        unsafe_allow_cli_arg,
+        is_tty,
+        stdin,
+        read_credential_hidden_from_tty,
+    )
+}
+
 pub async fn handle_creds(args: CredsArgs, config_manager: Arc<ConfigManager>) -> Result<()> {
     match args.command {
-        CredsCommands::Add { credential, force } => {
-            let cred_input = if credential.trim() == "-" {
-                use std::io::Read;
-                let mut buf = String::new();
-                std::io::stdin().read_to_string(&mut buf).context("Failed to read credential from standard input")?;
-                buf
-            } else {
-                credential
-            };
+        CredsCommands::Add {
+            credential,
+            unsafe_allow_cli_arg,
+            force,
+        } => {
+            let cred_input = resolve_credential_input(credential.as_deref(), unsafe_allow_cli_arg)?;
             let cred_str = cred_input.trim();
             if cred_str.is_empty() {
                 bail!("Credential string cannot be empty.");
@@ -1048,7 +1173,7 @@ pub async fn handle_creds(args: CredsArgs, config_manager: Arc<ConfigManager>) -
             }
 
             if output.accounts.is_empty() {
-                println!("No accounts configured. Use 'lumen-cli creds add <token>' to add one.");
+                println!("No accounts configured. Run 'lumen-cli creds add' (or pipe via 'lumen-cli creds add -') to add one.");
                 return Ok(());
             }
 
@@ -1908,7 +2033,8 @@ mod tests {
         // Test with unknown@example.com
         let args = CredsArgs {
             command: CredsCommands::Add {
-                credential: "Email=unknown@example.com&Token=dummy123".to_string(),
+                credential: Some("Email=unknown@example.com&Token=dummy123".to_string()),
+                unsafe_allow_cli_arg: true,
                 force: true,
             },
         };
@@ -1923,7 +2049,8 @@ mod tests {
         // Test with missing Email in auth string
         let args_no_email = CredsArgs {
             command: CredsCommands::Add {
-                credential: "Token=dummy123".to_string(),
+                credential: Some("Token=dummy123".to_string()),
+                unsafe_allow_cli_arg: true,
                 force: true,
             },
         };
@@ -1941,7 +2068,8 @@ mod tests {
         // and never save "unknown@example.com"
         let args = CredsArgs {
             command: CredsCommands::Add {
-                credential: "oauth_token=fake_invalid_token_123456789".to_string(),
+                credential: Some("oauth_token=fake_invalid_token_123456789".to_string()),
+                unsafe_allow_cli_arg: true,
                 force: true,
             },
         };
@@ -1955,20 +2083,129 @@ mod tests {
         assert!(cfg_mgr.get_config().account.credentials.is_empty());
     }
 
+    #[tokio::test]
+    async fn test_creds_add_rejects_positional_without_opt_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg_path = temp.path().join("lumen.config");
+        let cfg_mgr = Arc::new(ConfigManager::new_with_mock_keyring(cfg_path));
+
+        let secret = "oauth_token=must_never_be_accepted_or_echoed";
+        let args = CredsArgs {
+            command: CredsCommands::Add {
+                credential: Some(secret.to_string()),
+                unsafe_allow_cli_arg: false,
+                force: true,
+            },
+        };
+        let err = handle_creds(args, cfg_mgr.clone()).await.unwrap_err().to_string();
+        assert!(err.contains("argv"));
+        assert!(err.contains("shell history"));
+        assert!(err.contains("lumen-cli creds add -"));
+        assert!(!err.contains(secret));
+        assert!(cfg_mgr.get_config().account.credentials.is_empty());
+    }
+
+    #[test]
+    fn test_resolve_credential_input_modes() {
+        let piped_none = resolve_credential_input_with(
+            None,
+            false,
+            false,
+            std::io::Cursor::new(b"tok_from_stdin\n"),
+            || panic!("must not prompt TTY when piped"),
+        )
+        .unwrap();
+        assert_eq!(piped_none, "tok_from_stdin\n");
+
+        let piped_dash = resolve_credential_input_with(
+            Some("-"),
+            false,
+            false,
+            std::io::Cursor::new(b"tok_from_dash\n"),
+            || panic!("must not prompt TTY when piped"),
+        )
+        .unwrap();
+        assert_eq!(piped_dash, "tok_from_dash\n");
+
+        let tty_none = resolve_credential_input_with(
+            None,
+            false,
+            true,
+            std::io::Cursor::new(b"ignored"),
+            || Ok("tok_from_tty\n".to_string()),
+        )
+        .unwrap();
+        assert_eq!(tty_none, "tok_from_tty\n");
+
+        let tty_dash = resolve_credential_input_with(
+            Some(" - "),
+            false,
+            true,
+            std::io::Cursor::new(b"ignored"),
+            || Ok("tok_from_tty_dash\n".to_string()),
+        )
+        .unwrap();
+        assert_eq!(tty_dash, "tok_from_tty_dash\n");
+
+        let rejected = resolve_credential_input_with(
+            Some("raw_secret_token"),
+            false,
+            false,
+            std::io::Cursor::new(b""),
+            || panic!("must not prompt TTY for positional arg"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(rejected.contains("process listings"));
+        assert!(!rejected.contains("raw_secret_token"));
+
+        let opt_in = resolve_credential_input_with(
+            Some("explicit_unsafe_token"),
+            true,
+            false,
+            std::io::Cursor::new(b""),
+            || panic!("must not prompt TTY for opt-in positional arg"),
+        )
+        .unwrap();
+        assert_eq!(opt_in, "explicit_unsafe_token");
+    }
+
     #[test]
     fn test_creds_add_force_flag_parsing() {
-        // Without -> force must be false
-        let cli = Cli::try_parse_from(["lumen-cli", "creds", "add", "dummy_token"]).unwrap();
+        // Omitted credential defaults to None and force/unsafe flags false
+        let cli_omitted = Cli::try_parse_from(["lumen-cli", "creds", "add"]).unwrap();
         assert!(matches!(
-            cli.command,
+            cli_omitted.command,
             Commands::Creds(CredsArgs {
-                command: CredsCommands::Add { force: false, .. }
+                command: CredsCommands::Add {
+                    credential: None,
+                    unsafe_allow_cli_arg: false,
+                    force: false,
+                }
             })
         ));
 
+        // Dash credential parses as Some("-")
+        let cli_dash = Cli::try_parse_from(["lumen-cli", "creds", "add", "-"]).unwrap();
+        match cli_dash.command {
+            Commands::Creds(CredsArgs {
+                command:
+                    CredsCommands::Add {
+                        credential,
+                        unsafe_allow_cli_arg,
+                        force,
+                    },
+            }) => {
+                assert_eq!(credential.as_deref(), Some("-"));
+                assert!(!unsafe_allow_cli_arg);
+                assert!(!force);
+            }
+            _ => panic!("expected Creds Add"),
+        }
+
         // With -f -> force must be true
         let cli_short =
-            Cli::try_parse_from(["lumen-cli", "creds", "add", "-f", "dummy_token"]).unwrap();
+            Cli::try_parse_from(["lumen-cli", "creds", "add", "-f", "-"]).unwrap();
         assert!(matches!(
             cli_short.command,
             Commands::Creds(CredsArgs {
@@ -1976,13 +2213,24 @@ mod tests {
             })
         ));
 
-        // With --force -> force must be true
-        let cli_long =
-            Cli::try_parse_from(["lumen-cli", "creds", "add", "--force", "dummy_token"]).unwrap();
+        // With --force and --unsafe-allow-cli-arg -> both true
+        let cli_long = Cli::try_parse_from([
+            "lumen-cli",
+            "creds",
+            "add",
+            "--force",
+            "--unsafe-allow-cli-arg",
+            "dummy_token",
+        ])
+        .unwrap();
         assert!(matches!(
             cli_long.command,
             Commands::Creds(CredsArgs {
-                command: CredsCommands::Add { force: true, .. }
+                command: CredsCommands::Add {
+                    force: true,
+                    unsafe_allow_cli_arg: true,
+                    ..
+                }
             })
         ));
     }
