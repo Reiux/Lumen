@@ -2,6 +2,16 @@ name: Build macOS Dev (Artifacts Only)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner pool"
+        type: choice
+        default: "macos-15"
+        options:
+          - "macos-15"
+          - "macos-15-intel"
+          - "macos-26"
+          - "macos-latest"
 
 permissions:
   contents: read
@@ -9,7 +19,7 @@ permissions:
 jobs:
   build-macos:
     name: Build macOS Dev Artifacts (Universal)
-    runs-on: macos-latest
+    runs-on: ${{ github.event.inputs.runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
