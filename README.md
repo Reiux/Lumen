@@ -5,7 +5,7 @@
 **Fast, open-source desktop backup client for Google Photos.**
 
 <p align="center">
-  <a href="https://github.com/Reiux/Lumen/releases/latest"><img src="https://img.shields.io/badge/version-2.2.0-blue.svg" height="20" alt="Version" /></a>
+  <a href="https://github.com/Reiux/Lumen/releases/latest"><img src="https://img.shields.io/badge/version-2.2.1-blue.svg" height="20" alt="Version" /></a>
   <a href="https://github.com/Reiux/Lumen/releases"><img src="https://img.shields.io/github/downloads/Reiux/Lumen/total.svg" height="20" alt="Downloads" /></a>
   <a href="#benchmarks"><img src="https://img.shields.io/badge/backend-Rust%20%2B%20Tauri%202-orange.svg" height="20" alt="Backend" /></a>
   <a href="#download"><img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-informational.svg" height="20" alt="Platforms" /></a>

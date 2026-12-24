@@ -2236,6 +2236,8 @@ pub fn set_last_update_check(timestamp: i64, state: tauri::State<AppState>) -> R
 
 const BUNDLED_RELEASE_NOTES_V2_2_0: &str =
     include_str!("../../../.github/release-notes/v2.2.0.md");
+const BUNDLED_RELEASE_NOTES_V2_2_1: &str =
+    include_str!("../../../.github/release-notes/v2.2.1.md");
 
 fn trim_trailing_markdown_divider(notes: &str) -> &str {
     let mut s = notes.trim_end();
@@ -2251,7 +2253,9 @@ fn trim_trailing_markdown_divider(notes: &str) -> &str {
 
 fn bundled_release_notes_for_tag(tag: &str) -> Option<&'static str> {
     let normalized = tag.trim().trim_start_matches(['v', 'V']);
-    if normalized.eq_ignore_ascii_case("2.2.0") || normalized.eq_ignore_ascii_case("2.2.0-dev") {
+    if normalized.eq_ignore_ascii_case("2.2.1") || normalized.eq_ignore_ascii_case("2.2.1-dev") {
+        Some(trim_trailing_markdown_divider(BUNDLED_RELEASE_NOTES_V2_2_1))
+    } else if normalized.eq_ignore_ascii_case("2.2.0") || normalized.eq_ignore_ascii_case("2.2.0-dev") {
         Some(trim_trailing_markdown_divider(BUNDLED_RELEASE_NOTES_V2_2_0))
     } else {
         None
@@ -5439,6 +5443,15 @@ mod tests {
             assert!(notes.contains("# Lumen 2.2.0"));
             assert!(notes.contains("Guided First-Run Onboarding"));
             assert!(!notes.contains("import from Google Photos"));
+            assert!(!notes.trim_end().ends_with("---"));
+        }
+
+        for tag in ["v2.2.1", "2.2.1", "v2.2.1-dev", "2.2.1-dev", " v2.2.1 ", "V2.2.1", "V2.2.1-DEV"] {
+            let notes = bundled_release_notes_for_tag(tag)
+                .unwrap_or_else(|| panic!("expected bundled notes for tag {tag:?}"));
+            assert!(!notes.trim().is_empty());
+            assert!(notes.contains("# Lumen 2.2.1"));
+            assert!(notes.contains("Move manual backups to Trash / Recycle Bin (#39)"));
             assert!(!notes.trim_end().ends_with("---"));
         }
 

@@ -161,10 +161,10 @@ export const ConfigManager = {
       const res = await tauriInvoke('check_for_updates', { manual });
       return $models.UpdateInfo.createFrom(res);
     }
-    const fallbackVer = import.meta.env.DEV ? '2.2.0-dev' : '2.2.0';
+    const fallbackVer = import.meta.env.DEV ? '2.2.1-dev' : '2.2.1';
     return new $models.UpdateInfo({
       currentVersion: fallbackVer,
-      latestVersion: '2.2.0',
+      latestVersion: '2.2.1',
       hasUpdate: false,
       releaseUrl: 'https://github.com/Reiux/Lumen/releases/latest',
       releaseNotes: '',
@@ -292,7 +292,7 @@ export const ConfigManager = {
   },
 
   async GetAppVersion(): Promise<string> {
-    const fallbackVer = import.meta.env.DEV ? '2.2.0-dev' : '2.2.0';
+    const fallbackVer = import.meta.env.DEV ? '2.2.1-dev' : '2.2.1';
     if (hasTauri()) {
       return (await tauriInvoke<string>('get_app_version')) || fallbackVer;
     }
@@ -1222,7 +1222,7 @@ export const ConfigManager = {
       action: 'restarting',
       shouldExit: false,
       message: 'Update verified and prepared (mock mode).',
-      targetPath: '/tmp/Lumen-2.2.0-x86_64.AppImage',
+      targetPath: '/tmp/Lumen-2.2.1-x86_64.AppImage',
     };
   },
 

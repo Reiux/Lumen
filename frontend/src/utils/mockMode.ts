@@ -769,7 +769,7 @@ export function freeUpMockSpace(
 
 export function runMockDiagnostics(): DiagnosticsReport {
   return {
-    appVersion: '2.2.0-dev',
+    appVersion: '2.2.1-dev',
     os: 'linux',
     arch: 'x86_64',
     generatedAt: new Date().toISOString(),
