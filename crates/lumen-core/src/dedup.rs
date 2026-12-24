@@ -95,53 +95,74 @@ impl HashCache {
         if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
             crate::config::ensure_private_parent_dir(parent)?;
         }
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = db_path.as_os_str().to_os_string();
+            p.push(suffix);
+            let target = std::path::PathBuf::from(p);
+            match std::fs::symlink_metadata(&target) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(DedupError::Io(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("Refusing to open symlinked database path: {}", target.display()),
+                        )));
+                    }
+                    if !meta.is_file() {
+                        return Err(DedupError::Io(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("Database path is not a regular file: {}", target.display()),
+                        )));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(DedupError::Io(e)),
+            }
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            for suffix in ["", "-wal", "-shm"] {
-                let mut p = db_path.as_os_str().to_os_string();
-                p.push(suffix);
-                let target = std::path::PathBuf::from(p);
-                if let Ok(meta) = std::fs::symlink_metadata(&target) {
-                    if meta.file_type().is_symlink() {
-                        let _ = std::fs::remove_file(&target);
-                    }
-                }
-            }
             let mut opts = std::fs::OpenOptions::new();
             opts.write(true).create(true).truncate(false);
             opts.mode(0o600);
             opts.custom_flags(libc::O_NOFOLLOW);
-            if let Ok(f) = opts.open(db_path) {
-                let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+            let f = opts.open(db_path)?;
+            if !f.metadata()?.is_file() {
+                return Err(DedupError::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("Database path is not a regular file: {}", db_path.display()),
+                )));
             }
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
         let conn = Connection::open(db_path)?;
         let cache = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
         cache.init_schema()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for suffix in ["", "-wal", "-shm"] {
-                let mut p = db_path.as_os_str().to_os_string();
-                p.push(suffix);
-                let target = std::path::PathBuf::from(p);
-                if target.exists() {
-                    let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600));
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = db_path.as_os_str().to_os_string();
+            p.push(suffix);
+            let target = std::path::PathBuf::from(p);
+            match std::fs::symlink_metadata(&target) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        return Err(DedupError::Io(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("Database path is a symlink or not a regular file: {}", target.display()),
+                        )));
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+                    }
+                    #[cfg(windows)]
+                    {
+                        crate::config::restrict_file_permissions_windows(&target)?;
+                    }
                 }
-            }
-        }
-        #[cfg(windows)]
-        {
-            for suffix in ["", "-wal", "-shm"] {
-                let mut p = db_path.as_os_str().to_os_string();
-                p.push(suffix);
-                let target = std::path::PathBuf::from(p);
-                if target.exists() {
-                    crate::config::restrict_file_permissions_windows(&target);
-                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(DedupError::Io(e)),
             }
         }
         Ok(cache)
@@ -843,5 +864,41 @@ mod tests {
         let pct = cache.search_hash_entries(Some("alice@example.com"), "café_100%", 50, 0).unwrap();
         assert_eq!(pct.total_count, 1);
         assert_eq!(pct.entries[0].sha1_b64, "h_pct");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_hash_cache_open_rejects_symlinked_db_and_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("victim.db");
+        fs_write_empty(&target);
+
+        for suffix in ["", "-wal", "-shm"] {
+            let sub = tempfile::tempdir().unwrap();
+            let db_path = sub.path().join("hashes.db");
+            let mut link_os = db_path.as_os_str().to_os_string();
+            link_os.push(suffix);
+            let link_path = std::path::PathBuf::from(link_os);
+            std::os::unix::fs::symlink(&target, &link_path).unwrap();
+
+            let res = HashCache::open(&db_path);
+            assert!(
+                res.is_err(),
+                "expected HashCache::open to reject symlinked path for suffix '{}'",
+                suffix
+            );
+            assert!(
+                std::fs::symlink_metadata(&link_path)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false),
+                "symlink for suffix '{}' must be rejected without silently unlinking it",
+                suffix
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    fn fs_write_empty(path: &Path) {
+        std::fs::write(path, b"").unwrap();
     }
 }

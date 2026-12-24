@@ -7,6 +7,8 @@ use thiserror::Error;
 
 pub const APPLE_MAKER_NOTE_HEADER: &[u8] = b"Apple iOS\0";
 pub const MAX_MAKER_NOTE_SCAN_SIZE: usize = 64 * 1024 * 1024;
+pub const MAX_MAKER_NOTE_IFD_ENTRIES: usize = 256;
+pub const MAX_MAKER_NOTE_CANDIDATES: usize = 16;
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 pub enum LivePhotoError {
@@ -109,29 +111,56 @@ pub fn read_photo_content_identifier(path: &Path) -> Result<String, LivePhotoErr
         .read_to_end(&mut buf)
         .map_err(|e| LivePhotoError::Io(e.to_string()))?;
 
-    // Search for Apple MakerNote marker
+    // Search for Apple MakerNote marker with bounded candidate attempts and forward progress
     let marker = APPLE_MAKER_NOTE_HEADER;
     let mut search_from = 0;
-    while let Some(pos) = buf[search_from..].windows(marker.len()).position(|w| w == marker) {
+    let mut candidates = 0usize;
+    while candidates < MAX_MAKER_NOTE_CANDIDATES {
+        let Some(pos) = buf[search_from..]
+            .windows(marker.len())
+            .position(|w| w == marker)
+        else {
+            break;
+        };
+        candidates += 1;
         let abs_pos = search_from + pos;
-        if let Ok(id) = parse_apple_maker_note(&buf[abs_pos..]) {
+        let (parsed, consumed) = parse_apple_maker_note_with_consumed(&buf[abs_pos..]);
+        if let Ok(id) = parsed {
             return Ok(id);
         }
-        search_from = abs_pos + marker.len();
+        let step = consumed.max(marker.len());
+        search_from = match abs_pos.checked_add(step) {
+            Some(next) if next <= buf.len() => next,
+            _ => break,
+        };
     }
 
     Err(LivePhotoError::MissingContentIdentifier)
 }
 
+#[cfg(test)]
 fn parse_apple_maker_note(data: &[u8]) -> Result<String, LivePhotoError> {
+    parse_apple_maker_note_with_consumed(data).0
+}
+
+fn parse_apple_maker_note_with_consumed(data: &[u8]) -> (Result<String, LivePhotoError>, usize) {
+    let min_step = APPLE_MAKER_NOTE_HEADER.len();
     if data.len() < 16 || &data[..APPLE_MAKER_NOTE_HEADER.len()] != APPLE_MAKER_NOTE_HEADER {
-        return Err(LivePhotoError::ParseError("invalid header".to_string()));
+        return (
+            Err(LivePhotoError::ParseError("invalid header".to_string())),
+            min_step,
+        );
     }
 
     let is_big_endian = match &data[12..14] {
         b"MM" => true,
         b"II" => false,
-        _ => return Err(LivePhotoError::ParseError("invalid byte order".to_string())),
+        _ => {
+            return (
+                Err(LivePhotoError::ParseError("invalid byte order".to_string())),
+                min_step,
+            )
+        }
     };
 
     let read_u16 = |slice: &[u8]| -> u16 {
@@ -160,16 +189,27 @@ fn parse_apple_maker_note(data: &[u8]) -> Result<String, LivePhotoError> {
     // (14..16 == 0x002A, 16..20 == IFD offset relative to 12).
     let (offset_base, mut curr_offset, num_entries) = if read_u16(&data[14..16]) == 0x002A {
         if data.len() < 20 {
-            return Err(LivePhotoError::ParseError("data too short".to_string()));
+            return (
+                Err(LivePhotoError::ParseError("data too short".to_string())),
+                16,
+            );
         }
         let ifd_offset = read_u32(&data[16..20]) as usize;
         let tiff_base = 12usize;
         let ifd_pos = match tiff_base.checked_add(ifd_offset) {
             Some(o) => o,
-            None => return Err(LivePhotoError::ParseError("ifd offset overflow".to_string())),
+            None => {
+                return (
+                    Err(LivePhotoError::ParseError("ifd offset overflow".to_string())),
+                    20,
+                )
+            }
         };
         if data.len() < ifd_pos.saturating_add(2) {
-            return Err(LivePhotoError::ParseError("ifd out of bounds".to_string()));
+            return (
+                Err(LivePhotoError::ParseError("ifd out of bounds".to_string())),
+                20,
+            );
         }
         let entries = read_u16(&data[ifd_pos..ifd_pos + 2]) as usize;
         (tiff_base, ifd_pos + 2, entries)
@@ -177,6 +217,16 @@ fn parse_apple_maker_note(data: &[u8]) -> Result<String, LivePhotoError> {
         let entries = read_u16(&data[14..16]) as usize;
         (0usize, 16usize, entries)
     };
+
+    if num_entries > MAX_MAKER_NOTE_IFD_ENTRIES {
+        return (
+            Err(LivePhotoError::ParseError(format!(
+                "too many MakerNote IFD entries: {}",
+                num_entries
+            ))),
+            curr_offset.min(data.len()).max(min_step),
+        );
+    }
 
     for _ in 0..num_entries {
         if data.len() < curr_offset.saturating_add(12) {
@@ -193,26 +243,47 @@ fn parse_apple_maker_note(data: &[u8]) -> Result<String, LivePhotoError> {
             } else {
                 let offset = match offset_base.checked_add(read_u32(value_or_offset) as usize) {
                     Some(o) => o,
-                    None => return Err(LivePhotoError::ParseError("offset overflow".to_string())),
+                    None => {
+                        return (
+                            Err(LivePhotoError::ParseError("offset overflow".to_string())),
+                            curr_offset.saturating_add(12).min(data.len()),
+                        )
+                    }
                 };
                 if offset <= data.len() && count <= data.len().saturating_sub(offset) {
                     &data[offset..offset + count]
                 } else {
-                    return Err(LivePhotoError::ParseError("content identifier out of bounds".to_string()));
+                    return (
+                        Err(LivePhotoError::ParseError(
+                            "content identifier out of bounds".to_string(),
+                        )),
+                        curr_offset.saturating_add(12).min(data.len()),
+                    );
                 }
             };
-            let trimmed = std::str::from_utf8(val_bytes)
-                .map_err(|e| LivePhotoError::ParseError(e.to_string()))?
-                .trim_matches('\0')
-                .trim();
+            let trimmed = match std::str::from_utf8(val_bytes) {
+                Ok(s) => s.trim_matches('\0').trim(),
+                Err(e) => {
+                    return (
+                        Err(LivePhotoError::ParseError(e.to_string())),
+                        curr_offset.saturating_add(12).min(data.len()),
+                    )
+                }
+            };
             if !trimmed.is_empty() {
-                return Ok(trimmed.to_string());
+                return (
+                    Ok(trimmed.to_string()),
+                    curr_offset.saturating_add(12).min(data.len()),
+                );
             }
         }
         curr_offset += 12;
     }
 
-    Err(LivePhotoError::MissingContentIdentifier)
+    (
+        Err(LivePhotoError::MissingContentIdentifier),
+        curr_offset.min(data.len()).max(min_step),
+    )
 }
 
 fn scan_quicktime_buffer(buf: &[u8]) -> (String, bool) {
@@ -558,5 +629,41 @@ mod tests {
         let meta = read_video_live_photo_metadata(&mov).unwrap();
         assert_eq!(meta.content_identifier, "12345678-1234-1234-1234-1234567890AB");
         assert!(meta.has_still_image_time);
+    }
+
+    #[test]
+    fn test_read_photo_content_identifier_adversarial_makernote_bounded_time() {
+        use std::io::Write;
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let jpg = dir.path().join("dos.jpg");
+        let mut f = File::create(&jpg).unwrap();
+        // Repeat crafted "Apple iOS\0" headers claiming 65535 IFD entries
+        let mut header = [0u8; 16];
+        header[..10].copy_from_slice(APPLE_MAKER_NOTE_HEADER);
+        header[10..12].copy_from_slice(&[0x00, 0x01]);
+        header[12..14].copy_from_slice(b"MM");
+        header[14..16].copy_from_slice(&u16::to_be_bytes(0xFFFF));
+
+        let mut chunk = Vec::with_capacity(16 * 4096);
+        for _ in 0..4096 {
+            chunk.extend_from_slice(&header);
+        }
+        // ~4 MB of repeated crafted headers (~262k candidate headers)
+        for _ in 0..64 {
+            f.write_all(&chunk).unwrap();
+        }
+        f.flush().unwrap();
+
+        let started = Instant::now();
+        let res = read_photo_content_identifier(&jpg);
+        let elapsed = started.elapsed();
+        assert!(matches!(res, Err(LivePhotoError::MissingContentIdentifier)));
+        assert!(
+            elapsed < std::time::Duration::from_millis(50),
+            "adversarial MakerNote scan took {:?} (expected < 50ms)",
+            elapsed
+        );
     }
 }

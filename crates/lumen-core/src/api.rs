@@ -158,6 +158,11 @@ impl Api {
             _ => None,
         };
 
+        let auth_data = credentials.trim().to_string();
+        if auth_data.is_empty() && custom_endpoint_base.is_none() {
+            return Err(ApiError::Auth("Credentials cannot be empty".to_string()));
+        }
+
         let mut email = opts.account.clone();
         if email.is_empty() {
             if let Some((_, e)) = url::form_urlencoded::parse(credentials.as_bytes()).find(|(k, _)| k == "Email") {
@@ -173,7 +178,7 @@ impl Api {
             user_agent: String::new(),
             language: "en_US".to_string(),
             account_email: email,
-            auth_data: credentials.trim().to_string(),
+            auth_data,
             saver: opts.saver,
             use_quota: opts.use_quota,
             client,
@@ -1606,5 +1611,21 @@ mod tests {
             api_404.add_media_to_album("AF1Qip_gone", &["mk1".to_string()]).await,
             Err(AlbumError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn test_api_new_rejects_empty_credentials_without_custom_endpoint() {
+        let res = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: None,
+                ..Default::default()
+            },
+            "   ",
+        );
+        assert!(
+            res.is_err(),
+            "Api::new must reject empty auth_data unless custom_endpoint_base is set"
+        );
     }
 }

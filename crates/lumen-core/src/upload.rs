@@ -220,6 +220,7 @@ pub struct UploadEngine {
     config_manager: Arc<ConfigManager>,
     hash_cache: Option<HashCache>,
     album_registry: AlbumRegistry,
+    token_managers: Arc<std::sync::Mutex<HashMap<String, TokenManager>>>,
     cancelled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 }
@@ -234,8 +235,21 @@ impl UploadEngine {
             config_manager,
             hash_cache,
             album_registry,
+            token_managers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             cancelled: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn invalidate_account_token(&self, account_email: &str) {
+        let key = account_email.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        if let Ok(mut tm_map) = self.token_managers.lock() {
+            if let Some(tm) = tm_map.remove(&key) {
+                tm.invalidate_all();
+            }
         }
     }
 
@@ -312,9 +326,8 @@ impl UploadEngine {
         let breakers: Arc<tokio::sync::Mutex<HashMap<String, Arc<CircuitBreaker>>>> =
             Arc::new(tokio::sync::Mutex::new(HashMap::new()));
 
-        // Token managers per account
-        let token_managers: Arc<tokio::sync::Mutex<HashMap<String, TokenManager>>> =
-            Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+        // Token managers per account (owned by UploadEngine so credential removal can invalidate them)
+        let token_managers = self.token_managers.clone();
 
         // Shared HTTP client across workers and album attachment when proxy configuration is valid
         let initial_proxy = self.config_manager.get_preferences().proxy;
@@ -604,8 +617,12 @@ impl UploadEngine {
                     };
 
                     let tm = {
-                        let mut tm_map = token_managers.lock().await;
-                        tm_map.entry(account_email.clone()).or_insert_with(|| TokenManager::new(&account_email)).clone()
+                        let tm_key = account_email.trim().to_ascii_lowercase();
+                        let mut tm_map = token_managers.lock().unwrap();
+                        tm_map
+                            .entry(tm_key)
+                            .or_insert_with(|| TokenManager::new(&account_email))
+                            .clone()
                     };
                     api.set_token_manager(tm);
                     api.set_rate_limiter(worker_limiter.clone());
@@ -703,30 +720,36 @@ impl UploadEngine {
         // Attach to albums if requested
         let configured_proxy = self.config_manager.get_preferences().proxy;
         for (account, albums) in album_batches {
-            let cred = self.config_manager.get_credential_for_account(Some(&account)).unwrap_or_default();
-            let api_opts = ApiOptions {
-                account: account.clone(),
-                proxy: configured_proxy.clone(),
-                saver: opts.saver,
-                use_quota: opts.use_quota,
-                speed_limit_kbps: opts.upload_speed_limit_kbps,
-                custom_endpoint_base: opts.custom_endpoint_base.clone(),
-            };
-            let api_res = if configured_proxy == shared_client_cache.0 {
-                if let Some(ref client) = shared_client_cache.1 {
-                    Api::new_with_client(api_opts, &cred, client.clone())
-                } else {
-                    Api::new(api_opts, &cred)
-                }
-            } else {
-                Api::new(api_opts, &cred)
-            };
+            let api_res = self
+                .config_manager
+                .get_credential_for_account(Some(&account))
+                .map_err(crate::api::ApiError::Auth)
+                .and_then(|cred| {
+                    let api_opts = ApiOptions {
+                        account: account.clone(),
+                        proxy: configured_proxy.clone(),
+                        saver: opts.saver,
+                        use_quota: opts.use_quota,
+                        speed_limit_kbps: opts.upload_speed_limit_kbps,
+                        custom_endpoint_base: opts.custom_endpoint_base.clone(),
+                    };
+                    if configured_proxy == shared_client_cache.0 {
+                        if let Some(ref client) = shared_client_cache.1 {
+                            Api::new_with_client(api_opts, &cred, client.clone())
+                        } else {
+                            Api::new(api_opts, &cred)
+                        }
+                    } else {
+                        Api::new(api_opts, &cred)
+                    }
+                });
             match api_res {
                 Ok(mut api) => {
                     let tm = {
-                        let mut tm_map = token_managers.lock().await;
+                        let tm_key = account.trim().to_ascii_lowercase();
+                        let mut tm_map = token_managers.lock().unwrap();
                         tm_map
-                            .entry(account.clone())
+                            .entry(tm_key)
                             .or_insert_with(|| TokenManager::new(&account))
                             .clone()
                     };
@@ -743,7 +766,36 @@ impl UploadEngine {
                             is_complete: false,
                         }).await;
 
-                        match mgr.add_to_album(&keys, &name).await {
+                        let add_res = if opts.album_auto_mode {
+                            let mut created = Vec::new();
+                            let mut err = None;
+                            for (idx, chunk) in keys.chunks(crate::album::ALBUM_LIMIT).enumerate() {
+                                let title = if keys.len() > crate::album::ALBUM_LIMIT {
+                                    format!("{} ({})", name, idx + 1)
+                                } else {
+                                    name.clone()
+                                };
+                                match mgr.add_to_album_by_name(&title, chunk.to_vec()).await {
+                                    Ok(key) => {
+                                        if !key.is_empty() {
+                                            created.push(key);
+                                        }
+                                    }
+                                    Err(e) => {
+                                        err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                            match err {
+                                Some(e) => Err(e),
+                                None => Ok(created),
+                            }
+                        } else {
+                            mgr.add_to_album(&keys, &name).await
+                        };
+
+                        match add_res {
                             Ok(created_keys) => {
                                 tracing::info!("Successfully added {} items to album '{}' (keys: {:?})", keys.len(), name, created_keys);
                                 let _ = event_tx.send(UploadEvent::AlbumProgress {
@@ -2489,5 +2541,29 @@ mod tests {
             hits_fail.load(Ordering::SeqCst),
             MAX_HASH_CHECK_RATE_LIMIT_RETRIES + 1
         );
+    }
+
+    #[test]
+    fn test_invalidate_account_token_clears_and_removes_cached_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_mgr = Arc::new(ConfigManager::new_with_mock_keyring(dir.path().join("lumen.config")));
+        let engine = UploadEngine::new(cfg_mgr, None, AlbumRegistry::in_memory());
+
+        let alice_tm = TokenManager::new("Alice@Example.com");
+        alice_tm.set_token("secret_access_token".to_string(), std::time::Duration::from_secs(3600));
+        let bob_tm = TokenManager::new("bob@example.com");
+        bob_tm.set_token("bob_token".to_string(), std::time::Duration::from_secs(3600));
+
+        {
+            let mut map = engine.token_managers.lock().unwrap();
+            map.insert("alice@example.com".to_string(), alice_tm.clone());
+            map.insert("bob@example.com".to_string(), bob_tm.clone());
+        }
+
+        engine.invalidate_account_token("  ALICE@example.com ");
+        assert!(alice_tm.get_cached_token().is_none());
+        assert!(!engine.token_managers.lock().unwrap().contains_key("alice@example.com"));
+        assert_eq!(bob_tm.get_cached_token(), Some("bob_token".to_string()));
+        assert!(engine.token_managers.lock().unwrap().contains_key("bob@example.com"));
     }
 }

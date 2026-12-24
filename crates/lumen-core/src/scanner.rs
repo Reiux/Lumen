@@ -345,6 +345,7 @@ pub fn validate_exclude_pattern(pattern: &str) -> Result<(), String> {
         return Err("Exclude pattern must not exceed 1024 characters".to_string());
     }
     regex::RegexBuilder::new(trimmed)
+        .case_insensitive(true)
         .size_limit(MAX_EXCLUDE_REGEX_SIZE_BYTES)
         .build()
         .map_err(|e| format!("Invalid regular expression: {}", e))?;
@@ -485,6 +486,11 @@ where
             continue;
         }
 
+        let canon_root = match root_path.canonicalize() {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+
         let mut stack = VecDeque::new();
         stack.push_back((root_path.clone(), 0usize));
 
@@ -497,7 +503,13 @@ where
                 continue;
             }
 
-            let canon_dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            let canon_dir = match dir.canonicalize() {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+            if !crate::config::path_starts_with(&canon_dir, &canon_root) {
+                continue;
+            }
             if !visited_dirs.insert(canon_dir) {
                 continue;
             }
@@ -547,6 +559,12 @@ where
                     if is_trash_or_hidden_directory(&file_name) {
                         continue;
                     }
+                    let Ok(canon_child) = path.canonicalize() else {
+                        continue;
+                    };
+                    if !crate::config::path_starts_with(&canon_child, &canon_root) {
+                        continue;
+                    }
                     stack.push_back((path, depth + 1));
                 } else if file_type.is_file() {
                     let meta = match fs::symlink_metadata(&path) {
@@ -570,7 +588,12 @@ where
                             continue;
                         }
                     }
-                    let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    let Ok(canon) = path.canonicalize() else {
+                        continue;
+                    };
+                    if !crate::config::path_starts_with(&canon, &canon_root) {
+                        continue;
+                    }
                     if seen_files.insert(canon) {
                         supported_files.push(path);
                     }
@@ -945,5 +968,21 @@ mod tests {
         let mut expected = vec![keep_jpg, keep_png];
         expected.sort();
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn test_validate_exclude_pattern_matches_compile_case_insensitivity() {
+        // With case_insensitive(true), Unicode folding pushes the compiled NFA over
+        // MAX_EXCLUDE_REGEX_SIZE_BYTES even if case-sensitive build succeeds.
+        let pattern = "(?:\\p{Letter}){250}";
+        let compiled = compile_exclude_regex(pattern);
+        let validated = validate_exclude_pattern(pattern);
+        assert_eq!(
+            validated.is_ok(),
+            compiled.is_some(),
+            "validate_exclude_pattern ({:?}) must match compile_exclude_regex ({})",
+            validated,
+            compiled.is_some()
+        );
     }
 }

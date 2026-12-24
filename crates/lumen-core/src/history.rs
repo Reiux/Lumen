@@ -219,7 +219,7 @@ impl BackupHistory {
                 p.push(suffix);
                 let target = std::path::PathBuf::from(p);
                 if target.exists() {
-                    crate::config::restrict_file_permissions_windows(&target);
+                    crate::config::restrict_file_permissions_windows(&target)?;
                 }
             }
         }

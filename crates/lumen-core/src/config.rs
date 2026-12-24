@@ -158,54 +158,129 @@ pub(crate) fn atomic_rename_with_retry(src: &Path, dst: &Path) -> std::io::Resul
 }
 
 #[cfg(windows)]
-pub(crate) fn restrict_file_permissions_windows(path: &Path) {
+pub(crate) fn restrict_file_permissions_windows(path: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let user = std::env::var("USERNAME").unwrap_or_default();
     let user = user.trim();
     if user.is_empty() {
-        return;
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "USERNAME environment variable is empty; cannot restrict file ACLs",
+        ));
+    }
+    let sys_root = std::env::var_os("SystemRoot").ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "SystemRoot environment variable is not set; cannot locate icacls.exe",
+        )
+    })?;
+    let icacls = PathBuf::from(sys_root).join("System32").join("icacls.exe");
+    let icacls_meta = fs::symlink_metadata(&icacls)?;
+    if !icacls_meta.is_file() || icacls_meta.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "System32 icacls.exe is missing or not a regular file",
+        ));
     }
     let principal = match std::env::var("USERDOMAIN") {
         Ok(domain) if !domain.trim().is_empty() => format!("{}\\{}", domain.trim(), user),
         _ => user.to_string(),
     };
     let grant = format!("{}:(F)", principal);
-    let icacls = std::env::var_os("SystemRoot")
-        .map(|root| PathBuf::from(root).join("System32").join("icacls.exe"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("icacls.exe"));
-    let _ = std::process::Command::new(icacls)
+    let status = std::process::Command::new(&icacls)
         .arg(path)
         .args(["/inheritance:r", "/grant:r", &grant])
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status();
+        .status()?;
+    if !status.success() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("icacls failed for {} with status {}", path.display(), status),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn ensure_private_parent_dir(parent: &Path) -> std::io::Result<()> {
     if parent.as_os_str().is_empty() {
         return Ok(());
     }
-    let existed = parent.exists();
+    let existed = match fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("Refusing to use symlinked directory: {}", parent.display()),
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("Parent path is not a directory: {}", parent.display()),
+                ));
+            }
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
     fs::create_dir_all(parent)?;
+    let meta = fs::symlink_metadata(parent)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Refusing to use symlinked or non-directory parent: {}", parent.display()),
+        ));
+    }
+    let is_app_dir = parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n == CONFIG_DIR_NAME)
+        .unwrap_or(false);
     #[cfg(unix)]
     {
-        let is_app_dir = parent
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n == CONFIG_DIR_NAME)
-            .unwrap_or(false);
-        if !existed || is_app_dir {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let current_uid = unsafe { libc::geteuid() };
+        let mode = meta.permissions().mode() & 0o777;
+        if meta.uid() == current_uid {
+            if !existed || is_app_dir || (mode & 0o077 != 0) {
+                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+            }
+            let after_mode = fs::symlink_metadata(parent)?.permissions().mode() & 0o777;
+            if after_mode & 0o022 != 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "Directory {} remains group/world-writable (mode {:o})",
+                        parent.display(),
+                        after_mode
+                    ),
+                ));
+            }
+        } else if mode & 0o022 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "Directory {} is not owned by current user and is group/world-writable (mode {:o})",
+                    parent.display(),
+                    mode
+                ),
+            ));
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = existed;
+        if !existed || is_app_dir {
+            restrict_file_permissions_windows(parent)?;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (existed, is_app_dir);
     }
     Ok(())
 }
@@ -247,7 +322,10 @@ fn secure_copy_file(src: &Path, dst: &Path) -> std::io::Result<()> {
         f.sync_all()?;
         drop(f);
         #[cfg(windows)]
-        restrict_file_permissions_windows(dst);
+        if let Err(e) = restrict_file_permissions_windows(dst) {
+            let _ = fs::remove_file(dst);
+            return Err(e);
+        }
         Ok(())
     }
 }
@@ -952,7 +1030,7 @@ impl ConfigManager {
             .unwrap_or("config.yaml");
         let temp_path = path.with_file_name(format!(".{}.tmp.{}.{}", file_name, std::process::id(), seq));
 
-        {
+        let write_res = (|| -> Result<(), String> {
             use std::io::Write;
             let mut opts = fs::OpenOptions::new();
             opts.write(true).create_new(true);
@@ -966,14 +1044,23 @@ impl ConfigManager {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+                f.set_permissions(fs::Permissions::from_mode(0o600))
+                    .map_err(|e| e.to_string())?;
             }
             f.write_all(yaml.as_bytes()).map_err(|e| e.to_string())?;
             f.sync_all().map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&temp_path);
+            return Err(e);
         }
 
         #[cfg(windows)]
-        restrict_file_permissions_windows(&temp_path);
+        if let Err(e) = restrict_file_permissions_windows(&temp_path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(e.to_string());
+        }
 
         if let Err(e) = atomic_rename_with_retry(&temp_path, path) {
             let _ = fs::remove_file(&temp_path);
@@ -983,11 +1070,12 @@ impl ConfigManager {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
         }
 
         #[cfg(windows)]
-        restrict_file_permissions_windows(path);
+        restrict_file_permissions_windows(path).map_err(|e| e.to_string())?;
 
         Ok(())
     }
@@ -1005,28 +1093,38 @@ impl ConfigManager {
             return Err("no account email specified or selected".to_string());
         }
 
-        // 1. Try OS keyring first
+        // 1. Check for an explicit disk fallback credential (one that still carries a Token).
+        // Preferring it prevents a stale/unreadable OS keyring entry from shadowing a newer
+        // fallback credential saved while the keyring was unavailable.
+        let mut found_sanitized_without_token = false;
+        let fallback_cred = {
+            let cfg = self.config.read().unwrap();
+            let mut found = None;
+            for cred in &cfg.account.credentials {
+                let params: std::collections::HashMap<String, String> =
+                    url::form_urlencoded::parse(cred.as_bytes()).into_owned().collect();
+                if let Some(parsed_email) = params.get("Email") {
+                    if parsed_email.eq_ignore_ascii_case(&email) {
+                        if params.get("Token").map(|t| !t.trim().is_empty()).unwrap_or(false) {
+                            found = Some(cred.clone());
+                            break;
+                        }
+                        found_sanitized_without_token = true;
+                    }
+                }
+            }
+            found
+        };
+        if let Some(cred) = fallback_cred {
+            return Ok(cred);
+        }
+
+        // 2. Try OS keyring
         let keyring_err = match self.keyring.get_credential(&email) {
             Ok(Some(cred)) if !cred.trim().is_empty() => return Ok(cred),
             Ok(_) => None,
             Err(e) => Some(e),
         };
-
-        // 2. Fall back to config credentials list (only if it still contains a Token)
-        let mut found_sanitized_without_token = false;
-        let cfg = self.config.read().unwrap();
-        for cred in &cfg.account.credentials {
-            let params: std::collections::HashMap<String, String> =
-                url::form_urlencoded::parse(cred.as_bytes()).into_owned().collect();
-            if let Some(parsed_email) = params.get("Email") {
-                if parsed_email.eq_ignore_ascii_case(&email) {
-                    if params.get("Token").map(|t| !t.trim().is_empty()).unwrap_or(false) {
-                        return Ok(cred.clone());
-                    }
-                    found_sanitized_without_token = true;
-                }
-            }
-        }
 
         if found_sanitized_without_token {
             if let Some(err) = keyring_err {
@@ -1064,8 +1162,34 @@ impl ConfigManager {
         let keyring_result = self.keyring.store_credential(email, credential);
         let keyring_saved = keyring_result.is_ok();
         let should_backup_in_file = !keyring_saved;
-        if should_backup_in_file {
-            let _ = self.keyring.delete_credential(email);
+        if let Err(ref store_err) = keyring_result {
+            if let Err(del_err) = self.keyring.delete_credential(email) {
+                match &prior_keyring {
+                    Ok(Some(_)) => {
+                        return Err(format!(
+                            "Failed to store credential in OS keyring ({}) and failed to delete stale keyring entry for '{}': {}",
+                            store_err, email, del_err
+                        ));
+                    }
+                    Ok(None) => {
+                        if !matches!(self.keyring.get_credential(email), Ok(None)) {
+                            return Err(format!(
+                                "Failed to store credential in OS keyring ({}) and could not confirm no stale keyring entry exists for '{}': {}",
+                                store_err, email, del_err
+                            ));
+                        }
+                    }
+                    Err(get_err) => {
+                        tracing::warn!(
+                            "OS keyring unavailable while falling back to disk for '{}' (lookup: {}, store: {}, delete: {}); disk fallback will take precedence",
+                            email,
+                            get_err,
+                            store_err,
+                            del_err
+                        );
+                    }
+                }
+            }
         }
 
         let update_res = self.update(|cfg| {
@@ -1199,9 +1323,7 @@ impl ConfigManager {
             for wf in &mut cfg.preferences.watched_folder_configs {
                 if wf.account_email.eq_ignore_ascii_case(email) {
                     wf.account_email.clear();
-                    if cfg.account.selected.is_empty() {
-                        wf.enabled = false;
-                    }
+                    wf.enabled = false;
                 }
             }
             if cfg.account.selected.is_empty() {
@@ -1258,23 +1380,24 @@ pub fn determine_config_path(override_path: Option<&Path>) -> PathBuf {
         if legacy_config.exists() {
             let legacy_meta = fs::symlink_metadata(&legacy_config).ok();
             if let Some(m) = legacy_meta {
-                if m.is_file() && !m.file_type().is_symlink() {
-                    let _ = ensure_private_parent_dir(&lumen_dir);
-                    if secure_copy_file(&legacy_config, &lumen_config).is_ok() {
-                        for (legacy_name, target_name) in [
-                            ("hash_cache.db", "hash_cache.db"),
-                            ("hashes.db", "hashes.db"),
-                            ("album_registry.json", "album_registry.json"),
-                            ("albums.json", "albums.json"),
-                        ] {
-                            let legacy_file = legacy_dir.join(legacy_name);
-                            let target_file = lumen_dir.join(target_name);
-                            if !target_file.exists() {
-                                let _ = secure_copy_file(&legacy_file, &target_file);
-                            }
+                if m.is_file()
+                    && !m.file_type().is_symlink()
+                    && ensure_private_parent_dir(&lumen_dir).is_ok()
+                    && secure_copy_file(&legacy_config, &lumen_config).is_ok()
+                {
+                    for (legacy_name, target_name) in [
+                        ("hash_cache.db", "hash_cache.db"),
+                        ("hashes.db", "hashes.db"),
+                        ("album_registry.json", "album_registry.json"),
+                        ("albums.json", "albums.json"),
+                    ] {
+                        let legacy_file = legacy_dir.join(legacy_name);
+                        let target_file = lumen_dir.join(target_name);
+                        if !target_file.exists() {
+                            let _ = secure_copy_file(&legacy_file, &target_file);
                         }
-                        return lumen_config;
                     }
+                    return lumen_config;
                 }
             }
             return legacy_config;
@@ -1285,13 +1408,45 @@ pub fn determine_config_path(override_path: Option<&Path>) -> PathBuf {
 }
 
 fn existing_local_config(dir: &Path) -> Option<PathBuf> {
-    let lumen = dir.join("lumen.config");
-    if lumen.exists() {
-        return Some(lumen);
+    let env_portable = std::env::var("LUMEN_PORTABLE")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false);
+    existing_local_config_with_env(dir, env_portable)
+}
+
+fn existing_local_config_with_env(dir: &Path, env_portable: bool) -> Option<PathBuf> {
+    let dir_meta = fs::symlink_metadata(dir).ok()?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return None;
     }
-    let gotohp = dir.join("gotohp.config");
-    if gotohp.exists() {
-        return Some(gotohp);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let current_uid = unsafe { libc::geteuid() };
+        if dir_meta.uid() != current_uid || (dir_meta.permissions().mode() & 0o022 != 0) {
+            return None;
+        }
+    }
+    let marker = dir.join(".lumen-portable");
+    let has_marker = fs::symlink_metadata(&marker)
+        .map(|m| m.is_file() && !m.file_type().is_symlink())
+        .unwrap_or(false);
+    if !has_marker && !env_portable {
+        return None;
+    }
+    for name in ["lumen.config", "gotohp.config"] {
+        let candidate = dir.join(name);
+        match fs::symlink_metadata(&candidate) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return None;
+                }
+                if meta.is_file() {
+                    return Some(candidate);
+                }
+            }
+            Err(_) => continue,
+        }
     }
     None
 }
@@ -1910,5 +2065,217 @@ preferences:
         assert!(mgr.remove_credential_if_present(email).unwrap());
         assert_eq!(mgr.get_config().account.selected, "");
         assert!(!mgr.remove_credential_if_present("missing@example.com").unwrap());
+    }
+
+    #[test]
+    fn test_remove_credential_disables_bound_watched_folders_when_other_account_remains() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lumen.config");
+        let mgr = ConfigManager::new_with_mock_keyring(path);
+
+        mgr.save_credential("alice@example.com", "androidId=1&Email=alice@example.com&Token=t1")
+            .unwrap();
+        mgr.save_credential("bob@example.com", "androidId=2&Email=bob@example.com&Token=t2")
+            .unwrap();
+        mgr.update(|cfg| {
+            cfg.preferences.watched_folder_configs.push(WatchedFolderConfig {
+                path: "/photos/alice".to_string(),
+                account_email: "alice@example.com".to_string(),
+                enabled: true,
+                ..Default::default()
+            });
+            cfg.preferences.watched_folder_configs.push(WatchedFolderConfig {
+                path: "/photos/bob".to_string(),
+                account_email: "bob@example.com".to_string(),
+                enabled: true,
+                ..Default::default()
+            });
+        })
+        .unwrap();
+
+        mgr.remove_credential("alice@example.com").unwrap();
+        let cfg = mgr.get_config();
+        assert_eq!(cfg.account.selected, "bob@example.com");
+        let alice_wf = cfg
+            .preferences
+            .watched_folder_configs
+            .iter()
+            .find(|wf| wf.path == "/photos/alice")
+            .unwrap();
+        assert!(!alice_wf.enabled, "removed account's watched folder must be disabled");
+        assert!(alice_wf.account_email.is_empty());
+        let bob_wf = cfg
+            .preferences
+            .watched_folder_configs
+            .iter()
+            .find(|wf| wf.path == "/photos/bob")
+            .unwrap();
+        assert!(bob_wf.enabled, "surviving account's watched folder must stay enabled");
+        assert_eq!(bob_wf.account_email, "bob@example.com");
+    }
+
+    #[test]
+    fn test_save_credential_fails_closed_when_stale_keyring_entry_cannot_be_deleted() {
+        use crate::keyring::KeyringProvider;
+        use std::sync::Mutex;
+
+        struct StoreAndDeleteFailKeyring {
+            store: Mutex<std::collections::HashMap<String, String>>,
+        }
+        impl KeyringProvider for StoreAndDeleteFailKeyring {
+            fn set(&self, _service: &str, _key: &str, _value: &str) -> Result<(), String> {
+                Err("write denied".to_string())
+            }
+            fn get(&self, _service: &str, key: &str) -> Result<Option<String>, String> {
+                Ok(self.store.lock().unwrap().get(key).cloned())
+            }
+            fn delete(&self, _service: &str, _key: &str) -> Result<(), String> {
+                Err("delete denied".to_string())
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lumen.config");
+        let provider = Arc::new(StoreAndDeleteFailKeyring {
+            store: Mutex::new(std::collections::HashMap::from([(
+                format!("{}alice@example.com", crate::keyring::KEYRING_ACCOUNT_PREFIX),
+                "androidId=1&Email=alice@example.com&Token=stale_token".to_string(),
+            )])),
+        });
+        let keyring = Arc::new(KeyringStorage::new(provider));
+        let mgr = ConfigManager::new(path.clone(), keyring);
+
+        let err = mgr.save_credential(
+            "alice@example.com",
+            "androidId=1&Email=alice@example.com&Token=new_token",
+        );
+        assert!(
+            err.is_err(),
+            "must fail closed when keyring store fails and stale entry cannot be deleted"
+        );
+        if path.exists() {
+            assert!(!fs::read_to_string(&path).unwrap().contains("new_token"));
+        }
+    }
+
+    #[test]
+    fn test_get_credential_prefers_disk_fallback_over_stale_keyring_entry() {
+        use crate::keyring::KeyringProvider;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Mutex;
+
+        struct ToggleUnavailableKeyring {
+            unavailable: AtomicBool,
+            store: Mutex<std::collections::HashMap<String, String>>,
+        }
+        impl KeyringProvider for ToggleUnavailableKeyring {
+            fn set(&self, _service: &str, key: &str, value: &str) -> Result<(), String> {
+                if self.unavailable.load(Ordering::SeqCst) {
+                    return Err("daemon offline".to_string());
+                }
+                self.store.lock().unwrap().insert(key.to_string(), value.to_string());
+                Ok(())
+            }
+            fn get(&self, _service: &str, key: &str) -> Result<Option<String>, String> {
+                if self.unavailable.load(Ordering::SeqCst) {
+                    return Err("daemon offline".to_string());
+                }
+                Ok(self.store.lock().unwrap().get(key).cloned())
+            }
+            fn delete(&self, _service: &str, key: &str) -> Result<(), String> {
+                if self.unavailable.load(Ordering::SeqCst) {
+                    return Err("daemon offline".to_string());
+                }
+                self.store.lock().unwrap().remove(key);
+                Ok(())
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("lumen.config");
+        let provider = Arc::new(ToggleUnavailableKeyring {
+            unavailable: AtomicBool::new(true),
+            store: Mutex::new(std::collections::HashMap::from([(
+                format!("{}alice@example.com", crate::keyring::KEYRING_ACCOUNT_PREFIX),
+                "androidId=1&Email=alice@example.com&Token=stale_token".to_string(),
+            )])),
+        });
+        let mgr = ConfigManager::new(path, Arc::new(KeyringStorage::new(provider.clone())));
+        let saved = mgr
+            .save_credential(
+                "alice@example.com",
+                "androidId=1&Email=alice@example.com&Token=fresh_fallback",
+            )
+            .unwrap();
+        assert!(saved.fallback_saved);
+
+        // Even if the keyring comes back later with an older stale entry, fallback token wins
+        provider.unavailable.store(false, Ordering::SeqCst);
+        let cred = mgr.get_credential_for_account(Some("alice@example.com")).unwrap();
+        assert!(
+            cred.contains("fresh_fallback"),
+            "expected fresh fallback credential, got {}",
+            cred
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ensure_private_parent_dir_rejects_symlink_and_tightens_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = tempdir().unwrap();
+        let real_dir = base.path().join("real");
+        fs::create_dir(&real_dir).unwrap();
+        fs::set_permissions(&real_dir, fs::Permissions::from_mode(0o777)).unwrap();
+
+        ensure_private_parent_dir(&real_dir).unwrap();
+        let mode = fs::symlink_metadata(&real_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "pre-existing user-owned writable dir must be tightened to 0o700");
+
+        let sym_dir = base.path().join("sym");
+        std::os::unix::fs::symlink(&real_dir, &sym_dir).unwrap();
+        assert!(
+            ensure_private_parent_dir(&sym_dir).is_err(),
+            "ensure_private_parent_dir must reject symlinked parent directory"
+        );
+    }
+
+    #[test]
+    fn test_portable_config_requires_opt_in_and_safe_dir() {
+        let dir = tempdir().unwrap();
+        let cfg = dir.path().join("lumen.config");
+        fs::write(&cfg, "account:\n  selected: ''\n").unwrap();
+
+        // Without opt-in marker, portable discovery must return None
+        assert_eq!(existing_local_config(dir.path()), None);
+
+        // With explicit marker on safe private dir, portable discovery succeeds
+        let marker = dir.path().join(".lumen-portable");
+        fs::write(&marker, b"").unwrap();
+        assert_eq!(existing_local_config(dir.path()), Some(cfg.clone()));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            // Group/world-writable portable dir rejected
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o775)).unwrap();
+            assert_eq!(existing_local_config(dir.path()), None);
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+
+            // Symlinked portable dir rejected
+            let parent = tempdir().unwrap();
+            let sym_dir = parent.path().join("portable_link");
+            std::os::unix::fs::symlink(dir.path(), &sym_dir).unwrap();
+            assert_eq!(existing_local_config(&sym_dir), None);
+
+            // Symlinked config file rejected
+            let real_cfg = dir.path().join("real.config");
+            fs::write(&real_cfg, b"x").unwrap();
+            fs::remove_file(&cfg).unwrap();
+            std::os::unix::fs::symlink(&real_cfg, &cfg).unwrap();
+            assert_eq!(existing_local_config(dir.path()), None);
+        }
     }
 }

@@ -273,6 +273,11 @@ impl TokenManager {
         }
     }
 
+    /// Invalidates all cached auth state for this account unconditionally.
+    pub fn invalidate_all(&self) {
+        self.invalidate();
+    }
+
     /// Invalidates the cached token only if it still equals `token`, preventing a stale
     /// 401/403 from an older request from wiping out a concurrently refreshed token.
     pub fn invalidate_if_matches(&self, token: &str) {
