@@ -171,9 +171,9 @@ jobs:
           npm run lint --prefix frontend
           npm run build --prefix frontend
 
-      - name: Build Tauri Universal Bundle (.app & .dmg)
+      - name: Build Tauri Universal Bundle (.app)
         working-directory: crates/lumen-tauri
-        run: npx --prefix ../../frontend tauri build --target universal-apple-darwin --bundles app,dmg
+        run: npx --prefix ../../frontend tauri build --target universal-apple-darwin --bundles app
 
       - name: Build Standalone Universal CLI
         run: |
