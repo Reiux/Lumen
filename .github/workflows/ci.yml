@@ -202,7 +202,7 @@ jobs:
     name: Build macOS Dev Artifacts (Universal)
     if: github.event_name != 'pull_request'
     needs: [test]
-    runs-on: [self-hosted, macos-local]
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
