@@ -306,6 +306,9 @@ jobs:
           if [ -f "$CLI_X86" ] && [ -f "$CLI_ARM" ]; then
             lipo -create -output "dist/lumen-cli_${V}_macos_universal" "$CLI_X86" "$CLI_ARM"
             chmod +x "dist/lumen-cli_${V}_macos_universal"
+          else
+            echo "Error: Missing standalone CLI binaries."
+            exit 1
           fi
 
           ls -la dist/

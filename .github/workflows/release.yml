@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event.inputs.tag_name || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -34,19 +34,58 @@ jobs:
         shell: bash
         env:
           INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$GITHUB_REF" != "refs/heads/rust" ]]; then
+              echo "Error: workflow_dispatch releases are only allowed from refs/heads/rust (got '$GITHUB_REF')." >&2
+              exit 1
+            fi
+          fi
+
+          CARGO_VER=$(grep -m1 '^version =' crates/lumen-tauri/Cargo.toml | cut -d '"' -f2)
+          if [[ -z "$CARGO_VER" ]]; then
+            echo "Error: Failed to read version from crates/lumen-tauri/Cargo.toml." >&2
+            exit 1
+          fi
+
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           elif [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
           else
-            CARGO_VER=$(grep -m1 '^version =' crates/lumen-tauri/Cargo.toml | cut -d '"' -f2)
             TAG="v$CARGO_VER"
           fi
           if [[ ! "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]] || [[ "$TAG" == *".."* ]]; then
             echo "Error: Invalid release tag '$TAG'. Expected format ^v[0-9A-Za-z._-]+$ without '..'." >&2
             exit 1
           fi
+
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            EXPECTED_TAG="v$CARGO_VER"
+            if [[ "$TAG" != "$EXPECTED_TAG" ]]; then
+              echo "Error: Dispatched tag '$TAG' does not match crates/lumen-tauri/Cargo.toml version '$EXPECTED_TAG'." >&2
+              exit 1
+            fi
+            if ! TAG_REFS=$(git ls-remote --tags origin "refs/tags/$TAG"); then
+              echo "Error: Failed to verify whether tag '$TAG' already exists on origin." >&2
+              exit 1
+            fi
+            if [[ -n "$TAG_REFS" ]]; then
+              echo "Error: Tag '$TAG' already exists on origin; workflow_dispatch cannot overwrite an existing release tag." >&2
+              exit 1
+            fi
+            if RELEASE_OUT=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" 2>&1); then
+              echo "Error: GitHub Release '$TAG' already exists; workflow_dispatch cannot overwrite a published release." >&2
+              exit 1
+            elif ! grep -qi "release not found" <<< "$RELEASE_OUT"; then
+              echo "Error: Failed to verify whether GitHub Release '$TAG' already exists: $RELEASE_OUT" >&2
+              exit 1
+            fi
+          fi
+
           VERSION="${TAG#v}"
           if [[ "$TAG" == *-* ]]; then
             IS_PRERELEASE="true"
@@ -489,8 +528,16 @@ jobs:
 
   publish:
     name: Publish GitHub Release
+    # Recommended hardening: create a protected 'release' GitHub Environment
+    # (required reviewers + deployment branch policy restricted to 'rust' / 'v*' tags)
+    # in Repository Settings -> Environments, then uncomment:
+    # environment: release
     permissions:
       contents: write
+      issues: write
+    concurrency:
+      group: release-publish-${{ needs.get-version.outputs.tag }}
+      cancel-in-progress: false
     needs: [get-version, build-macos, build-linux, build-windows-x64, build-windows-arm64]
     runs-on: ubuntu-latest
     steps:
@@ -537,6 +584,35 @@ jobs:
           printf '\n> **Release Builds**: Please download official builds directly from [GitHub Releases](https://github.com/Reiux/Lumen/releases).\n' >> release_body.md
           echo "has_custom=$HAS_CUSTOM" >> "$GITHUB_OUTPUT"
 
+      - name: Re-check Release Tag Absence (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.get-version.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z._-]+$ ]] || [[ "$RELEASE_TAG" == *".."* ]]; then
+            echo "Error: Invalid release tag '$RELEASE_TAG'. Expected format ^v[0-9A-Za-z._-]+$ without '..'." >&2
+            exit 1
+          fi
+          if ! TAG_REFS=$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG"); then
+            echo "Error: Failed to verify whether tag '$RELEASE_TAG' already exists on origin." >&2
+            exit 1
+          fi
+          if [[ -n "$TAG_REFS" ]]; then
+            echo "Error: Tag '$RELEASE_TAG' already exists on origin; workflow_dispatch cannot overwrite an existing release tag." >&2
+            exit 1
+          fi
+          if RELEASE_OUT=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" 2>&1); then
+            echo "Error: GitHub Release '$RELEASE_TAG' already exists; workflow_dispatch cannot overwrite a published release." >&2
+            exit 1
+          elif ! grep -qi "release not found" <<< "$RELEASE_OUT"; then
+            echo "Error: Failed to verify whether GitHub Release '$RELEASE_TAG' already exists: $RELEASE_OUT" >&2
+            exit 1
+          fi
+
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         env:
@@ -550,3 +626,53 @@ jobs:
           generate_release_notes: ${{ steps.notes.outputs.has_custom != 'true' }}
           draft: false
           prerelease: ${{ needs.get-version.outputs.is_prerelease == 'true' }}
+
+      - name: Close Issues Marked for Next Release
+        if: needs.get-version.outputs.is_prerelease != 'true'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        env:
+          RELEASE_TAG: ${{ needs.get-version.outputs.tag }}
+        with:
+          script: |
+            const tag = process.env.RELEASE_TAG;
+            if (!tag) return;
+
+            const { owner, repo } = context.repo;
+            const openIssues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: "open",
+              labels: "fixed-in-next-release",
+              per_page: 100,
+            });
+
+            for (const issue of openIssues) {
+              if (issue.pull_request) continue;
+
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body: `Resolved in **${tag}** — closing this now. Feel free to reopen or open a new report if you run into it again.`,
+              });
+
+              for (const label of ["fixed-in-next-release", "awaiting-confirmation"]) {
+                if ((issue.labels || []).some((l) => l.name.toLowerCase() === label)) {
+                  await github.rest.issues.removeLabel({
+                    owner,
+                    repo,
+                    issue_number: issue.number,
+                    name: label,
+                  }).catch(() => {});
+                }
+              }
+
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issue.number,
+                state: "closed",
+                state_reason: "completed",
+              });
+              core.info(`Closed #${issue.number} for ${tag}.`);
+            }

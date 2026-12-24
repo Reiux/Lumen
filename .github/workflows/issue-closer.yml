@@ -1,0 +1,249 @@
+name: Issue Auto-Closer
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  release:
+    types: [published]
+  push:
+    branches: ["rust"]
+    paths: [".github/workflows/issue-closer.yml"]
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: issue-closer-${{ github.event.issue.number || github.event.release.tag_name || github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  handle-issue-lifecycle:
+    name: Manage Issue Lifecycle
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Close Issue on Verified or Wontfix Label
+        if: github.event_name == 'issues' && github.event.action == 'labeled' && github.event.issue.state == 'open'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            if (!issue || issue.pull_request) return;
+
+            const addedLabel = (context.payload.label?.name || "").trim().toLowerCase();
+            const { owner, repo } = context.repo;
+
+            let reply = null;
+            let stateReason = "completed";
+
+            if (addedLabel === "verified") {
+              reply = "Marked as verified — closing this issue as resolved. Thanks for testing and reporting, and feel free to reopen or file a new report if anything else comes up.";
+              stateReason = "completed";
+            } else if (addedLabel === "wontfix") {
+              reply = "Closing this as not planned for now. Feel free to leave a comment if new details or logs come up later.";
+              stateReason = "not_planned";
+            } else {
+              core.info(`Label '${addedLabel}' does not trigger immediate close.`);
+              return;
+            }
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: issue.number,
+              body: reply,
+            });
+
+            for (const staleLabel of ["awaiting-confirmation", "fixed-in-next-release"]) {
+              if ((issue.labels || []).some((l) => l.name.toLowerCase() === staleLabel)) {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  name: staleLabel,
+                }).catch(() => {});
+              }
+            }
+
+            await github.rest.issues.update({
+              owner,
+              repo,
+              issue_number: issue.number,
+              state: "closed",
+              state_reason: stateReason,
+            });
+            core.info(`Closed #${issue.number} via '${addedLabel}' (${stateReason}).`);
+
+      - name: Clear Awaiting Confirmation on Reporter Reply
+        if: github.event_name == 'issue_comment' && github.event.issue.state == 'open' && !github.event.issue.pull_request
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const comment = context.payload.comment;
+            if (!issue || !comment) return;
+
+            if (comment.user?.type === "Bot") return;
+            const authorAssoc = comment.author_association || "";
+            if (authorAssoc === "OWNER" || comment.user?.login === context.repo.owner) {
+              core.info("Owner reply — keeping awaiting-confirmation active.");
+              return;
+            }
+
+            const hasLabel = (issue.labels || []).some(
+              (l) => l.name.toLowerCase() === "awaiting-confirmation"
+            );
+            if (!hasLabel) return;
+
+            await github.rest.issues.removeLabel({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              name: "awaiting-confirmation",
+            }).catch(() => {});
+            core.info(`Removed awaiting-confirmation on #${issue.number} after reply from ${comment.user?.login}.`);
+
+      - name: Close Issues on Manual Release Publish
+        if: github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const tag = context.payload.release?.tag_name;
+            if (!tag) return;
+
+            const { owner, repo } = context.repo;
+            const openIssues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: "open",
+              labels: "fixed-in-next-release",
+              per_page: 100,
+            });
+
+            for (const issue of openIssues) {
+              if (issue.pull_request) continue;
+
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body: `Resolved in **${tag}** — closing this now. Feel free to reopen or open a new report if you run into it again.`,
+              });
+
+              for (const label of ["fixed-in-next-release", "awaiting-confirmation"]) {
+                if ((issue.labels || []).some((l) => l.name.toLowerCase() === label)) {
+                  await github.rest.issues.removeLabel({
+                    owner,
+                    repo,
+                    issue_number: issue.number,
+                    name: label,
+                  }).catch(() => {});
+                }
+              }
+
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issue.number,
+                state: "closed",
+                state_reason: "completed",
+              });
+              core.info(`Closed #${issue.number} for ${tag}.`);
+            }
+
+      - name: Sweep Already-Verified, Wontfix & Inactive Issues
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const STALE_DAYS = 14;
+            const cutoffMs = Date.now() - STALE_DAYS * 24 * 60 * 60 * 1000;
+            const { owner, repo } = context.repo;
+            const closedNumbers = new Set();
+
+            const closeIssue = async (issue, body, stateReason, labelsToRemove) => {
+              if (issue.pull_request || closedNumbers.has(issue.number)) return;
+              closedNumbers.add(issue.number);
+
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issue.number,
+                body,
+              });
+
+              for (const label of labelsToRemove) {
+                if ((issue.labels || []).some((l) => l.name.toLowerCase() === label)) {
+                  await github.rest.issues.removeLabel({
+                    owner,
+                    repo,
+                    issue_number: issue.number,
+                    name: label,
+                  }).catch(() => {});
+                }
+              }
+
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issue.number,
+                state: "closed",
+                state_reason: stateReason,
+              });
+              core.info(`Closed #${issue.number} (${stateReason}).`);
+            };
+
+            const verifiedIssues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: "open",
+              labels: "verified",
+              per_page: 100,
+            });
+            for (const issue of verifiedIssues) {
+              await closeIssue(
+                issue,
+                "Marked as verified — closing this issue as resolved. Thanks for testing and reporting, and feel free to reopen or file a new report if anything else comes up.",
+                "completed",
+                ["awaiting-confirmation", "fixed-in-next-release"]
+              );
+            }
+
+            const wontfixIssues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: "open",
+              labels: "wontfix",
+              per_page: 100,
+            });
+            for (const issue of wontfixIssues) {
+              await closeIssue(
+                issue,
+                "Closing this as not planned for now. Feel free to leave a comment if new details or logs come up later.",
+                "not_planned",
+                ["awaiting-confirmation"]
+              );
+            }
+
+            const waitingIssues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: "open",
+              labels: "awaiting-confirmation",
+              per_page: 100,
+            });
+            for (const issue of waitingIssues) {
+              const updatedMs = Date.parse(issue.updated_at);
+              if (Number.isNaN(updatedMs) || updatedMs > cutoffMs) continue;
+              await closeIssue(
+                issue,
+                `Closing this after ${STALE_DAYS} days with no follow-up while waiting for confirmation. Feel free to leave a reply or reopen if you're able to test again.`,
+                "not_planned",
+                ["awaiting-confirmation"]
+              );
+            }
