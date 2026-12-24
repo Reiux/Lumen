@@ -202,7 +202,7 @@ jobs:
     name: Build macOS Dev Artifacts (Universal)
     if: github.event_name != 'pull_request'
     needs: [test]
-    runs-on: macos-latest
+    runs-on: [self-hosted, macos-local]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -230,9 +230,9 @@ jobs:
       - name: Build Frontend
         run: npm run build --prefix frontend
 
-      - name: Build Tauri Universal Bundle (.app & .dmg)
+      - name: Build Tauri Universal Bundle (.app)
         working-directory: crates/lumen-tauri
-        run: npx --prefix ../../frontend tauri build --debug --target universal-apple-darwin --bundles app,dmg
+        run: npx --prefix ../../frontend tauri build --debug --target universal-apple-darwin --bundles app
 
       - name: Build Standalone Universal CLI
         run: |
