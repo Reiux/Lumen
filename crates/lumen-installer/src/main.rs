@@ -245,6 +245,26 @@ fn get_hkcu_modern_install() -> Option<(PathBuf, String)> {
         .get_value::<String, _>("DisplayVersion")
         .unwrap_or_default();
     let dir = extract_dir_from_reg_key(&app_key)?;
+    if !is_safe_dedicated_install_dir(&dir) || check_not_symlink_or_reparse(&dir).is_err() {
+        return None;
+    }
+    let (_, trusted_pf_roots) = get_trusted_program_files_roots();
+    if let Ok(canon) = dir.canonicalize() {
+        let clean = PathBuf::from(strip_windows_verbatim_prefix(&canon.to_string_lossy()));
+        if !is_safe_dedicated_install_dir(&clean)
+            || check_not_symlink_or_reparse(&canon).is_err()
+            || trusted_pf_roots
+                .iter()
+                .any(|root| is_under_root_boundary(&clean, Path::new(root)))
+        {
+            return None;
+        }
+    } else if trusted_pf_roots
+        .iter()
+        .any(|root| is_under_root_boundary(&dir, Path::new(root)))
+    {
+        return None;
+    }
     Some((dir, version))
 }
 
@@ -287,30 +307,44 @@ fn get_legacy_nsis_info() -> Option<InstalledAppInfo> {
         use winreg::RegKey;
 
         let hkcu_modern = get_hkcu_modern_install();
+        let (trusted_root_dirs, trusted_roots) = get_trusted_program_files_roots();
 
-        // 1. Direct scan of standard Program Files folders FIRST
-        // This is 100% reliable even if registry keys were wiped or corrupted
-        for pf_var in &["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
-            if let Ok(pf) = env::var(pf_var) {
-                let candidates = [
-                    PathBuf::from(&pf).join("Reiux").join("Lumen"),
-                    PathBuf::from(&pf).join("Lumen"),
-                    PathBuf::from(&pf).join("gotohp"),
-                ];
-                for candidate in candidates {
-                    if is_modern_v2_dir(&candidate, hkcu_modern.as_ref()) {
+        let is_current_dir = |candidate: &Path| -> bool {
+            if let Some(ref cur) = current_exe_dir {
+                if let Ok(canon) = candidate.canonicalize() {
+                    return canon == *cur;
+                }
+            }
+            false
+        };
+
+        // 1. Direct scan of OS-verified Program Files folders FIRST (never process env vars)
+        for pf_root in &trusted_root_dirs {
+            let candidates = [
+                pf_root.join("Reiux").join("Lumen"),
+                pf_root.join("Lumen"),
+                pf_root.join("gotohp"),
+            ];
+            for candidate in candidates {
+                if !candidate.is_dir()
+                    || check_not_symlink_or_reparse(&candidate).is_err()
+                    || is_modern_v2_dir(&candidate, hkcu_modern.as_ref())
+                {
+                    continue;
+                }
+                if let Ok(canon) = candidate.canonicalize() {
+                    let clean = PathBuf::from(strip_windows_verbatim_prefix(&canon.to_string_lossy()));
+                    if is_modern_v2_dir(&clean, hkcu_modern.as_ref())
+                        || is_current_dir(&clean)
+                    {
                         continue;
                     }
-                    if candidate.is_dir() && has_legacy_nsis_marker(&candidate) {
-                        if let Some(ref cur) = current_exe_dir {
-                            if let Ok(canon) = candidate.canonicalize() {
-                                if canon == *cur {
-                                    continue;
-                                }
-                            }
-                        }
+                    let has_marker = has_legacy_nsis_marker(&clean);
+                    if is_exact_legacy_program_files_subpath(&clean.to_string_lossy(), &trusted_roots)
+                        && is_verified_legacy_dir_candidate(&clean.to_string_lossy(), &trusted_roots, has_marker)
+                    {
                         return Some(InstalledAppInfo {
-                            dir: candidate,
+                            dir: clean,
                             version: "1.0.1".to_string(),
                             is_nsis: true,
                         });
@@ -319,51 +353,43 @@ fn get_legacy_nsis_info() -> Option<InstalledAppInfo> {
             }
         }
 
-        // 2. Scan HKLM, WOW6432Node, and HKCU Uninstall registry keys for legacy Go NSIS
-        let hives = [
-            (HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
-            (HKEY_LOCAL_MACHINE, "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
-            (HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        // 2a. Scan HKLM and WOW6432Node Uninstall registry keys for legacy Go NSIS installs
+        let hklm_hives = [
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+            "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
         ];
-
-        for (hkey, subpath) in hives {
-            let root = RegKey::predef(hkey);
-            if let Ok(uninstall_root) = root.open_subkey(subpath) {
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        for subpath in hklm_hives {
+            if let Ok(uninstall_root) = hklm.open_subkey(subpath) {
                 for key_name in uninstall_root.enum_keys().filter_map(|r| r.ok()) {
                     let lower_key = key_name.to_lowercase();
                     let is_legacy_key = lower_key == "reiuxlumen"
                         || lower_key == "reiux lumen"
                         || lower_key == "gotohp"
-                        || (lower_key == "lumen" && hkey == HKEY_LOCAL_MACHINE);
+                        || lower_key == "lumen";
 
-                    if is_legacy_key {
-                        if let Ok(app_key) = uninstall_root.open_subkey(&key_name) {
-                            let version: String = app_key.get_value("DisplayVersion").unwrap_or_default();
-                            let found_ver = if version.is_empty() { "1.0.1".to_string() } else { version };
-                            if let Some(p) = extract_dir_from_reg_key(&app_key) {
-                                if p.is_dir() {
-                                    if let Some(ref cur) = current_exe_dir {
-                                        if let Ok(canon) = p.canonicalize() {
-                                            if canon == *cur {
-                                                continue;
-                                            }
-                                        }
+                    if !is_legacy_key {
+                        continue;
+                    }
+                    if let Ok(app_key) = uninstall_root.open_subkey(&key_name) {
+                        let version: String = app_key.get_value("DisplayVersion").unwrap_or_default();
+                        let found_ver = if version.is_empty() { "1.0.1".to_string() } else { version };
+                        if let Some(p) = extract_dir_from_reg_key(&app_key) {
+                            if p.is_dir() && check_not_symlink_or_reparse(&p).is_ok() {
+                                if let Ok(canon) = p.canonicalize() {
+                                    let clean = PathBuf::from(strip_windows_verbatim_prefix(&canon.to_string_lossy()));
+                                    let has_marker = has_legacy_nsis_marker(&clean);
+                                    if !is_current_dir(&clean)
+                                        && !is_modern_v2_dir(&clean, hkcu_modern.as_ref())
+                                        && is_exact_legacy_program_files_subpath(&clean.to_string_lossy(), &trusted_roots)
+                                        && is_verified_legacy_dir_candidate(&clean.to_string_lossy(), &trusted_roots, has_marker)
+                                    {
+                                        return Some(InstalledAppInfo {
+                                            dir: clean,
+                                            version: found_ver,
+                                            is_nsis: true,
+                                        });
                                     }
-                                    return Some(InstalledAppInfo {
-                                        dir: p,
-                                        version: found_ver,
-                                        is_nsis: true,
-                                    });
-                                }
-                            }
-                            if let Ok(pf) = env::var("ProgramFiles") {
-                                let def_p = PathBuf::from(&pf).join("Reiux").join("Lumen");
-                                if def_p.is_dir() {
-                                    return Some(InstalledAppInfo {
-                                        dir: def_p,
-                                        version: found_ver,
-                                        is_nsis: true,
-                                    });
                                 }
                             }
                         }
@@ -372,57 +398,100 @@ fn get_legacy_nsis_info() -> Option<InstalledAppInfo> {
             }
         }
 
-        // 3. Fallback: check All-Users Start Menu and Public Desktop shortcuts
-        if let Ok(pd) = env::var("ProgramData") {
+        // 2b. HKCU legacy entries are strictly scoped to user-local LocalAppData paths
+        // and never authorize Program Files inspection or elevated deletion.
+        if let Some(local_appdata_root) = get_trusted_local_appdata_root() {
+            let local_root_str = local_appdata_root.to_string_lossy().to_string();
+            let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+            if let Ok(uninstall_root) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall") {
+                for key_name in uninstall_root.enum_keys().filter_map(|r| r.ok()) {
+                    let lower_key = key_name.to_lowercase();
+                    if lower_key != "reiuxlumen" && lower_key != "reiux lumen" && lower_key != "gotohp" {
+                        continue;
+                    }
+                    if let Ok(app_key) = uninstall_root.open_subkey(&key_name) {
+                        let version: String = app_key.get_value("DisplayVersion").unwrap_or_default();
+                        let found_ver = if version.is_empty() { "1.0.1".to_string() } else { version };
+                        if let Some(p) = extract_dir_from_reg_key(&app_key) {
+                            if p.is_dir() && check_not_symlink_or_reparse(&p).is_ok() {
+                                if let Ok(canon) = p.canonicalize() {
+                                    let clean = PathBuf::from(strip_windows_verbatim_prefix(&canon.to_string_lossy()));
+                                    let has_marker = has_legacy_nsis_marker(&clean);
+                                    if !is_current_dir(&clean)
+                                        && !is_modern_v2_dir(&clean, hkcu_modern.as_ref())
+                                        && is_verified_user_local_legacy_dir(
+                                            &clean.to_string_lossy(),
+                                            &local_root_str,
+                                            has_marker,
+                                        )
+                                    {
+                                        return Some(InstalledAppInfo {
+                                            dir: clean,
+                                            version: found_ver,
+                                            is_nsis: true,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback: check OS-verified All-Users Start Menu and Public Desktop shortcuts
+        let find_verified_pf_legacy = || -> Option<PathBuf> {
+            for pf_root in &trusted_root_dirs {
+                for sub in &["Reiux\\Lumen", "Lumen", "gotohp"] {
+                    let c = pf_root.join(sub);
+                    if !c.is_dir() || check_not_symlink_or_reparse(&c).is_err() {
+                        continue;
+                    }
+                    if let Ok(canon) = c.canonicalize() {
+                        let clean = PathBuf::from(strip_windows_verbatim_prefix(&canon.to_string_lossy()));
+                        let has_marker = has_legacy_nsis_marker(&clean);
+                        if !is_modern_v2_dir(&clean, hkcu_modern.as_ref())
+                            && is_exact_legacy_program_files_subpath(&clean.to_string_lossy(), &trusted_roots)
+                            && is_verified_legacy_dir_candidate(&clean.to_string_lossy(), &trusted_roots, has_marker)
+                        {
+                            return Some(clean);
+                        }
+                    }
+                }
+            }
+            None
+        };
+
+        if let Some(pd) = get_trusted_program_data_dir() {
             for lnk_name in &["Lumen.lnk", "gotohp.lnk"] {
-                let start_lnk = PathBuf::from(&pd)
+                let start_lnk = pd
                     .join("Microsoft")
                     .join("Windows")
                     .join("Start Menu")
                     .join("Programs")
                     .join(lnk_name);
-                if start_lnk.is_file() {
-                    let mut found_dir = PathBuf::from("C:\\Program Files\\Reiux\\Lumen");
-                    for pf_var in &["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
-                        if let Ok(pf) = env::var(pf_var) {
-                            for sub in &["Reiux\\Lumen", "Lumen", "gotohp"] {
-                                let c = PathBuf::from(&pf).join(sub);
-                                if c.is_dir() {
-                                    found_dir = c;
-                                    break;
-                                }
-                            }
-                        }
+                if is_regular_non_reparse_file(&start_lnk) {
+                    if let Some(found_dir) = find_verified_pf_legacy() {
+                        return Some(InstalledAppInfo {
+                            dir: found_dir,
+                            version: "1.0.1".to_string(),
+                            is_nsis: true,
+                        });
                     }
-                    return Some(InstalledAppInfo {
-                        dir: found_dir,
-                        version: "1.0.1".to_string(),
-                        is_nsis: true,
-                    });
                 }
             }
         }
-        if let Ok(public_dir) = env::var("PUBLIC") {
+        if let Some(public_desktop) = get_trusted_public_desktop_dir() {
             for lnk_name in &["Lumen.lnk", "gotohp.lnk"] {
-                let desktop_lnk = PathBuf::from(&public_dir).join("Desktop").join(lnk_name);
-                if desktop_lnk.is_file() {
-                    let mut found_dir = PathBuf::from("C:\\Program Files\\Reiux\\Lumen");
-                    for pf_var in &["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
-                        if let Ok(pf) = env::var(pf_var) {
-                            for sub in &["Reiux\\Lumen", "Lumen", "gotohp"] {
-                                let c = PathBuf::from(&pf).join(sub);
-                                if c.is_dir() {
-                                    found_dir = c;
-                                    break;
-                                }
-                            }
-                        }
+                let desktop_lnk = public_desktop.join(lnk_name);
+                if is_regular_non_reparse_file(&desktop_lnk) {
+                    if let Some(found_dir) = find_verified_pf_legacy() {
+                        return Some(InstalledAppInfo {
+                            dir: found_dir,
+                            version: "1.0.1".to_string(),
+                            is_nsis: true,
+                        });
                     }
-                    return Some(InstalledAppInfo {
-                        dir: found_dir,
-                        version: "1.0.1".to_string(),
-                        is_nsis: true,
-                    });
                 }
             }
         }
@@ -436,7 +505,7 @@ fn get_modern_installed_info() -> Option<InstalledAppInfo> {
 }
 
 fn has_any_modern_install_marker(dir: &Path) -> bool {
-    if !is_safe_dedicated_install_dir(dir) {
+    if !is_safe_dedicated_install_dir(dir) || check_not_symlink_or_reparse(dir).is_err() {
         return false;
     }
     #[cfg(windows)]
@@ -483,24 +552,27 @@ fn get_modern_installed_info_with_opts(include_current_dir: bool) -> Option<Inst
         }
     }
 
-    let default_dir = get_default_install_dir();
-    if find_app_binary(&default_dir).is_some() || (include_current_dir && has_any_modern_install_marker(&default_dir)) {
-        let mut matches_current = false;
-        if let Some(ref cur) = current_exe_dir {
-            if let Ok(canon_default) = default_dir.canonicalize() {
-                if canon_default == *cur {
-                    matches_current = true;
+    if let Ok(default_dir) = get_default_install_dir() {
+        if find_app_binary(&default_dir).is_some()
+            || (include_current_dir && has_any_modern_install_marker(&default_dir))
+        {
+            let mut matches_current = false;
+            if let Some(ref cur) = current_exe_dir {
+                if let Ok(canon_default) = default_dir.canonicalize() {
+                    if canon_default == *cur {
+                        matches_current = true;
+                    }
                 }
             }
+            if include_current_dir || !matches_current {
+                return Some(InstalledAppInfo {
+                    dir: default_dir,
+                    version: String::new(),
+                    is_nsis: false,
+                });
+            }
+            return None;
         }
-        if include_current_dir || !matches_current {
-            return Some(InstalledAppInfo {
-                dir: default_dir,
-                version: String::new(),
-                is_nsis: false,
-            });
-        }
-        return None;
     }
 
     if include_current_dir {
@@ -584,26 +656,45 @@ fn is_uninstall_invocation() -> bool {
     false
 }
 
-fn get_default_install_dir() -> PathBuf {
+#[cfg(unix)]
+fn default_unix_install_dir_from_home(home: Option<&str>) -> Result<PathBuf, String> {
+    let home = home
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| {
+            "HOME environment variable is not set. Set HOME or specify an explicit install directory (--dir).".to_string()
+        })?;
+    let home_path = Path::new(home);
+    if !home_path.is_absolute() {
+        return Err(format!(
+            "HOME environment variable must be an absolute path (got '{}'). Set HOME or specify an explicit install directory (--dir).",
+            home
+        ));
+    }
+    Ok(home_path
+        .join(".local")
+        .join("share")
+        .join(INSTALL_DIR_NAME_UNIX))
+}
+
+fn get_default_install_dir() -> Result<PathBuf, String> {
     #[cfg(windows)]
     {
-        if let Ok(local_appdata) = env::var("LOCALAPPDATA") {
-            return PathBuf::from(local_appdata)
+        if let Some(local_appdata) = get_trusted_local_appdata_root() {
+            return Ok(local_appdata
                 .join("Programs")
-                .join(INSTALL_DIR_NAME_WIN);
+                .join(INSTALL_DIR_NAME_WIN));
         }
-        PathBuf::from("C:\\Program Files").join(INSTALL_DIR_NAME_WIN)
+        let (roots, _) = get_trusted_program_files_roots();
+        if let Some(pf_root) = roots.first() {
+            return Ok(pf_root.join(INSTALL_DIR_NAME_WIN));
+        }
+        Err("LOCALAPPDATA is not set and no verified system Program Files directory was found.".to_string())
     }
 
     #[cfg(unix)]
     {
-        if let Ok(home) = env::var("HOME") {
-            return PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join(INSTALL_DIR_NAME_UNIX);
-        }
-        env::temp_dir().join(INSTALL_DIR_NAME_UNIX)
+        default_unix_install_dir_from_home(env::var("HOME").ok().as_deref())
     }
 }
 
@@ -616,10 +707,10 @@ fn installer_app_version() -> String {
 }
 
 #[tauri::command]
-fn get_setup_info() -> SetupInfo {
+fn get_setup_info() -> Result<SetupInfo, String> {
     let is_uninstall = is_uninstall_invocation();
     let current_version = installer_app_version();
-    let default_dir = get_default_install_dir();
+    let default_dir = get_default_install_dir()?;
     let legacy_nsis = get_legacy_nsis_info();
     let modern_installed = get_modern_installed_info();
     let default_installed = check_if_installed(&default_dir);
@@ -648,7 +739,7 @@ fn get_setup_info() -> SetupInfo {
 
     let config_path = get_config_display_path();
 
-    SetupInfo {
+    Ok(SetupInfo {
         is_uninstall,
         is_installed,
         is_update,
@@ -658,7 +749,7 @@ fn get_setup_info() -> SetupInfo {
         current_version,
         default_path,
         config_path,
-    }
+    })
 }
 
 #[tauri::command]
@@ -710,6 +801,86 @@ fn normalize_trusted_win_root(root: &str) -> String {
 }
 
 #[cfg(any(windows, test))]
+fn is_dev_channel_folder_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("lumen dev")
+        || name.eq_ignore_ascii_case("lumen-dev")
+        || name.eq_ignore_ascii_case("lumendev")
+}
+
+#[cfg(any(windows, test))]
+fn is_legacy_release_folder_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("lumen") || name.eq_ignore_ascii_case("gotohp")
+}
+
+#[cfg(any(windows, test))]
+fn is_under_root_boundary(candidate: &Path, root: &Path) -> bool {
+    let norm_root = normalize_trusted_win_root(&root.to_string_lossy());
+    if norm_root.is_empty() {
+        return false;
+    }
+    let norm_cand = strip_windows_verbatim_prefix(&candidate.to_string_lossy())
+        .replace('/', "\\")
+        .to_lowercase();
+    norm_cand.starts_with(&norm_root)
+}
+
+#[cfg(any(windows, test))]
+fn legacy_relative_suffix<'a>(normalized_lower_cand: &'a str, trusted_roots: &[String]) -> Option<&'a str> {
+    for root in trusted_roots {
+        let norm_root = normalize_trusted_win_root(root);
+        if !norm_root.is_empty() {
+            if let Some(rest) = normalized_lower_cand.strip_prefix(&norm_root) {
+                return Some(rest.trim_end_matches('\\'));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+fn is_exact_legacy_program_files_subpath(canon_str_raw: &str, trusted_roots: &[String]) -> bool {
+    let cleaned = strip_windows_verbatim_prefix(canon_str_raw);
+    if !is_safe_dedicated_install_dir(Path::new(&cleaned)) {
+        return false;
+    }
+    let normalized = cleaned.replace('/', "\\").to_lowercase();
+    matches!(
+        legacy_relative_suffix(&normalized, trusted_roots),
+        Some("reiux\\lumen") | Some("lumen") | Some("gotohp")
+    )
+}
+
+#[cfg(any(windows, test))]
+fn is_verified_user_local_legacy_dir(
+    canon_str_raw: &str,
+    local_appdata_root: &str,
+    has_legacy_marker: bool,
+) -> bool {
+    if !has_legacy_marker {
+        return false;
+    }
+    let cleaned = strip_windows_verbatim_prefix(canon_str_raw);
+    let cleaned_path = PathBuf::from(&cleaned);
+    if !is_safe_dedicated_install_dir(&cleaned_path) {
+        return false;
+    }
+    let normalized = cleaned.replace('/', "\\").to_lowercase();
+    let roots = [local_appdata_root.to_string()];
+    let Some(rel) = legacy_relative_suffix(&normalized, &roots) else {
+        return false;
+    };
+    let segments: Vec<&str> = rel.split('\\').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty()
+        || segments
+            .iter()
+            .any(|seg| *seg == "." || *seg == ".." || is_dev_channel_folder_name(seg))
+    {
+        return false;
+    }
+    is_legacy_release_folder_name(segments[segments.len() - 1])
+}
+
+#[cfg(any(windows, test))]
 fn is_verified_legacy_dir_candidate(
     canon_str_raw: &str,
     trusted_roots: &[String],
@@ -724,10 +895,18 @@ fn is_verified_legacy_dir_candidate(
         return false;
     }
     let normalized = cleaned.replace('/', "\\").to_lowercase();
-    trusted_roots.iter().any(|root| {
-        let norm_root = normalize_trusted_win_root(root);
-        !norm_root.is_empty() && normalized.starts_with(&norm_root)
-    })
+    let Some(rel) = legacy_relative_suffix(&normalized, trusted_roots) else {
+        return false;
+    };
+    let segments: Vec<&str> = rel.split('\\').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty()
+        || segments
+            .iter()
+            .any(|seg| *seg == "." || *seg == ".." || is_dev_channel_folder_name(seg))
+    {
+        return false;
+    }
+    is_legacy_release_folder_name(segments[segments.len() - 1])
 }
 
 fn normalize_path(path: &Path) -> PathBuf {
@@ -815,6 +994,13 @@ fn is_safe_dedicated_install_dir(dir: &Path) -> bool {
                 }
             }
         }
+        let (_, trusted_pf_roots) = get_trusted_program_files_roots();
+        for pf_root in trusted_pf_roots {
+            let norm_pf = pf_root.replace('\\', "/");
+            if trimmed.eq_ignore_ascii_case(norm_pf.trim_end_matches('/')) {
+                return false;
+            }
+        }
         let mut sysroots = vec![get_os_windows_dir().to_string_lossy().to_string()];
         if let Ok(sysroot) = env::var("SystemRoot") {
             sysroots.push(sysroot);
@@ -875,7 +1061,9 @@ fn channel_install_dirs(extra_dir: Option<&Path>) -> Vec<PathBuf> {
     if let Some(m) = get_modern_installed_info_with_opts(true) {
         candidates.push(m.dir);
     }
-    candidates.push(get_default_install_dir());
+    if let Ok(default_dir) = get_default_install_dir() {
+        candidates.push(default_dir);
+    }
     let mut dirs = Vec::new();
     for d in candidates {
         let resolved = d.canonicalize().unwrap_or(d);
@@ -947,37 +1135,17 @@ fn is_app_running_in_dir(extra_dir: Option<&Path>) -> bool {
             .collect::<Vec<_>>()
             .join("|");
 
-        const SCRIPT: &str = "\
-            $curPid = [int]$env:LUMEN_CUR_PID; \
-            $curExe = $env:LUMEN_CUR_EXE; \
-            $chanExes = @($env:LUMEN_CHANNEL_EXES -split '\\|' | Where-Object { $_ }); \
-            $instDirs = @($env:LUMEN_INSTALL_DIRS -split '\\|' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\\') + '\\' }); \
-            $procs = Get-CimInstance Win32_Process -Filter \"Name = 'Lumen.exe' or Name = 'lumen.exe' or Name = 'Lumen-dev.exe' or Name = 'lumen-dev.exe' or Name = 'lumen-cli.exe'\" -ErrorAction SilentlyContinue; \
-            foreach ($p in $procs) { \
-                if ($p.ProcessId -eq $curPid -or -not $p.ExecutablePath) { continue } \
-                if ($curExe -and $p.ExecutablePath.Equals($curExe, [StringComparison]::OrdinalIgnoreCase)) { continue } \
-                $isMain = $false; \
-                foreach ($n in $chanExes) { \
-                    if ($p.Name.Equals($n, [StringComparison]::OrdinalIgnoreCase)) { $isMain = $true; break } \
-                } \
-                $isChannelCli = $false; \
-                if (-not $isMain -and $p.Name.Equals('lumen-cli.exe', [StringComparison]::OrdinalIgnoreCase)) { \
-                    foreach ($dir in $instDirs) { \
-                        if ($p.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) { $isChannelCli = $true; break } \
-                    } \
-                } \
-                if ($isMain -or $isChannelCli) { \
-                    Write-Output \"$($p.ProcessId)|$($p.ExecutablePath)\" \
-                } \
-            }";
+        let ps_module_path = get_system_ps_module_path();
+        let script = build_is_app_running_ps_script(&ps_module_path);
 
         let output = if let Some(ps_path) = get_system_powershell() {
             Command::new(ps_path)
+                .env("PSModulePath", &ps_module_path)
                 .env("LUMEN_CUR_PID", current_pid.to_string())
                 .env("LUMEN_CUR_EXE", &current_exe_str)
                 .env("LUMEN_CHANNEL_EXES", channel_exes)
                 .env("LUMEN_INSTALL_DIRS", &install_dirs_env)
-                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", SCRIPT])
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
         } else {
@@ -1074,37 +1242,17 @@ fn kill_running_app_in_dir(extra_dir: Option<&Path>) -> Result<(), String> {
             .collect::<Vec<_>>()
             .join("|");
 
-        const SCRIPT: &str = "\
-            $curPid = [int]$env:LUMEN_CUR_PID; \
-            $curExe = $env:LUMEN_CUR_EXE; \
-            $chanExes = @($env:LUMEN_CHANNEL_EXES -split '\\|' | Where-Object { $_ }); \
-            $instDirs = @($env:LUMEN_INSTALL_DIRS -split '\\|' | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\\') + '\\' }); \
-            $procs = Get-CimInstance Win32_Process -Filter \"Name = 'Lumen.exe' or Name = 'lumen.exe' or Name = 'Lumen-dev.exe' or Name = 'lumen-dev.exe' or Name = 'lumen-cli.exe'\" -ErrorAction SilentlyContinue; \
-            foreach ($p in $procs) { \
-                if ($p.ProcessId -eq $curPid -or -not $p.ExecutablePath) { continue } \
-                if ($curExe -and $p.ExecutablePath.Equals($curExe, [StringComparison]::OrdinalIgnoreCase)) { continue } \
-                $isMain = $false; \
-                foreach ($n in $chanExes) { \
-                    if ($p.Name.Equals($n, [StringComparison]::OrdinalIgnoreCase)) { $isMain = $true; break } \
-                } \
-                $isChannelCli = $false; \
-                if (-not $isMain -and $p.Name.Equals('lumen-cli.exe', [StringComparison]::OrdinalIgnoreCase)) { \
-                    foreach ($dir in $instDirs) { \
-                        if ($p.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) { $isChannelCli = $true; break } \
-                    } \
-                } \
-                if ($isMain -or $isChannelCli) { \
-                    try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} \
-                } \
-            }";
+        let ps_module_path = get_system_ps_module_path();
+        let script = build_kill_running_app_ps_script(&ps_module_path);
 
         if let Some(ps_path) = get_system_powershell() {
             let _ = Command::new(ps_path)
+                .env("PSModulePath", &ps_module_path)
                 .env("LUMEN_CUR_PID", current_pid.to_string())
                 .env("LUMEN_CUR_EXE", &current_exe_str)
                 .env("LUMEN_CHANNEL_EXES", channel_exes)
                 .env("LUMEN_INSTALL_DIRS", &install_dirs_env)
-                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", SCRIPT])
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
         }
@@ -1278,7 +1426,7 @@ fn run_install_sync(
         let _ = launch_on_startup;
     }
     let raw_dest_path = if target_dir.trim().is_empty() {
-        get_default_install_dir()
+        get_default_install_dir()?
     } else {
         PathBuf::from(&target_dir)
     };
@@ -1503,6 +1651,110 @@ async fn start_install(
     .map_err(|e| format!("Setup task failed: {}", e))?
 }
 
+fn validate_path_within_root(root: &Path, target: &Path) -> Result<PathBuf, String> {
+    if !is_explicit_absolute_path_str(&strip_windows_verbatim_prefix(&root.to_string_lossy()))
+        || !is_explicit_absolute_path_str(&strip_windows_verbatim_prefix(&target.to_string_lossy()))
+    {
+        return Err(format!(
+            "Refusing to operate on non-absolute path '{}' (root '{}').",
+            target.display(),
+            root.display()
+        ));
+    }
+    check_not_symlink_or_reparse(root)?;
+
+    let clean_root = normalize_path(root);
+    let clean_target = normalize_path(target);
+    let rel = clean_target.strip_prefix(&clean_root).map_err(|_| {
+        format!(
+            "Path '{}' escapes trusted root '{}'.",
+            target.display(),
+            root.display()
+        )
+    })?;
+    if rel.as_os_str().is_empty() {
+        return Err(format!(
+            "Refusing to delete trusted root directory '{}'.",
+            root.display()
+        ));
+    }
+    let mut cur = clean_root.clone();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(seg) => {
+                cur.push(seg);
+                check_not_symlink_or_reparse(&cur)?;
+            }
+            _ => {
+                return Err(format!(
+                    "Refusing to operate on unsafe relative component in '{}'.",
+                    target.display()
+                ));
+            }
+        }
+    }
+    if fs::symlink_metadata(root).is_ok() && fs::symlink_metadata(target).is_ok() {
+        let canon_root = root.canonicalize().map_err(|e| {
+            format!("Could not verify trusted root '{}': {}", root.display(), e)
+        })?;
+        let canon_target = target.canonicalize().map_err(|e| {
+            format!("Could not verify target '{}': {}", target.display(), e)
+        })?;
+        if !canon_target.starts_with(&canon_root) || canon_target == canon_root {
+            return Err(format!(
+                "Resolved path '{}' escapes trusted root '{}'.",
+                canon_target.display(),
+                canon_root.display()
+            ));
+        }
+    }
+    Ok(clean_target)
+}
+
+fn validate_uninstall_install_dir(
+    install_dir: &Path,
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    forbidden_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    if !is_safe_dedicated_install_dir(install_dir) {
+        return Err(format!(
+            "Refusing to uninstall from unsafe directory '{}'.",
+            install_dir.display()
+        ));
+    }
+    check_not_symlink_or_reparse(install_dir)?;
+    if fs::symlink_metadata(install_dir).is_err() {
+        return Ok(normalize_path(install_dir));
+    }
+    let canonical = install_dir.canonicalize().map_err(|e| {
+        format!(
+            "Could not open the install folder '{}': {}",
+            install_dir.display(),
+            e
+        )
+    })?;
+    check_not_symlink_or_reparse(&canonical)?;
+    let clean = PathBuf::from(strip_windows_verbatim_prefix(&canonical.to_string_lossy()));
+    if !is_safe_dedicated_install_dir(&clean) {
+        return Err(format!(
+            "Refusing to uninstall from unsafe resolved directory '{}'.",
+            clean.display()
+        ));
+    }
+    #[cfg(windows)]
+    {
+        for root in forbidden_roots {
+            if is_under_root_boundary(&clean, root) {
+                return Err(format!(
+                    "Refusing to uninstall per-user install from system directory '{}'.",
+                    clean.display()
+                ));
+            }
+        }
+    }
+    Ok(clean)
+}
+
 fn remove_file_safe(path: &Path) -> Result<(), String> {
     check_not_symlink_or_reparse(path)?;
     match fs::remove_file(path) {
@@ -1514,10 +1766,35 @@ fn remove_file_safe(path: &Path) -> Result<(), String> {
 
 fn remove_config_dir_safe(dir: &Path) -> Result<(), String> {
     check_not_symlink_or_reparse(dir)?;
-    if fs::symlink_metadata(dir).is_ok() {
-        let _ = fs::remove_dir_all(dir);
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Could not inspect '{}': {}", dir.display(), e)),
+    };
+    if !meta.is_dir() {
+        return remove_file_safe(dir);
     }
-    Ok(())
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Could not read directory '{}': {}", dir.display(), e))?;
+    for entry in entries {
+        let entry = entry
+            .map_err(|e| format!("Could not enumerate directory '{}': {}", dir.display(), e))?;
+        let child_path = entry.path();
+        check_not_symlink_or_reparse(&child_path)?;
+        let child_meta = fs::symlink_metadata(&child_path)
+            .map_err(|e| format!("Could not inspect '{}': {}", child_path.display(), e))?;
+        if child_meta.is_dir() {
+            remove_config_dir_safe(&child_path)?;
+        } else {
+            remove_file_safe(&child_path)?;
+        }
+    }
+    check_not_symlink_or_reparse(dir)?;
+    match fs::remove_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not remove directory '{}': {}", dir.display(), e)),
+    }
 }
 
 fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
@@ -1535,30 +1812,38 @@ fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
         }
     }
 
-    let install_dir = modern_info
-        .map(|m| m.dir)
-        .or_else(get_installed_dir)
-        .unwrap_or_else(get_default_install_dir);
+    let install_dir = match modern_info.map(|m| m.dir).or_else(get_installed_dir) {
+        Some(dir) => dir,
+        None => get_default_install_dir()?,
+    };
 
-    check_not_symlink_or_reparse(&install_dir)?;
+    #[cfg(windows)]
+    let forbidden_roots = get_trusted_program_files_roots().0;
+    #[cfg(not(windows))]
+    let forbidden_roots: Vec<PathBuf> = Vec::new();
+    let validated_install_dir = validate_uninstall_install_dir(&install_dir, &forbidden_roots)?;
 
     #[cfg(windows)]
     {
         // 2. Remove Start Menu shortcut
         if let Ok(appdata) = env::var("APPDATA") {
-            let start_menu_lnk = PathBuf::from(&appdata)
+            let appdata_path = PathBuf::from(&appdata);
+            let start_menu_lnk = appdata_path
                 .join("Microsoft")
                 .join("Windows")
                 .join("Start Menu")
                 .join("Programs")
                 .join(SHORTCUT_FILENAME);
-            remove_file_safe(&start_menu_lnk)?;
+            let safe_lnk = validate_path_within_root(&appdata_path, &start_menu_lnk)?;
+            remove_file_safe(&safe_lnk)?;
         }
 
         // 3. Remove Desktop shortcut
         if let Ok(userprofile) = env::var("USERPROFILE") {
-            let desktop_lnk = PathBuf::from(userprofile).join("Desktop").join(SHORTCUT_FILENAME);
-            remove_file_safe(&desktop_lnk)?;
+            let userprofile_path = PathBuf::from(&userprofile);
+            let desktop_lnk = userprofile_path.join("Desktop").join(SHORTCUT_FILENAME);
+            let safe_lnk = validate_path_within_root(&userprofile_path, &desktop_lnk)?;
+            remove_file_safe(&safe_lnk)?;
         }
 
         // 4. Remove Run on Startup registry entry
@@ -1577,33 +1862,34 @@ fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
         // 6. Optional: Purge configuration & local cache (strictly scoped to current channel)
         if purge_config {
             if let Ok(appdata) = env::var("APPDATA") {
-                let channel_config_dir = PathBuf::from(&appdata).join(CONFIG_DIR_NAME);
-                remove_config_dir_safe(&channel_config_dir)?;
+                let appdata_path = PathBuf::from(&appdata);
+                let channel_config_dir = appdata_path.join(CONFIG_DIR_NAME);
+                let safe_cfg = validate_path_within_root(&appdata_path, &channel_config_dir)?;
+                remove_config_dir_safe(&safe_cfg)?;
                 if !IS_DEV_CHANNEL {
-                    let legacy_cap_dir = PathBuf::from(&appdata).join("Lumen");
-                    remove_config_dir_safe(&legacy_cap_dir)?;
+                    let legacy_cap_dir = appdata_path.join("Lumen");
+                    let safe_legacy = validate_path_within_root(&appdata_path, &legacy_cap_dir)?;
+                    remove_config_dir_safe(&safe_legacy)?;
                 }
             }
             if let Ok(userprofile) = env::var("USERPROFILE") {
-                let lumen_config_dir = PathBuf::from(userprofile).join(".config").join(CONFIG_DIR_NAME);
-                remove_config_dir_safe(&lumen_config_dir)?;
+                let userprofile_path = PathBuf::from(&userprofile);
+                let lumen_config_dir = userprofile_path.join(".config").join(CONFIG_DIR_NAME);
+                let safe_cfg = validate_path_within_root(&userprofile_path, &lumen_config_dir)?;
+                remove_config_dir_safe(&safe_cfg)?;
             }
         }
 
-        // 7. Remove installed files
-        if fs::symlink_metadata(&install_dir).is_ok() {
-            check_not_symlink_or_reparse(&install_dir)?;
-            let canonical_install_dir = install_dir.canonicalize().map_err(|e| {
+        // 7. Remove installed files strictly within the validated dedicated install directory
+        if fs::symlink_metadata(&validated_install_dir).is_ok() {
+            let clean_install_dir = validate_uninstall_install_dir(&validated_install_dir, &forbidden_roots)?;
+            let canonical_install_dir = clean_install_dir.canonicalize().map_err(|e| {
                 format!(
                     "Could not open the install folder '{}': {}",
-                    install_dir.display(),
+                    clean_install_dir.display(),
                     e
                 )
             })?;
-            check_not_symlink_or_reparse(&canonical_install_dir)?;
-            let clean_install_dir = PathBuf::from(strip_windows_verbatim_prefix(
-                &canonical_install_dir.to_string_lossy(),
-            ));
 
             let is_running_from_install_dir = if let Ok(current_exe) = env::current_exe() {
                 if let Ok(current_dir) = current_exe.parent().unwrap_or(Path::new(".")).canonicalize() {
@@ -1615,8 +1901,6 @@ fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
                 false
             };
 
-            let is_dedicated = is_safe_dedicated_install_dir(&clean_install_dir);
-
             if !is_running_from_install_dir {
                 // Running as setup installer outside the install dir: delete everything directly!
                 remove_file_safe(&clean_install_dir.join(WINDOWS_MAIN_EXE_NAME))?;
@@ -1624,21 +1908,18 @@ fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
                 remove_file_safe(&clean_install_dir.join("lumen-cli.exe"))?;
                 remove_file_safe(&clean_install_dir.join("app-icon.png"))?;
                 remove_file_safe(&clean_install_dir.join("uninstall.exe"))?;
-                if is_dedicated {
-                    check_not_symlink_or_reparse(&clean_install_dir)?;
-                    let _ = fs::remove_dir_all(&clean_install_dir);
-                    if clean_install_dir.exists() {
-                        schedule_self_deletion(&clean_install_dir, true);
-                    }
+                let _ = remove_config_dir_safe(&clean_install_dir);
+                if clean_install_dir.exists() {
+                    schedule_self_deletion(&clean_install_dir, true);
                 }
             } else {
                 // Running as uninstall.exe inside the install dir:
-                // Delete main binaries immediately, then schedule deletion of uninstall.exe and dir if dedicated
+                // Delete main binaries immediately, then schedule deletion of uninstall.exe and dir
                 remove_file_safe(&clean_install_dir.join(WINDOWS_MAIN_EXE_NAME))?;
                 remove_file_safe(&clean_install_dir.join("lumen.exe"))?;
                 remove_file_safe(&clean_install_dir.join("lumen-cli.exe"))?;
                 remove_file_safe(&clean_install_dir.join("app-icon.png"))?;
-                schedule_self_deletion(&clean_install_dir, is_dedicated);
+                schedule_self_deletion(&clean_install_dir, true);
             }
         }
     }
@@ -1647,32 +1928,23 @@ fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
     {
         if purge_config {
             if let Ok(home) = env::var("HOME") {
+                let home_path = PathBuf::from(&home);
                 #[cfg(target_os = "macos")]
                 {
-                    let mac_config_dir = PathBuf::from(&home)
+                    let mac_config_dir = home_path
                         .join("Library")
                         .join("Application Support")
                         .join(CONFIG_DIR_NAME);
-                    remove_config_dir_safe(&mac_config_dir)?;
+                    let safe_mac = validate_path_within_root(&home_path, &mac_config_dir)?;
+                    remove_config_dir_safe(&safe_mac)?;
                 }
-                let lumen_config_dir = PathBuf::from(home).join(".config").join(CONFIG_DIR_NAME);
-                remove_config_dir_safe(&lumen_config_dir)?;
+                let lumen_config_dir = home_path.join(".config").join(CONFIG_DIR_NAME);
+                let safe_cfg = validate_path_within_root(&home_path, &lumen_config_dir)?;
+                remove_config_dir_safe(&safe_cfg)?;
             }
         }
-        if fs::symlink_metadata(&install_dir).is_ok() {
-            check_not_symlink_or_reparse(&install_dir)?;
-            let canonical_install_dir = install_dir.canonicalize().map_err(|e| {
-                format!(
-                    "Could not open the install folder '{}': {}",
-                    install_dir.display(),
-                    e
-                )
-            })?;
-            check_not_symlink_or_reparse(&canonical_install_dir)?;
-            let clean_install_dir = PathBuf::from(strip_windows_verbatim_prefix(
-                &canonical_install_dir.to_string_lossy(),
-            ));
-
+        if fs::symlink_metadata(&validated_install_dir).is_ok() {
+            let clean_install_dir = validate_uninstall_install_dir(&validated_install_dir, &forbidden_roots)?;
             remove_file_safe(&clean_install_dir.join("Lumen"))?;
             remove_file_safe(&clean_install_dir.join("lumen"))?;
             remove_file_safe(&clean_install_dir.join("Lumen-dev"))?;
@@ -1680,10 +1952,7 @@ fn run_uninstall_sync(purge_config: bool) -> Result<(), String> {
             remove_file_safe(&clean_install_dir.join("lumen-cli"))?;
             remove_file_safe(&clean_install_dir.join("uninstall"))?;
             remove_file_safe(&clean_install_dir.join("uninstall.exe"))?;
-            if is_safe_dedicated_install_dir(&clean_install_dir) {
-                check_not_symlink_or_reparse(&clean_install_dir)?;
-                let _ = fs::remove_dir_all(&clean_install_dir);
-            }
+            let _ = remove_config_dir_safe(&clean_install_dir);
         }
     }
 
@@ -1873,6 +2142,173 @@ fn get_os_windows_dir() -> PathBuf {
 }
 
 #[cfg(windows)]
+#[repr(C)]
+struct WinGuid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[cfg(windows)]
+const FOLDERID_PROGRAM_FILES: WinGuid = WinGuid {
+    data1: 0x905e63b6,
+    data2: 0xc1bf,
+    data3: 0x494e,
+    data4: [0xb2, 0x9c, 0x65, 0xb7, 0x32, 0xd3, 0xd2, 0x1a],
+};
+#[cfg(windows)]
+const FOLDERID_PROGRAM_FILES_X86: WinGuid = WinGuid {
+    data1: 0x7c5a40ef,
+    data2: 0xa0fb,
+    data3: 0x4bfc,
+    data4: [0x87, 0x4a, 0xc0, 0xf2, 0xe0, 0xb9, 0xfa, 0x8e],
+};
+#[cfg(windows)]
+const FOLDERID_PROGRAM_FILES_X64: WinGuid = WinGuid {
+    data1: 0x6d809377,
+    data2: 0x6af0,
+    data3: 0x444b,
+    data4: [0x89, 0x57, 0xa3, 0x77, 0x3f, 0x02, 0x20, 0x0e],
+};
+#[cfg(windows)]
+const FOLDERID_LOCAL_APPDATA: WinGuid = WinGuid {
+    data1: 0xf1b32785,
+    data2: 0x6fba,
+    data3: 0x4fcf,
+    data4: [0x9d, 0x55, 0x7b, 0x8e, 0x7f, 0x15, 0x70, 0x91],
+};
+#[cfg(windows)]
+const FOLDERID_PROGRAM_DATA: WinGuid = WinGuid {
+    data1: 0x62ab5d82,
+    data2: 0xfdc1,
+    data3: 0x4dc3,
+    data4: [0xa9, 0xdd, 0x07, 0x0d, 0x1d, 0x49, 0x5d, 0x97],
+};
+#[cfg(windows)]
+const FOLDERID_PUBLIC_DESKTOP: WinGuid = WinGuid {
+    data1: 0xc4aa340d,
+    data2: 0xf20f,
+    data3: 0x4863,
+    data4: [0xaf, 0xef, 0xf8, 0x7e, 0xf2, 0xe6, 0xba, 0x25],
+};
+
+#[cfg(windows)]
+fn get_known_folder_path(folder_id: &WinGuid) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(
+            rfid: *const WinGuid,
+            dw_flags: u32,
+            h_token: *mut std::ffi::c_void,
+            ppsz_path: *mut *mut u16,
+        ) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(pv: *mut std::ffi::c_void);
+    }
+
+    let mut raw_ptr: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(folder_id, 0, std::ptr::null_mut(), &mut raw_ptr) };
+    let result = if hr == 0 && !raw_ptr.is_null() {
+        let mut len = 0usize;
+        unsafe {
+            while *raw_ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(raw_ptr, len);
+            let path = PathBuf::from(OsString::from_wide(slice));
+            if path.is_dir() && check_not_symlink_or_reparse(&path).is_ok() {
+                Some(path)
+            } else {
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if !raw_ptr.is_null() {
+        unsafe { CoTaskMemFree(raw_ptr as *mut std::ffi::c_void) };
+    }
+    result
+}
+
+#[cfg(windows)]
+fn get_trusted_local_appdata_root() -> Option<PathBuf> {
+    if let Some(dir) = get_known_folder_path(&FOLDERID_LOCAL_APPDATA) {
+        return Some(dir);
+    }
+    let raw = env::var("LOCALAPPDATA").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !is_explicit_absolute_path_str(trimmed) {
+        return None;
+    }
+    let p = PathBuf::from(trimmed);
+    if p.is_dir() && check_not_symlink_or_reparse(&p).is_ok() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn get_trusted_program_data_dir() -> Option<PathBuf> {
+    if let Some(dir) = get_known_folder_path(&FOLDERID_PROGRAM_DATA) {
+        return Some(dir);
+    }
+    let sys_drive = get_os_windows_dir()
+        .to_string_lossy()
+        .chars()
+        .take(2)
+        .collect::<String>();
+    if sys_drive.len() == 2 && sys_drive.ends_with(':') {
+        let p = PathBuf::from(format!(r"{}\ProgramData", sys_drive));
+        if p.is_dir() && check_not_symlink_or_reparse(&p).is_ok() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn get_trusted_public_desktop_dir() -> Option<PathBuf> {
+    if let Some(dir) = get_known_folder_path(&FOLDERID_PUBLIC_DESKTOP) {
+        return Some(dir);
+    }
+    let sys_drive = get_os_windows_dir()
+        .to_string_lossy()
+        .chars()
+        .take(2)
+        .collect::<String>();
+    if sys_drive.len() == 2 && sys_drive.ends_with(':') {
+        let p = PathBuf::from(format!(r"{}\Users\Public\Desktop", sys_drive));
+        if p.is_dir() && check_not_symlink_or_reparse(&p).is_ok() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+fn build_ps_module_path_from_win_dir(win_dir: &str) -> String {
+    let trimmed = strip_windows_verbatim_prefix(win_dir)
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_string();
+    format!(r"{}\System32\WindowsPowerShell\v1.0\Modules", trimmed)
+}
+
+#[cfg(windows)]
+fn get_system_ps_module_path() -> String {
+    build_ps_module_path_from_win_dir(&get_os_windows_dir().to_string_lossy())
+}
+
+#[cfg(windows)]
 fn get_system_powershell() -> Option<PathBuf> {
     let sys_ps = get_os_windows_dir().join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     if sys_ps.is_file() {
@@ -1891,6 +2327,15 @@ fn get_trusted_program_files_roots() -> (Vec<PathBuf>, Vec<String>) {
     use winreg::RegKey;
 
     let mut raw_roots: Vec<PathBuf> = Vec::new();
+    for folder_id in &[
+        &FOLDERID_PROGRAM_FILES,
+        &FOLDERID_PROGRAM_FILES_X86,
+        &FOLDERID_PROGRAM_FILES_X64,
+    ] {
+        if let Some(dir) = get_known_folder_path(folder_id) {
+            raw_roots.push(dir);
+        }
+    }
     if let Ok(cv) =
         RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion")
     {
@@ -1913,13 +2358,17 @@ fn get_trusted_program_files_roots() -> (Vec<PathBuf>, Vec<String>) {
         raw_roots.push(PathBuf::from(format!(r"{}\Program Files", sys_drive)));
         raw_roots.push(PathBuf::from(format!(r"{}\Program Files (x86)", sys_drive)));
     }
-    raw_roots.push(PathBuf::from(r"C:\Program Files"));
-    raw_roots.push(PathBuf::from(r"C:\Program Files (x86)"));
 
     let mut root_dirs: Vec<PathBuf> = Vec::new();
     let mut normalized_roots: Vec<String> = Vec::new();
     for root in raw_roots {
+        if check_not_symlink_or_reparse(&root).is_err() {
+            continue;
+        }
         if let Ok(canon) = root.canonicalize() {
+            if check_not_symlink_or_reparse(&canon).is_err() {
+                continue;
+            }
             let clean = PathBuf::from(strip_windows_verbatim_prefix(&canon.to_string_lossy()));
             let norm = normalize_trusted_win_root(&clean.to_string_lossy());
             if !norm.is_empty() && !normalized_roots.contains(&norm) {
@@ -1931,14 +2380,33 @@ fn get_trusted_program_files_roots() -> (Vec<PathBuf>, Vec<String>) {
     (root_dirs, normalized_roots)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+fn is_regular_non_reparse_file(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.is_file() || meta.file_type().is_symlink() {
+                return false;
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+                if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                    return false;
+                }
+            }
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(any(windows, test))]
 fn has_legacy_nsis_marker(dir: &Path) -> bool {
-    dir.join("Lumen.exe").is_file()
-        || dir.join("lumen.exe").is_file()
-        || dir.join("gotohp.exe").is_file()
-        || dir.join("uninstall.exe").is_file()
-        || dir.join("Uninstall Lumen.exe").is_file()
-        || dir.join("wails.json").is_file()
+    is_regular_non_reparse_file(&dir.join("Lumen.exe"))
+        || is_regular_non_reparse_file(&dir.join("lumen.exe"))
+        || is_regular_non_reparse_file(&dir.join("gotohp.exe"))
+        || is_regular_non_reparse_file(&dir.join("Uninstall Lumen.exe"))
 }
 
 #[cfg(any(windows, test))]
@@ -1957,49 +2425,562 @@ fn escape_powershell_single_quote(s: &str) -> String {
     out
 }
 
-#[cfg(windows)]
-const PS_REMOVE_DIR_SAFE_FN: &str = r#"function Remove-DirSafe([string]$Path) {
-    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
-    try { $attrs = [IO.File]::GetAttributes($Path) } catch { return }
-    $isDir = ($attrs -band [IO.FileAttributes]::Directory) -ne 0
-    $isReparse = ($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0
-    if (-not $isDir) {
+#[cfg(any(windows, test))]
+const PS_REMOVE_DIR_SAFE_FN: &str = r#"if (-not ('LumenSafeFs' -as [type])) {
+    Microsoft.PowerShell.Utility\Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class LumenSafeFs {
+    private const uint FILE_READ_ATTRIBUTES = 0x0080;
+    private const uint FILE_WRITE_ATTRIBUTES = 0x0100;
+    private const uint DELETE = 0x00010000;
+    private const uint FILE_SHARE_ALL = 0x00000007;
+    private const uint OPEN_EXISTING = 3;
+    private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+    private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+    private const uint FILE_ATTRIBUTE_READONLY = 0x00000001;
+    private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
+    private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+    private const int FileBasicInfo = 0;
+    private const int FileDispositionInfo = 4;
+    private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILETIME {
+        public uint Low;
+        public uint High;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BY_HANDLE_FILE_INFORMATION {
+        public uint FileAttributes;
+        public FILETIME CreationTime;
+        public FILETIME LastAccessTime;
+        public FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILE_BASIC_INFO {
+        public long CreationTime;
+        public long LastAccessTime;
+        public long LastWriteTime;
+        public long ChangeTime;
+        public uint FileAttributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FILE_DISPOSITION_INFO {
+        [MarshalAs(UnmanagedType.U1)]
+        public bool DeleteFile;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(
+        IntPtr hFile,
+        out BY_HANDLE_FILE_INFORMATION lpFileInformation
+    );
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(
+        IntPtr hFile,
+        StringBuilder lpszFilePath,
+        uint cchFilePath,
+        uint dwFlags
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(
+        IntPtr hFile,
+        int FileInformationClass,
+        IntPtr lpFileInformation,
+        uint dwBufferSize
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    private static bool IsValidHandle(IntPtr h) {
+        return h != IntPtr.Zero && h != INVALID_HANDLE_VALUE;
+    }
+
+    private static string NormalizeDrivePath(string raw) {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string s = raw.Replace('/', '\\');
+        if (s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return null;
+        if (s.StartsWith(@"\\.\")) return null;
+        if (s.StartsWith(@"\\?\")) s = s.Substring(4);
+        if (s.StartsWith(@"\\")) return null;
+        if (s.Length < 3 || !char.IsLetter(s[0]) || s[1] != ':' || s[2] != '\\') return null;
+        return s.Length > 3 ? s.TrimEnd('\\') : s;
+    }
+
+    private static string WithTrailingSlash(string normalized) {
+        return normalized.EndsWith(@"\") ? normalized : normalized + @"\";
+    }
+
+    private static string GetFinalDrivePath(IntPtr handle) {
+        StringBuilder sb = new StringBuilder(1024);
+        uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+        if (len == 0) return null;
+        if (len >= sb.Capacity) {
+            sb = new StringBuilder((int)len + 1);
+            len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+            if (len == 0 || len >= sb.Capacity) return null;
+        }
+        return NormalizeDrivePath(sb.ToString());
+    }
+
+    private static bool InspectNoReparse(string path, bool requireDir, out uint attrs, out string finalPath) {
+        attrs = 0;
+        finalPath = null;
+        uint flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+        IntPtr h = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, flags, IntPtr.Zero);
+        if (!IsValidHandle(h)) return false;
         try {
-            if (($attrs -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and ($attrs -band [IO.FileAttributes]::ReadOnly) -ne 0) {
-                [IO.File]::SetAttributes($Path, ($attrs -band (-bnot [IO.FileAttributes]::ReadOnly)))
+            BY_HANDLE_FILE_INFORMATION info;
+            if (!GetFileInformationByHandle(h, out info)) return false;
+            attrs = info.FileAttributes;
+            if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+            if (requireDir && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) return false;
+            finalPath = GetFinalDrivePath(h);
+            return finalPath != null;
+        } finally {
+            CloseHandle(h);
+        }
+    }
+
+    private static bool VerifyChainInternal(string path, string trustedRoot, out string canonRootWithSlash, out string canonTarget, out uint targetAttrs) {
+        canonRootWithSlash = null;
+        canonTarget = null;
+        targetAttrs = 0;
+        string normRoot = NormalizeDrivePath(trustedRoot);
+        string normPath = NormalizeDrivePath(path);
+        if (normRoot == null || normPath == null) return false;
+
+        string rootWithSlash = WithTrailingSlash(normRoot);
+        if (!normPath.StartsWith(rootWithSlash, StringComparison.OrdinalIgnoreCase)) return false;
+        string rel = normPath.Substring(rootWithSlash.Length);
+        if (rel.Length == 0) return false;
+
+        string[] segments = rel.Split('\\');
+        foreach (string seg in segments) {
+            if (seg.Length == 0 || seg == "." || seg == "..") return false;
+        }
+
+        uint rootAttrs;
+        string canonRoot;
+        if (!InspectNoReparse(normRoot, true, out rootAttrs, out canonRoot)) return false;
+        canonRootWithSlash = WithTrailingSlash(canonRoot);
+
+        string cur = normRoot;
+        for (int i = 0; i < segments.Length; i++) {
+            cur = cur.EndsWith(@"\") ? (cur + segments[i]) : (cur + @"\" + segments[i]);
+            bool isLast = (i == segments.Length - 1);
+            uint stepAttrs;
+            string stepFinal;
+            if (!InspectNoReparse(cur, !isLast, out stepAttrs, out stepFinal)) return false;
+            if (!stepFinal.StartsWith(canonRootWithSlash, StringComparison.OrdinalIgnoreCase)) return false;
+            if (isLast) {
+                canonTarget = stepFinal;
+                targetAttrs = stepAttrs;
             }
-            [IO.File]::Delete($Path)
-        } catch {}
-        return
+        }
+        return canonTarget != null;
     }
-    if ($isReparse) {
-        try { [IO.Directory]::Delete($Path, $false) } catch {}
-        return
+
+    public static bool VerifyChainNoReparse(string path, string trustedRoot) {
+        string r, t;
+        uint a;
+        return VerifyChainInternal(path, trustedRoot, out r, out t, out a);
     }
-    try {
-        foreach ($f in [IO.Directory]::EnumerateFiles($Path)) {
+
+    private static bool ClearReadOnlyAndDeleteHandle(IntPtr h, uint attrs) {
+        if ((attrs & FILE_ATTRIBUTE_READONLY) != 0) {
+            FILE_BASIC_INFO basic = new FILE_BASIC_INFO();
+            basic.FileAttributes = attrs & ~FILE_ATTRIBUTE_READONLY;
+            int basicSize = Marshal.SizeOf(typeof(FILE_BASIC_INFO));
+            IntPtr pBasic = Marshal.AllocHGlobal(basicSize);
             try {
-                $fa = [IO.File]::GetAttributes($f)
-                if (($fa -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and ($fa -band [IO.FileAttributes]::ReadOnly) -ne 0) {
-                    [IO.File]::SetAttributes($f, ($fa -band (-bnot [IO.FileAttributes]::ReadOnly)))
+                Marshal.StructureToPtr(basic, pBasic, false);
+                if (!SetFileInformationByHandle(h, FileBasicInfo, pBasic, (uint)basicSize)) return false;
+            } finally {
+                Marshal.FreeHGlobal(pBasic);
+            }
+        }
+        FILE_DISPOSITION_INFO disp = new FILE_DISPOSITION_INFO();
+        disp.DeleteFile = true;
+        int dispSize = Marshal.SizeOf(typeof(FILE_DISPOSITION_INFO));
+        IntPtr pDisp = Marshal.AllocHGlobal(dispSize);
+        try {
+            Marshal.StructureToPtr(disp, pDisp, false);
+            return SetFileInformationByHandle(h, FileDispositionInfo, pDisp, (uint)dispSize);
+        } finally {
+            Marshal.FreeHGlobal(pDisp);
+        }
+    }
+
+    private static bool DeleteEntryByHandle(string entryPath, string canonRootWithSlash, bool expectDir) {
+        string normEntry = NormalizeDrivePath(entryPath);
+        if (normEntry == null) return false;
+        uint flags = FILE_FLAG_OPEN_REPARSE_POINT | (expectDir ? FILE_FLAG_BACKUP_SEMANTICS : 0);
+        uint access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE;
+        IntPtr h = CreateFileW(normEntry, access, FILE_SHARE_ALL, IntPtr.Zero, OPEN_EXISTING, flags, IntPtr.Zero);
+        if (!IsValidHandle(h)) return false;
+        try {
+            BY_HANDLE_FILE_INFORMATION info;
+            if (!GetFileInformationByHandle(h, out info)) return false;
+            if ((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+            bool isDir = (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (isDir != expectDir) return false;
+            string finalPath = GetFinalDrivePath(h);
+            if (finalPath == null || !finalPath.StartsWith(canonRootWithSlash, StringComparison.OrdinalIgnoreCase)) return false;
+            return ClearReadOnlyAndDeleteHandle(h, info.FileAttributes);
+        } finally {
+            CloseHandle(h);
+        }
+    }
+
+    public static bool DeleteVerifiedFile(string path, string trustedRoot) {
+        string canonRootWithSlash, canonTarget;
+        uint attrs;
+        if (!VerifyChainInternal(path, trustedRoot, out canonRootWithSlash, out canonTarget, out attrs)) return false;
+        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
+        return DeleteEntryByHandle(canonTarget, canonRootWithSlash, false);
+    }
+
+    public static bool DeleteVerifiedEmptyDir(string path, string trustedRoot) {
+        string canonRootWithSlash, canonTarget;
+        uint attrs;
+        if (!VerifyChainInternal(path, trustedRoot, out canonRootWithSlash, out canonTarget, out attrs)) return false;
+        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) return false;
+        return DeleteEntryByHandle(canonTarget, canonRootWithSlash, true);
+    }
+
+    private static bool RemoveDirRecursive(string dirPath, string canonRootWithSlash) {
+        uint dirAttrs;
+        string dirFinal;
+        if (!InspectNoReparse(dirPath, true, out dirAttrs, out dirFinal)) return false;
+        if (!dirFinal.StartsWith(canonRootWithSlash, StringComparison.OrdinalIgnoreCase)) return false;
+        try {
+            foreach (string child in Directory.EnumerateFileSystemEntries(dirFinal)) {
+                uint childAttrs;
+                string childFinal;
+                if (!InspectNoReparse(child, false, out childAttrs, out childFinal)) return false;
+                if (!childFinal.StartsWith(canonRootWithSlash, StringComparison.OrdinalIgnoreCase)) return false;
+                if ((childAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                    if (!RemoveDirRecursive(childFinal, canonRootWithSlash)) return false;
+                } else {
+                    if (!DeleteEntryByHandle(childFinal, canonRootWithSlash, false)) return false;
                 }
-                [IO.File]::Delete($f)
-            } catch {}
+            }
+        } catch {
+            return false;
         }
-    } catch {}
-    try {
-        foreach ($sub in [IO.Directory]::EnumerateDirectories($Path)) {
-            Remove-DirSafe $sub
+        return DeleteEntryByHandle(dirFinal, canonRootWithSlash, true);
+    }
+
+    public static bool RemoveTreeSafe(string path, string trustedRoot) {
+        string canonRootWithSlash, canonTarget;
+        uint attrs;
+        if (!VerifyChainInternal(path, trustedRoot, out canonRootWithSlash, out canonTarget, out attrs)) return false;
+        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            return DeleteEntryByHandle(canonTarget, canonRootWithSlash, false);
         }
-    } catch {}
-    try {
-        if (($attrs -band [IO.FileAttributes]::ReadOnly) -ne 0) {
-            [IO.File]::SetAttributes($Path, ($attrs -band (-bnot [IO.FileAttributes]::ReadOnly)))
-        }
-        [IO.Directory]::Delete($Path, $false)
-    } catch {}
+        return RemoveDirRecursive(canonTarget, canonRootWithSlash);
+    }
+}
+'@
+}
+function Test-PathNoReparse([string]$Path, [string]$TrustedRoot) {
+    return [LumenSafeFs]::VerifyChainNoReparse($Path, $TrustedRoot)
+}
+function Remove-DirSafe([string]$Path, [string]$TrustedRoot) {
+    [void][LumenSafeFs]::RemoveTreeSafe($Path, $TrustedRoot)
+}
+function Remove-FileNoReparse([string]$Path, [string]$TrustedRoot) {
+    [void][LumenSafeFs]::DeleteVerifiedFile($Path, $TrustedRoot)
+}
+function Remove-EmptyDirNoReparse([string]$Path, [string]$TrustedRoot) {
+    [void][LumenSafeFs]::DeleteVerifiedEmptyDir($Path, $TrustedRoot)
 }
 "#;
+
+#[cfg(any(windows, test))]
+fn build_is_app_running_ps_script(ps_module_path: &str) -> String {
+    format!(
+        "$env:PSModulePath = '{ps_mod}'; \
+        $curPid = [int]$env:LUMEN_CUR_PID; \
+        $curExe = $env:LUMEN_CUR_EXE; \
+        $chanExes = @($env:LUMEN_CHANNEL_EXES -split '\\|' | Microsoft.PowerShell.Core\\Where-Object {{ $_ }}); \
+        $instDirs = @($env:LUMEN_INSTALL_DIRS -split '\\|' | Microsoft.PowerShell.Core\\Where-Object {{ $_ }} | Microsoft.PowerShell.Core\\ForEach-Object {{ $_.TrimEnd('\\') + '\\' }}); \
+        $procs = CimCmdlets\\Get-CimInstance Win32_Process -Filter \"Name = 'Lumen.exe' or Name = 'lumen.exe' or Name = 'Lumen-dev.exe' or Name = 'lumen-dev.exe' or Name = 'lumen-cli.exe'\" -ErrorAction SilentlyContinue; \
+        foreach ($p in $procs) {{ \
+            if ($p.ProcessId -eq $curPid -or -not $p.ExecutablePath) {{ continue }} \
+            if ($curExe -and $p.ExecutablePath.Equals($curExe, [StringComparison]::OrdinalIgnoreCase)) {{ continue }} \
+            $isMain = $false; \
+            foreach ($n in $chanExes) {{ \
+                if ($p.Name.Equals($n, [StringComparison]::OrdinalIgnoreCase)) {{ $isMain = $true; break }} \
+            }} \
+            $isChannelCli = $false; \
+            if (-not $isMain -and $p.Name.Equals('lumen-cli.exe', [StringComparison]::OrdinalIgnoreCase)) {{ \
+                foreach ($dir in $instDirs) {{ \
+                    if ($p.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) {{ $isChannelCli = $true; break }} \
+                }} \
+            }} \
+            if ($isMain -or $isChannelCli) {{ \
+                Microsoft.PowerShell.Utility\\Write-Output \"$($p.ProcessId)|$($p.ExecutablePath)\" \
+            }} \
+        }}",
+        ps_mod = escape_powershell_single_quote(ps_module_path),
+    )
+}
+
+#[cfg(any(windows, test))]
+fn build_kill_running_app_ps_script(ps_module_path: &str) -> String {
+    format!(
+        "$env:PSModulePath = '{ps_mod}'; \
+        $curPid = [int]$env:LUMEN_CUR_PID; \
+        $curExe = $env:LUMEN_CUR_EXE; \
+        $chanExes = @($env:LUMEN_CHANNEL_EXES -split '\\|' | Microsoft.PowerShell.Core\\Where-Object {{ $_ }}); \
+        $instDirs = @($env:LUMEN_INSTALL_DIRS -split '\\|' | Microsoft.PowerShell.Core\\Where-Object {{ $_ }} | Microsoft.PowerShell.Core\\ForEach-Object {{ $_.TrimEnd('\\') + '\\' }}); \
+        $procs = CimCmdlets\\Get-CimInstance Win32_Process -Filter \"Name = 'Lumen.exe' or Name = 'lumen.exe' or Name = 'Lumen-dev.exe' or Name = 'lumen-dev.exe' or Name = 'lumen-cli.exe'\" -ErrorAction SilentlyContinue; \
+        foreach ($p in $procs) {{ \
+            if ($p.ProcessId -eq $curPid -or -not $p.ExecutablePath) {{ continue }} \
+            if ($curExe -and $p.ExecutablePath.Equals($curExe, [StringComparison]::OrdinalIgnoreCase)) {{ continue }} \
+            $isMain = $false; \
+            foreach ($n in $chanExes) {{ \
+                if ($p.Name.Equals($n, [StringComparison]::OrdinalIgnoreCase)) {{ $isMain = $true; break }} \
+            }} \
+            $isChannelCli = $false; \
+            if (-not $isMain -and $p.Name.Equals('lumen-cli.exe', [StringComparison]::OrdinalIgnoreCase)) {{ \
+                foreach ($dir in $instDirs) {{ \
+                    if ($p.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) {{ $isChannelCli = $true; break }} \
+                }} \
+            }} \
+            if ($isMain -or $isChannelCli) {{ \
+                try {{ Microsoft.PowerShell.Management\\Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }} catch {{}} \
+            }} \
+        }}",
+        ps_mod = escape_powershell_single_quote(ps_module_path),
+    )
+}
+
+#[cfg(any(windows, test))]
+fn build_create_shortcut_ps_script(ps_module_path: &str) -> String {
+    format!(
+        "$env:PSModulePath = '{ps_mod}'; \
+        $ws = Microsoft.PowerShell.Utility\\New-Object -ComObject WScript.Shell; \
+        $s = $ws.CreateShortcut($env:LUMEN_SHORTCUT_PATH); \
+        $s.TargetPath = $env:LUMEN_TARGET_EXE; \
+        $s.IconLocation = \"$($env:LUMEN_TARGET_EXE),0\"; \
+        $s.Save()",
+        ps_mod = escape_powershell_single_quote(ps_module_path),
+    )
+}
+
+#[cfg(any(windows, test))]
+fn build_elevate_script(ps_module_path: &str) -> String {
+    format!(
+        "$env:PSModulePath = '{ps_mod}'; \
+        try {{ \
+            $p = Microsoft.PowerShell.Management\\Start-Process -FilePath $env:LUMEN_PS_EXE \
+                -WindowStyle Hidden \
+                -ArgumentList @('-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', $env:LUMEN_ENCODED_CMD) \
+                -Verb RunAs -Wait -PassThru -ErrorAction Stop; \
+            if (-not $p) {{ exit 1 }} \
+            exit $p.ExitCode \
+        }} catch {{ \
+            Microsoft.PowerShell.Utility\\Write-Error $_.Exception.Message; \
+            exit 1 \
+        }}",
+        ps_mod = escape_powershell_single_quote(ps_module_path),
+    )
+}
+
+#[cfg(any(windows, test))]
+fn build_legacy_cleanup_script(
+    ps_module_path: &str,
+    win_dir: &str,
+    legacy_entries: &[(String, String)],
+    reiux_entries: &[(String, String)],
+) -> String {
+    let mut entries_ps = String::new();
+    for (dir, root) in legacy_entries {
+        entries_ps.push_str(&format!(
+            "@{{ Path = '{}'; Root = '{}' }}, ",
+            escape_powershell_single_quote(dir),
+            escape_powershell_single_quote(root),
+        ));
+    }
+    let entries_ps = entries_ps.trim_end_matches(", ");
+
+    let mut reiux_ps = String::new();
+    for (reiux_dir, root) in reiux_entries {
+        reiux_ps.push_str(&format!(
+            "@{{ Path = '{}'; Root = '{}' }}, ",
+            escape_powershell_single_quote(reiux_dir),
+            escape_powershell_single_quote(root),
+        ));
+    }
+    let reiux_ps = reiux_ps.trim_end_matches(", ");
+
+    format!(
+        r#"$env:PSModulePath = '{ps_mod}';
+$lumenTmp = $null
+$lumenTmpParent = [System.IO.Path]::Combine('{win_dir}', 'Temp')
+$origTemp = $env:TEMP
+$origTmp = $env:TMP
+try {{
+    if (-not (Microsoft.PowerShell.Management\Test-Path -LiteralPath $lumenTmpParent)) {{
+        throw "System temp directory is missing."
+    }}
+    $tpAttrs = [System.IO.File]::GetAttributes($lumenTmpParent)
+    if (($tpAttrs -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {{
+        throw "System temp directory is a reparse point."
+    }}
+    $lumenTmp = [System.IO.Path]::Combine($lumenTmpParent, ('lumen-clean-' + [System.Guid]::NewGuid().ToString('N')))
+    $sec = Microsoft.PowerShell.Utility\New-Object System.Security.AccessControl.DirectorySecurity
+    $sec.SetAccessRuleProtection($true, $false)
+    $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $prop = [System.Security.AccessControl.PropagationFlags]::None
+    $rights = [System.Security.AccessControl.FileSystemRights]::FullControl
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    foreach ($sidStr in @('S-1-5-18', 'S-1-5-32-544')) {{
+        $sid = Microsoft.PowerShell.Utility\New-Object System.Security.Principal.SecurityIdentifier($sidStr)
+        $rule = Microsoft.PowerShell.Utility\New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $rights, $inherit, $prop, $allow)
+        $sec.AddAccessRule($rule)
+    }}
+    [void][System.IO.Directory]::CreateDirectory($lumenTmp, $sec)
+    $env:TEMP = $lumenTmp
+    $env:TMP = $lumenTmp
+    {remove_dir_safe_fn}
+}} finally {{
+    $env:TEMP = $origTemp
+    $env:TMP = $origTmp
+    if ($lumenTmp -and ('LumenSafeFs' -as [type])) {{
+        Remove-DirSafe -Path $lumenTmp -TrustedRoot $lumenTmpParent
+    }}
+}}
+
+$legacyEntries = @({entries});
+foreach ($entry in $legacyEntries) {{
+    $d = $entry.Path;
+    $root = $entry.Root;
+    if ((Microsoft.PowerShell.Management\Test-Path -LiteralPath $d) -and (Test-PathNoReparse -Path $d -TrustedRoot $root)) {{
+        $dPrefix = $d.TrimEnd('\') + '\';
+        CimCmdlets\Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Microsoft.PowerShell.Core\Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dPrefix, [System.StringComparison]::OrdinalIgnoreCase) }} | Microsoft.PowerShell.Core\ForEach-Object {{ Microsoft.PowerShell.Management\Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }};
+        for ($i = 0; $i -lt 5; $i++) {{
+            Remove-DirSafe -Path $d -TrustedRoot $root;
+            if (-not (Microsoft.PowerShell.Management\Test-Path -LiteralPath $d)) {{ break }}
+            Microsoft.PowerShell.Utility\Start-Sleep -Milliseconds 400;
+        }}
+    }}
+}}
+
+$reiuxRoots = @({reiux_roots});
+foreach ($entry in $reiuxRoots) {{
+    if (Microsoft.PowerShell.Management\Test-Path -LiteralPath $entry.Path) {{
+        Remove-EmptyDirNoReparse -Path $entry.Path -TrustedRoot $entry.Root;
+    }}
+}}
+
+$regKeys = @(
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ReiuxLumen',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Reiux Lumen',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumen',
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\gotohp',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\ReiuxLumen',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Reiux Lumen',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Lumen',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\gotohp'
+);
+foreach ($reg in $regKeys) {{
+    Microsoft.PowerShell.Management\Remove-Item -LiteralPath $reg -Recurse -Force -ErrorAction SilentlyContinue;
+}}
+
+$pdata = [Environment]::GetFolderPath('CommonApplicationData');
+if ($pdata) {{
+    $sm = "$pdata\Microsoft\Windows\Start Menu\Programs";
+    $knownLnks = @(
+        "$sm\Lumen.lnk",
+        "$sm\gotohp.lnk",
+        "$sm\Reiux\Lumen.lnk",
+        "$sm\Reiux\gotohp.lnk",
+        "$sm\Reiux\Uninstall Lumen.lnk",
+        "$sm\Lumen\Lumen.lnk",
+        "$sm\Lumen\Uninstall Lumen.lnk"
+    );
+    foreach ($lnk in $knownLnks) {{
+        if (Microsoft.PowerShell.Management\Test-Path -LiteralPath $lnk) {{
+            Remove-FileNoReparse -Path $lnk -TrustedRoot $pdata;
+        }}
+    }}
+    foreach ($smDir in @("$sm\Reiux", "$sm\Lumen")) {{
+        if (Microsoft.PowerShell.Management\Test-Path -LiteralPath $smDir) {{
+            Remove-EmptyDirNoReparse -Path $smDir -TrustedRoot $pdata;
+        }}
+    }}
+}}
+$pubDesktop = [Environment]::GetFolderPath('CommonDesktopDirectory');
+if ($pubDesktop) {{
+    foreach ($lnkName in @('Lumen.lnk', 'gotohp.lnk')) {{
+        $lnkPath = "$pubDesktop\$lnkName";
+        if (Microsoft.PowerShell.Management\Test-Path -LiteralPath $lnkPath) {{
+            Remove-FileNoReparse -Path $lnkPath -TrustedRoot $pubDesktop;
+        }}
+    }}
+}}
+"#,
+        ps_mod = escape_powershell_single_quote(ps_module_path),
+        win_dir = escape_powershell_single_quote(win_dir),
+        remove_dir_safe_fn = PS_REMOVE_DIR_SAFE_FN,
+        entries = entries_ps,
+        reiux_roots = reiux_ps,
+    )
+}
+
+#[cfg(any(windows, test))]
+fn build_self_delete_script(ps_module_path: &str) -> String {
+    format!(
+        "$env:PSModulePath = '{ps_mod}';\n{remove_dir_safe_fn}\
+        for ($i = 0; $i -lt 30; $i++) {{ \
+            Microsoft.PowerShell.Utility\\Start-Sleep -Seconds 1; \
+            if ($env:LUMEN_DELETE_TARGET -and $env:LUMEN_DELETE_ROOT) {{ \
+                if ($env:LUMEN_DELETE_IS_DIR -eq '1') {{ \
+                    Remove-DirSafe -Path $env:LUMEN_DELETE_TARGET -TrustedRoot $env:LUMEN_DELETE_ROOT; \
+                }} else {{ \
+                    Remove-FileNoReparse -Path $env:LUMEN_DELETE_TARGET -TrustedRoot $env:LUMEN_DELETE_ROOT; \
+                }} \
+            }} \
+            if ($env:LUMEN_LOCAL_INSTALLER_CACHE -and $env:LUMEN_LOCAL_INSTALLER_ROOT) {{ \
+                Remove-DirSafe -Path $env:LUMEN_LOCAL_INSTALLER_CACHE -TrustedRoot $env:LUMEN_LOCAL_INSTALLER_ROOT; \
+            }} \
+            if (-not $env:LUMEN_DELETE_TARGET -or -not (Microsoft.PowerShell.Management\\Test-Path -LiteralPath $env:LUMEN_DELETE_TARGET)) {{ break }} \
+        }}",
+        ps_mod = escape_powershell_single_quote(ps_module_path),
+        remove_dir_safe_fn = PS_REMOVE_DIR_SAFE_FN,
+    )
+}
 
 #[cfg(windows)]
 fn encode_base64(bytes: &[u8]) -> String {
@@ -2271,19 +3252,16 @@ fn create_windows_shortcut(target_exe: &Path, shortcut_path: &Path) -> Result<()
     use std::process::Command;
 
     const CREATE_NO_WINDOW: u32 = 0x08000000;
-    const SCRIPT: &str = "\
-        $ws = New-Object -ComObject WScript.Shell; \
-        $s = $ws.CreateShortcut($env:LUMEN_SHORTCUT_PATH); \
-        $s.TargetPath = $env:LUMEN_TARGET_EXE; \
-        $s.IconLocation = \"$($env:LUMEN_TARGET_EXE),0\"; \
-        $s.Save()";
+    let ps_module_path = get_system_ps_module_path();
+    let script = build_create_shortcut_ps_script(&ps_module_path);
     let ps_exe = get_system_powershell()
         .ok_or_else(|| "Could not find Windows PowerShell to create a shortcut.".to_string())?;
     let output = Command::new(&ps_exe)
         .creation_flags(CREATE_NO_WINDOW)
+        .env("PSModulePath", &ps_module_path)
         .env("LUMEN_SHORTCUT_PATH", shortcut_path)
         .env("LUMEN_TARGET_EXE", target_exe)
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", SCRIPT])
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
         .output()
         .map_err(|e| format!("Could not create the shortcut: {}", e))?;
     if !output.status.success() {
@@ -2414,24 +3392,33 @@ fn remove_legacy_nsis_installation(modern_dir: Option<&Path>) -> Result<(), Stri
 
     let (trusted_root_dirs, trusted_roots) = get_trusted_program_files_roots();
 
-    let mut legacy_dirs: Vec<PathBuf> = Vec::new();
-    let mut push_verified_legacy = |candidate: &Path| {
-        if !candidate.is_dir() || is_protected_modern(candidate) {
+    let mut legacy_entries: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut push_verified_legacy = |candidate: &Path, pf_root: &Path| {
+        if !candidate.is_dir()
+            || check_not_symlink_or_reparse(pf_root).is_err()
+            || check_not_symlink_or_reparse(candidate).is_err()
+            || is_protected_modern(candidate)
+        {
             return;
         }
         if let Ok(canon) = candidate.canonicalize() {
             let clean = PathBuf::from(strip_windows_verbatim_prefix(&canon.to_string_lossy()));
-            if is_protected_modern(&clean) {
+            if check_not_symlink_or_reparse(&canon).is_err() || is_protected_modern(&clean) {
                 return;
             }
             let has_marker = has_legacy_nsis_marker(&clean);
-            if is_verified_legacy_dir_candidate(&clean.to_string_lossy(), &trusted_roots, has_marker) {
-                legacy_dirs.push(clean);
+            let clean_str = clean.to_string_lossy();
+            let root_str = pf_root.to_string_lossy();
+            let single_root = [root_str.to_string()];
+            if is_exact_legacy_program_files_subpath(&clean_str, &single_root)
+                && is_verified_legacy_dir_candidate(&clean_str, &trusted_roots, has_marker)
+            {
+                legacy_entries.push((clean, pf_root.to_path_buf()));
             }
         }
     };
 
-    // 1. Scan OS-verified Program Files folders (HKLM/system-root derived, never process env vars)
+    // 1. Scan OS-verified Program Files folders (SHGetKnownFolderPath / HKLM / system-root derived, never process env vars)
     for pf_root in &trusted_root_dirs {
         let candidates = [
             pf_root.join("Reiux").join("Lumen"),
@@ -2439,32 +3426,36 @@ fn remove_legacy_nsis_installation(modern_dir: Option<&Path>) -> Result<(), Stri
             pf_root.join("gotohp"),
         ];
         for p in &candidates {
-            push_verified_legacy(p);
+            push_verified_legacy(p, pf_root);
         }
     }
 
-    // 2. Scan HKLM, WOW6432Node, and HKCU Uninstall registry keys for legacy Go NSIS paths
-    let hives = [
-        (HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
-        (HKEY_LOCAL_MACHINE, "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
-        (HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+    // 2. Scan HKLM and WOW6432Node Uninstall registry keys ONLY (never HKCU for elevated deletion)
+    let hklm_hives = [
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        "Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
     ];
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
 
     let mut has_hklm_legacy_registry = false;
-    for (hkey, root_path) in hives {
-        let root = RegKey::predef(hkey);
-        if let Ok(uninstall_root) = root.open_subkey(root_path) {
+    for root_path in hklm_hives {
+        if let Ok(uninstall_root) = hklm.open_subkey(root_path) {
             for key_name in uninstall_root.enum_keys().filter_map(|r| r.ok()) {
                 let lower_key = key_name.to_lowercase();
-                if lower_key == "reiuxlumen" || lower_key == "reiux lumen" || lower_key == "gotohp"
-                    || (lower_key == "lumen" && hkey == HKEY_LOCAL_MACHINE)
+                if lower_key == "reiuxlumen"
+                    || lower_key == "reiux lumen"
+                    || lower_key == "gotohp"
+                    || lower_key == "lumen"
                 {
-                    if hkey == HKEY_LOCAL_MACHINE {
-                        has_hklm_legacy_registry = true;
-                    }
+                    has_hklm_legacy_registry = true;
                     if let Ok(app_key) = uninstall_root.open_subkey(&key_name) {
                         if let Some(p) = extract_dir_from_reg_key(&app_key) {
-                            push_verified_legacy(&p);
+                            for pf_root in &trusted_root_dirs {
+                                let single_root = [pf_root.to_string_lossy().to_string()];
+                                if is_exact_legacy_program_files_subpath(&p.to_string_lossy(), &single_root) {
+                                    push_verified_legacy(&p, pf_root);
+                                }
+                            }
                         }
                     }
                 }
@@ -2472,123 +3463,56 @@ fn remove_legacy_nsis_installation(modern_dir: Option<&Path>) -> Result<(), Stri
         }
     }
 
-    let sys_drive = get_os_windows_dir()
-        .to_string_lossy()
-        .chars()
-        .take(2)
-        .collect::<String>();
-    let common_appdata = PathBuf::from(format!(r"{}\ProgramData", sys_drive));
-    let start_menu_programs = common_appdata
-        .join("Microsoft")
-        .join("Windows")
-        .join("Start Menu")
-        .join("Programs");
-    let mut public_desktop_dirs = vec![PathBuf::from(format!(r"{}\Users\Public\Desktop", sys_drive))];
-    if let Ok(public_dir) = env::var("PUBLIC") {
-        let pd = PathBuf::from(public_dir).join("Desktop");
-        if !public_desktop_dirs.contains(&pd) {
-            public_desktop_dirs.push(pd);
-        }
-    }
-    let has_public_desktop_legacy = public_desktop_dirs.iter().any(|desktop| {
-        desktop.join("Lumen.lnk").is_file() || desktop.join("gotohp.lnk").is_file()
-    });
-    let has_public_legacy = start_menu_programs.join("gotohp.lnk").is_file()
-        || start_menu_programs.join("Reiux").join("Lumen.lnk").is_file()
-        || start_menu_programs.join("Lumen.lnk").is_file()
+    let has_public_desktop_legacy = get_trusted_public_desktop_dir()
+        .map(|desktop| {
+            is_regular_non_reparse_file(&desktop.join("Lumen.lnk"))
+                || is_regular_non_reparse_file(&desktop.join("gotohp.lnk"))
+        })
+        .unwrap_or(false);
+    let has_public_legacy = get_trusted_program_data_dir()
+        .map(|common_appdata| {
+            let start_menu_programs = common_appdata
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs");
+            is_regular_non_reparse_file(&start_menu_programs.join("gotohp.lnk"))
+                || is_regular_non_reparse_file(&start_menu_programs.join("Reiux").join("Lumen.lnk"))
+                || is_regular_non_reparse_file(&start_menu_programs.join("Lumen.lnk"))
+        })
+        .unwrap_or(false)
         || has_public_desktop_legacy;
 
-    if legacy_dirs.is_empty() && !has_hklm_legacy_registry && !has_public_legacy {
+    if legacy_entries.is_empty() && !has_hklm_legacy_registry && !has_public_legacy {
         cleanup_user_legacy_shortcuts_and_hkcu();
         return Ok(());
     }
 
-    legacy_dirs.sort();
-    legacy_dirs.dedup();
+    legacy_entries.sort();
+    legacy_entries.dedup();
 
     // Build elevated PowerShell script to cleanly uninstall and purge legacy Program Files & HKLM
-    let mut dir_list_ps = String::new();
-    for d in &legacy_dirs {
-        dir_list_ps.push_str(&format!("'{}', ", escape_powershell_single_quote(&d.to_string_lossy())));
-    }
-    let dir_list_ps = dir_list_ps.trim_end_matches(", ");
+    let legacy_entry_strs: Vec<(String, String)> = legacy_entries
+        .iter()
+        .map(|(d, root)| (d.to_string_lossy().to_string(), root.to_string_lossy().to_string()))
+        .collect();
+    let reiux_entry_strs: Vec<(String, String)> = trusted_root_dirs
+        .iter()
+        .map(|pf_root| {
+            (
+                pf_root.join("Reiux").to_string_lossy().to_string(),
+                pf_root.to_string_lossy().to_string(),
+            )
+        })
+        .collect();
 
-    let mut reiux_roots_ps = String::new();
-    for pf_root in &trusted_root_dirs {
-        let reiux_dir = pf_root.join("Reiux");
-        reiux_roots_ps.push_str(&format!(
-            "'{}', ",
-            escape_powershell_single_quote(&reiux_dir.to_string_lossy())
-        ));
-    }
-    let reiux_roots_ps = reiux_roots_ps.trim_end_matches(", ");
-
-    let script = format!(
-        r#"{remove_dir_safe_fn}
-$dirs = @({dirs});
-foreach ($d in $dirs) {{
-    if (Test-Path -LiteralPath $d) {{
-        $dPrefix = $d.TrimEnd('\') + '\';
-        Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {{ $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dPrefix, [System.StringComparison]::OrdinalIgnoreCase) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }};
-        for ($i = 0; $i -lt 5; $i++) {{
-            Remove-DirSafe $d;
-            if (-not (Test-Path -LiteralPath $d)) {{ break }}
-            Start-Sleep -Milliseconds 400;
-        }}
-    }}
-}}
-
-$reiuxRoots = @({reiux_roots});
-foreach ($r in $reiuxRoots) {{
-    if (Test-Path -LiteralPath $r) {{
-        try {{ [IO.Directory]::Delete($r, $false) }} catch {{}}
-    }}
-}}
-
-$regKeys = @(
-    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ReiuxLumen',
-    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Reiux Lumen',
-    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Lumen',
-    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\gotohp',
-    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\ReiuxLumen',
-    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Reiux Lumen',
-    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Lumen',
-    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\gotohp'
-);
-foreach ($reg in $regKeys) {{
-    Remove-Item -LiteralPath $reg -Recurse -Force -ErrorAction SilentlyContinue;
-}}
-
-$pdata = [Environment]::GetFolderPath('CommonApplicationData');
-if ($pdata) {{
-    $sm = "$pdata\Microsoft\Windows\Start Menu\Programs";
-    $knownLnks = @(
-        "$sm\Lumen.lnk",
-        "$sm\gotohp.lnk",
-        "$sm\Reiux\Lumen.lnk",
-        "$sm\Reiux\gotohp.lnk",
-        "$sm\Reiux\Uninstall Lumen.lnk",
-        "$sm\Lumen\Lumen.lnk",
-        "$sm\Lumen\Uninstall Lumen.lnk"
-    );
-    foreach ($lnk in $knownLnks) {{
-        Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue;
-    }}
-    foreach ($smDir in @("$sm\Reiux", "$sm\Lumen")) {{
-        if (Test-Path -LiteralPath $smDir) {{
-            try {{ [IO.Directory]::Delete($smDir, $false) }} catch {{}}
-        }}
-    }}
-}}
-$pubDesktop = [Environment]::GetFolderPath('CommonDesktopDirectory');
-if ($pubDesktop) {{
-    Remove-Item -LiteralPath "$pubDesktop\Lumen.lnk" -Force -ErrorAction SilentlyContinue;
-    Remove-Item -LiteralPath "$pubDesktop\gotohp.lnk" -Force -ErrorAction SilentlyContinue;
-}}
-"#,
-        remove_dir_safe_fn = PS_REMOVE_DIR_SAFE_FN,
-        dirs = dir_list_ps,
-        reiux_roots = reiux_roots_ps
+    let win_dir = get_os_windows_dir();
+    let ps_module_path = build_ps_module_path_from_win_dir(&win_dir.to_string_lossy());
+    let script = build_legacy_cleanup_script(
+        &ps_module_path,
+        &win_dir.to_string_lossy(),
+        &legacy_entry_strs,
+        &reiux_entry_strs,
     );
 
     // Encode script to UTF-16LE Base64 for PowerShell -EncodedCommand to avoid writing a temp script
@@ -2597,22 +3521,12 @@ if ($pubDesktop) {{
 
     let ps_path = get_system_powershell()
         .ok_or_else(|| "Could not find Windows PowerShell to remove the older install.".to_string())?;
-    const ELEVATE_SCRIPT: &str = "\
-        try { \
-            $p = Start-Process -FilePath $env:LUMEN_PS_EXE \
-                -WindowStyle Hidden \
-                -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', $env:LUMEN_ENCODED_CMD) \
-                -Verb RunAs -Wait -PassThru -ErrorAction Stop; \
-            if (-not $p) { exit 1 } \
-            exit $p.ExitCode \
-        } catch { \
-            Write-Error $_.Exception.Message; \
-            exit 1 \
-        }";
+    let elevate_script = build_elevate_script(&ps_module_path);
     let output = Command::new(&ps_path)
+        .env("PSModulePath", &ps_module_path)
         .env("LUMEN_PS_EXE", &ps_path)
         .env("LUMEN_ENCODED_CMD", &b64_encoded)
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ELEVATE_SCRIPT])
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &elevate_script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("Could not ask for administrator permission to remove the older install: {}", e))?;
@@ -2696,38 +3610,40 @@ fn schedule_self_deletion(install_dir: &Path, delete_dir: bool) {
 
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+    if check_not_symlink_or_reparse(install_dir).is_err() {
+        return;
+    }
+    let Some(delete_root) = install_dir.parent() else {
+        return;
+    };
     let target_path = if delete_dir {
         install_dir.to_path_buf()
     } else {
-        install_dir.join("uninstall.exe")
+        let exe = install_dir.join("uninstall.exe");
+        if check_not_symlink_or_reparse(&exe).is_err() {
+            return;
+        }
+        exe
     };
 
-    let local_installer = env::var("LOCALAPPDATA")
-        .map(|l| PathBuf::from(l).join("com.reiux.lumen.installer"))
+    let (local_installer_root, local_installer) = get_trusted_local_appdata_root()
+        .map(|l| {
+            let cache = l.join("com.reiux.lumen.installer");
+            (l, cache)
+        })
         .unwrap_or_default();
 
-    let script = format!(
-        "{}\
-        for ($i = 0; $i -lt 30; $i++) {{ \
-            Start-Sleep -Seconds 1; \
-            if ($env:LUMEN_DELETE_IS_DIR -eq '1') {{ \
-                Remove-DirSafe $env:LUMEN_DELETE_TARGET; \
-            }} else {{ \
-                Remove-Item -LiteralPath $env:LUMEN_DELETE_TARGET -Force -ErrorAction SilentlyContinue; \
-            }} \
-            if ($env:LUMEN_LOCAL_INSTALLER_CACHE) {{ \
-                Remove-DirSafe $env:LUMEN_LOCAL_INSTALLER_CACHE; \
-            }} \
-            if (-not (Test-Path -LiteralPath $env:LUMEN_DELETE_TARGET)) {{ break }} \
-        }}",
-        PS_REMOVE_DIR_SAFE_FN
-    );
+    let ps_module_path = get_system_ps_module_path();
+    let script = build_self_delete_script(&ps_module_path);
 
     if let Some(ps_path) = get_system_powershell() {
         let _ = Command::new(ps_path)
+            .env("PSModulePath", &ps_module_path)
             .env("LUMEN_DELETE_TARGET", &target_path)
+            .env("LUMEN_DELETE_ROOT", delete_root)
             .env("LUMEN_DELETE_IS_DIR", if delete_dir { "1" } else { "0" })
             .env("LUMEN_LOCAL_INSTALLER_CACHE", &local_installer)
+            .env("LUMEN_LOCAL_INSTALLER_ROOT", &local_installer_root)
             .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
@@ -2739,9 +3655,12 @@ fn main() {
     #[cfg(windows)]
     {
         if let Ok(appdata) = env::var("APPDATA") {
-            let legacy_roaming = PathBuf::from(appdata).join("com.reiux.lumen.installer");
-            if legacy_roaming.exists() {
-                let _ = fs::remove_dir_all(legacy_roaming);
+            let appdata_path = PathBuf::from(&appdata);
+            let legacy_roaming = appdata_path.join("com.reiux.lumen.installer");
+            if let Ok(safe_dir) = validate_path_within_root(&appdata_path, &legacy_roaming) {
+                if safe_dir.exists() {
+                    let _ = remove_config_dir_safe(&safe_dir);
+                }
             }
         }
     }
@@ -2873,6 +3792,27 @@ mod tests {
         // Reject prefix confusion where root lacks trailing boundary
         assert!(!is_verified_legacy_dir_candidate(
             r"C:\Program Files Evil\Lumen",
+            &trusted,
+            true
+        ));
+        // Reject dev-channel folders even when inside trusted roots with markers
+        assert!(!is_verified_legacy_dir_candidate(
+            r"C:\Program Files\Lumen Dev",
+            &trusted,
+            true
+        ));
+        assert!(!is_verified_legacy_dir_candidate(
+            r"C:\Program Files\lumen-dev",
+            &trusted,
+            true
+        ));
+        assert!(!is_verified_legacy_dir_candidate(
+            r"C:\Program Files\Reiux\Lumen Dev",
+            &trusted,
+            true
+        ));
+        assert!(!is_verified_legacy_dir_candidate(
+            r"C:\Program Files\Reiux\Lumen-dev",
             &trusted,
             true
         ));
@@ -3121,6 +4061,275 @@ mod tests {
             result
         );
         assert!(locked_file.exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_default_unix_install_dir_rejects_missing_or_invalid_home() {
+        let tmp_str = env::temp_dir().to_string_lossy().to_string();
+        for bad in [None, Some(""), Some("   "), Some("relative/home")] {
+            let err = default_unix_install_dir_from_home(bad)
+                .expect_err("missing/invalid HOME must return Err");
+            assert!(
+                !err.contains(&tmp_str) && !err.contains("/tmp"),
+                "error must not fall back to temp dir: {err}"
+            );
+            assert!(err.contains("HOME") && err.contains("--dir"), "unexpected error: {err}");
+        }
+        let ok = default_unix_install_dir_from_home(Some("/home/alice")).unwrap();
+        assert_eq!(
+            ok,
+            PathBuf::from("/home/alice/.local/share").join(INSTALL_DIR_NAME_UNIX)
+        );
+    }
+
+    #[test]
+    fn test_has_legacy_nsis_marker_and_legacy_subpaths() {
+        let base = env::temp_dir().join(format!("lumen_legacy_marker_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        // Generic uninstall.exe or bare wails.json must NOT qualify as a legacy Lumen marker.
+        fs::write(base.join("uninstall.exe"), b"generic").unwrap();
+        assert!(!has_legacy_nsis_marker(&base));
+        fs::write(base.join("wails.json"), b"{}").unwrap();
+        assert!(!has_legacy_nsis_marker(&base));
+
+        // Symlinked Lumen.exe must NOT qualify.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real_bin = base.join("real.exe");
+            fs::write(&real_bin, b"exe").unwrap();
+            symlink(&real_bin, base.join("Lumen.exe")).unwrap();
+            assert!(!has_legacy_nsis_marker(&base));
+            fs::remove_file(base.join("Lumen.exe")).unwrap();
+        }
+
+        // Lumen/gotohp-specific regular files qualify.
+        for marker in ["Lumen.exe", "gotohp.exe", "Uninstall Lumen.exe"] {
+            let p = base.join(marker);
+            fs::write(&p, b"exe").unwrap();
+            assert!(has_legacy_nsis_marker(&base), "expected {marker} to match");
+            fs::remove_file(&p).unwrap();
+        }
+        let _ = fs::remove_dir_all(&base);
+
+        let pf_roots = vec![
+            r"c:\program files\".to_string(),
+            r"c:\program files (x86)\".to_string(),
+        ];
+        assert!(is_exact_legacy_program_files_subpath(r"C:\Program Files\Reiux\Lumen", &pf_roots));
+        assert!(is_exact_legacy_program_files_subpath(r"C:\Program Files\Lumen", &pf_roots));
+        assert!(is_exact_legacy_program_files_subpath(r"C:\Program Files (x86)\gotohp", &pf_roots));
+        assert!(!is_exact_legacy_program_files_subpath(r"C:\Program Files\Other\Lumen", &pf_roots));
+        assert!(!is_exact_legacy_program_files_subpath(r"C:\Program Files\Lumen Dev", &pf_roots));
+        assert!(!is_exact_legacy_program_files_subpath(r"C:\Program Files\lumen-dev", &pf_roots));
+        assert!(!is_exact_legacy_program_files_subpath(
+            r"C:\Users\alice\AppData\Local\Programs\Lumen",
+            &pf_roots
+        ));
+
+        let local_root = r"C:\Users\alice\AppData\Local";
+        assert!(is_verified_user_local_legacy_dir(
+            r"C:\Users\alice\AppData\Local\Programs\Lumen",
+            local_root,
+            true
+        ));
+        assert!(is_verified_user_local_legacy_dir(
+            r"C:\Users\alice\AppData\Local\gotohp",
+            local_root,
+            true
+        ));
+        assert!(!is_verified_user_local_legacy_dir(
+            r"C:\Program Files\Lumen",
+            local_root,
+            true
+        ));
+        assert!(!is_verified_user_local_legacy_dir(
+            r"C:\Users\alice\AppData\Local\Lumen Dev",
+            local_root,
+            true
+        ));
+        assert!(!is_verified_user_local_legacy_dir(
+            r"C:\Users\alice\AppData\LocalEvil\Lumen",
+            local_root,
+            true
+        ));
+        assert!(!is_verified_user_local_legacy_dir(
+            r"C:\Users\alice\AppData\Local\Lumen",
+            local_root,
+            false
+        ));
+        assert!(!is_verified_legacy_dir_candidate(
+            r"C:\Program Files\LumenDev",
+            &pf_roots,
+            true
+        ));
+        assert!(is_under_root_boundary(
+            Path::new(r"C:\Program Files\Lumen"),
+            Path::new(r"C:\Program Files")
+        ));
+        assert!(!is_under_root_boundary(
+            Path::new(r"C:\Program Files Evil\Lumen"),
+            Path::new(r"C:\Program Files")
+        ));
+    }
+
+    #[test]
+    fn test_powershell_scripts_hardened() {
+        let ps_mod = build_ps_module_path_from_win_dir(r"C:\Windows\");
+        assert_eq!(ps_mod, r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules");
+
+        let elevate = build_elevate_script(&ps_mod);
+        let cleanup = build_legacy_cleanup_script(
+            &ps_mod,
+            r"C:\Windows",
+            &[(r"C:\Program Files\Reiux\Lumen".to_string(), r"C:\Program Files".to_string())],
+            &[(r"C:\Program Files\Reiux".to_string(), r"C:\Program Files".to_string())],
+        );
+        let running = build_is_app_running_ps_script(&ps_mod);
+        let kill = build_kill_running_app_ps_script(&ps_mod);
+        let shortcut = build_create_shortcut_ps_script(&ps_mod);
+        let self_del = build_self_delete_script(&ps_mod);
+
+        let expected_mod_assign = format!("$env:PSModulePath = '{}';", ps_mod);
+        for (name, script) in [
+            ("elevate", elevate.as_str()),
+            ("cleanup", cleanup.as_str()),
+            ("running", running.as_str()),
+            ("kill", kill.as_str()),
+            ("shortcut", shortcut.as_str()),
+            ("self_del", self_del.as_str()),
+        ] {
+            assert!(
+                script.starts_with(&expected_mod_assign),
+                "{name} must set explicit PSModulePath at the start"
+            );
+            assert!(
+                !script.contains("-ExecutionPolicy") && !script.contains("Bypass"),
+                "{name} must not pass -ExecutionPolicy Bypass"
+            );
+        }
+
+        // Verify module-qualified cmdlets across scripts
+        assert!(elevate.contains(r"Microsoft.PowerShell.Management\Start-Process"));
+        assert!(elevate.contains(r"Microsoft.PowerShell.Utility\Write-Error"));
+        assert!(cleanup.contains(r"Microsoft.PowerShell.Management\Stop-Process"));
+        assert!(cleanup.contains(r"Microsoft.PowerShell.Management\Remove-Item"));
+        assert!(cleanup.contains(r"Microsoft.PowerShell.Management\Test-Path"));
+        assert!(cleanup.contains(r"CimCmdlets\Get-CimInstance"));
+        assert!(cleanup.contains("S-1-5-18") && cleanup.contains("S-1-5-32-544"));
+        assert!(!cleanup.contains("HKCU:"));
+        assert!(running.contains(r"CimCmdlets\Get-CimInstance"));
+        assert!(running.contains(r"Microsoft.PowerShell.Utility\Write-Output"));
+        assert!(kill.contains(r"Microsoft.PowerShell.Management\Stop-Process"));
+        assert!(shortcut.contains(r"Microsoft.PowerShell.Utility\New-Object"));
+        assert!(self_del.contains(r"Microsoft.PowerShell.Management\Test-Path"));
+        assert!(self_del.contains("Remove-DirSafe -Path"));
+        assert!(self_del.contains("Remove-FileNoReparse -Path"));
+
+        // Ensure no bare unqualified cmdlet calls slipped in
+        for (name, script) in [
+            ("elevate", elevate.as_str()),
+            ("cleanup", cleanup.as_str()),
+            ("running", running.as_str()),
+            ("kill", kill.as_str()),
+            ("shortcut", shortcut.as_str()),
+            ("self_del", self_del.as_str()),
+        ] {
+            for bare in [
+                " Stop-Process ",
+                " Remove-Item ",
+                " Start-Process ",
+                " Get-CimInstance ",
+                " Test-Path ",
+                " Write-Error ",
+                " Write-Output ",
+                " New-Object ",
+                " Add-Type ",
+            ] {
+                let prefixed = format!("\\{}", bare.trim_start());
+                let stripped = script.replace(&prefixed, "");
+                assert!(
+                    !stripped.contains(bare),
+                    "{name} contains unqualified cmdlet {bare:?}"
+                );
+            }
+        }
+
+        // Verify handle-based reparse-point TOCTOU protection in PS_REMOVE_DIR_SAFE_FN
+        for required in [
+            "FILE_FLAG_OPEN_REPARSE_POINT",
+            "FILE_FLAG_BACKUP_SEMANTICS",
+            "FILE_ATTRIBUTE_REPARSE_POINT",
+            "GetFileInformationByHandle",
+            "GetFinalPathNameByHandleW",
+            "SetFileInformationByHandle",
+            "FileBasicInfo",
+            "FileDispositionInfo",
+        ] {
+            assert!(
+                PS_REMOVE_DIR_SAFE_FN.contains(required),
+                "PS_REMOVE_DIR_SAFE_FN missing {required}"
+            );
+        }
+        for forbidden in [
+            "[IO.File]::SetAttributes",
+            "[IO.File]::Delete",
+            "[IO.Directory]::Delete",
+        ] {
+            assert!(
+                !PS_REMOVE_DIR_SAFE_FN.contains(forbidden),
+                "PS_REMOVE_DIR_SAFE_FN must not use path-based {forbidden}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_validate_uninstall_boundaries_and_nested_symlink_rejection() {
+        use std::os::unix::fs::symlink;
+
+        let base = env::temp_dir().join(format!("lumen_uninstall_val_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let outside = base.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let keep_file = outside.join("keep.txt");
+        fs::write(&keep_file, b"keep").unwrap();
+
+        // Traversal / root escape rejected
+        assert!(validate_path_within_root(&root, &outside.join("keep.txt")).is_err());
+        assert!(validate_path_within_root(&root, &root.join("../outside/keep.txt")).is_err());
+        assert!(validate_path_within_root(&root, &root).is_err());
+
+        // Symlinked intermediate dir rejected
+        symlink(&outside, root.join("link_sub")).unwrap();
+        assert!(validate_path_within_root(&root, &root.join("link_sub/keep.txt")).is_err());
+
+        // Valid child inside root accepted
+        let cfg_dir = root.join("lumen");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        assert!(validate_path_within_root(&root, &cfg_dir).is_ok());
+
+        // Nested symlink inside remove_config_dir_safe must be rejected without touching target
+        symlink(&keep_file, cfg_dir.join("evil_link")).unwrap();
+        assert!(remove_config_dir_safe(&cfg_dir).is_err());
+        assert!(keep_file.exists());
+
+        // validate_uninstall_install_dir rejects non-dedicated and symlinked dirs
+        assert!(validate_uninstall_install_dir(&root, &[]).is_err());
+        let valid_dir = base.join("Lumen");
+        fs::create_dir_all(&valid_dir).unwrap();
+        assert!(validate_uninstall_install_dir(&valid_dir, &[]).is_ok());
+        let sym_lumen = base.join("Lumen-dev");
+        symlink(&valid_dir, &sym_lumen).unwrap();
+        assert!(validate_uninstall_install_dir(&sym_lumen, &[]).is_err());
 
         let _ = fs::remove_dir_all(&base);
     }

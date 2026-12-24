@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event.inputs.tag_name || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -34,19 +34,58 @@ jobs:
         shell: bash
         env:
           INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$GITHUB_REF" != "refs/heads/rust" ]]; then
+              echo "Error: workflow_dispatch releases are only allowed from refs/heads/rust (got '$GITHUB_REF')." >&2
+              exit 1
+            fi
+          fi
+
+          CARGO_VER=$(grep -m1 '^version =' crates/lumen-tauri/Cargo.toml | cut -d '"' -f2)
+          if [[ -z "$CARGO_VER" ]]; then
+            echo "Error: Failed to read version from crates/lumen-tauri/Cargo.toml." >&2
+            exit 1
+          fi
+
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           elif [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
           else
-            CARGO_VER=$(grep -m1 '^version =' crates/lumen-tauri/Cargo.toml | cut -d '"' -f2)
             TAG="v$CARGO_VER"
           fi
           if [[ ! "$TAG" =~ ^v[0-9A-Za-z._-]+$ ]] || [[ "$TAG" == *".."* ]]; then
             echo "Error: Invalid release tag '$TAG'. Expected format ^v[0-9A-Za-z._-]+$ without '..'." >&2
             exit 1
           fi
+
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            EXPECTED_TAG="v$CARGO_VER"
+            if [[ "$TAG" != "$EXPECTED_TAG" ]]; then
+              echo "Error: Dispatched tag '$TAG' does not match crates/lumen-tauri/Cargo.toml version '$EXPECTED_TAG'." >&2
+              exit 1
+            fi
+            if ! TAG_REFS=$(git ls-remote --tags origin "refs/tags/$TAG"); then
+              echo "Error: Failed to verify whether tag '$TAG' already exists on origin." >&2
+              exit 1
+            fi
+            if [[ -n "$TAG_REFS" ]]; then
+              echo "Error: Tag '$TAG' already exists on origin; workflow_dispatch cannot overwrite an existing release tag." >&2
+              exit 1
+            fi
+            if RELEASE_OUT=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" 2>&1); then
+              echo "Error: GitHub Release '$TAG' already exists; workflow_dispatch cannot overwrite a published release." >&2
+              exit 1
+            elif ! grep -qi "release not found" <<< "$RELEASE_OUT"; then
+              echo "Error: Failed to verify whether GitHub Release '$TAG' already exists: $RELEASE_OUT" >&2
+              exit 1
+            fi
+          fi
+
           VERSION="${TAG#v}"
           if [[ "$TAG" == *-* ]]; then
             IS_PRERELEASE="true"
@@ -489,8 +528,15 @@ jobs:
 
   publish:
     name: Publish GitHub Release
+    # Recommended hardening: create a protected 'release' GitHub Environment
+    # (required reviewers + deployment branch policy restricted to 'rust' / 'v*' tags)
+    # in Repository Settings -> Environments, then uncomment:
+    # environment: release
     permissions:
       contents: write
+    concurrency:
+      group: release-${{ needs.get-version.outputs.tag }}
+      cancel-in-progress: false
     needs: [get-version, build-macos, build-linux, build-windows-x64, build-windows-arm64]
     runs-on: ubuntu-latest
     steps:
