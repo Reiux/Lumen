@@ -90,11 +90,24 @@ pub fn cancel_active_sign_in(app: &AppHandle) {
     }
 }
 
+const ALLOWED_SIGNIN_HOSTS: &[&str] = &[
+    "accounts.google.com",
+    "accounts.youtube.com",
+    "myaccount.google.com",
+    "gds.google.com",
+    "accounts.gstatic.com",
+    "ssl.gstatic.com",
+    "www.gstatic.com",
+    "consent.google.com",
+    "ogs.google.com",
+];
+
 /// Navigation allowlist for the sign-in WebView:
 /// - Allow `about:blank`
-/// - Allow `https://` URLs with a valid host
-/// - Explicitly reject `tauri.localhost`, `ipc.localhost` (and their subdomains),
-///   and any non-`https` scheme (`http`, `file`, `javascript`, `data`, `tauri`, `ipc`, etc.).
+/// - Allow `https://` URLs strictly on `ALLOWED_SIGNIN_HOSTS`, default port 443,
+///   with no userinfo and a DNS hostname (no IP literals).
+/// - Reject everything else (arbitrary HTTPS domains, loopback/private IPs,
+///   non-443 ports, `tauri.localhost`, `ipc.localhost`, non-`https` schemes).
 pub(crate) fn is_allowed_signin_navigation_url(url: &Url) -> bool {
     if url.as_str().eq_ignore_ascii_case("about:blank") {
         return true;
@@ -102,19 +115,32 @@ pub(crate) fn is_allowed_signin_navigation_url(url: &Url) -> bool {
     if url.scheme() != "https" {
         return false;
     }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if lower.is_empty()
-        || lower == "tauri.localhost"
-        || lower.ends_with(".tauri.localhost")
-        || lower == "ipc.localhost"
-        || lower.ends_with(".ipc.localhost")
-    {
+    if !url.username().is_empty() || url.password().is_some() {
         return false;
     }
-    true
+    if let Some(port) = url.port() {
+        if port != 443 {
+            return false;
+        }
+    }
+    let Some(url::Host::Domain(domain)) = url.host() else {
+        return false;
+    };
+    let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    ALLOWED_SIGNIN_HOSTS.contains(&lower.as_str())
+}
+
+pub(crate) fn format_signin_window_title(url: &Url) -> String {
+    if url.as_str().eq_ignore_ascii_case("about:blank") {
+        return "Sign in with Google — Lumen".to_string();
+    }
+    match url.host_str() {
+        Some(host) if !host.is_empty() => format!("Sign in with Google — {} — Lumen", host),
+        _ => "Sign in with Google — Lumen".to_string(),
+    }
 }
 
 /// Extract a valid `oauth_token` from WebView cookies, requiring:
@@ -136,38 +162,6 @@ pub(crate) fn extract_oauth_token_from_cookies(cookies: &[Cookie<'_>]) -> Option
             }
         }
     }
-    None
-}
-
-/// Extract a valid `oauth_token` parameter from an HTTPS `accounts.google.com`
-/// redirect URL's query string or fragment, if present.
-pub(crate) fn extract_oauth_token_from_url(url: &Url) -> Option<String> {
-    if url.scheme() != "https" {
-        return None;
-    }
-    let host = url.host_str()?;
-    if !host.eq_ignore_ascii_case("accounts.google.com") {
-        return None;
-    }
-
-    for (k, v) in url.query_pairs() {
-        if k.eq_ignore_ascii_case("oauth_token") {
-            if let Ok(clean) = lumen_core::auth::normalize_oauth_token(&v) {
-                return Some(clean);
-            }
-        }
-    }
-
-    if let Some(fragment) = url.fragment() {
-        for (k, v) in url::form_urlencoded::parse(fragment.as_bytes()) {
-            if k.eq_ignore_ascii_case("oauth_token") {
-                if let Ok(clean) = lumen_core::auth::normalize_oauth_token(&v) {
-                    return Some(clean);
-                }
-            }
-        }
-    }
-
     None
 }
 
@@ -207,11 +201,11 @@ pub async fn run_webview_sign_in(app: &AppHandle, proxy: Option<&str>) -> Result
     let label = format!("google-signin-{}", session_id);
     let start_url = Url::parse(EMBEDDED_SETUP_URL).context("Invalid Google sign-in URL")?;
 
-    let url_token: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let url_token_nav = Arc::clone(&url_token);
+    let app_for_nav = app.clone();
+    let label_for_nav = label.clone();
 
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(start_url))
-        .title("Sign in with Google — Lumen")
+        .title("Sign in with Google — accounts.google.com — Lumen")
         .inner_size(500.0, 700.0)
         .min_inner_size(420.0, 560.0)
         .center()
@@ -221,17 +215,23 @@ pub async fn run_webview_sign_in(app: &AppHandle, proxy: Option<&str>) -> Result
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .on_navigation(move |nav_url| {
             if !is_allowed_signin_navigation_url(nav_url) {
+                let host_hint = nav_url.host_str().unwrap_or("");
                 tracing::warn!(
-                    "Blocked disallowed navigation in sign-in WebView: scheme={}",
-                    nav_url.scheme()
+                    "Blocked disallowed navigation in sign-in WebView: scheme={}, host={}. If enterprise SSO redirects outside Google, use external browser sign-in.",
+                    nav_url.scheme(),
+                    host_hint
                 );
+                if nav_url.scheme() == "https" {
+                    if let Some(win) = app_for_nav.get_webview_window(&label_for_nav) {
+                        let _ = win.set_title(
+                            "Blocked external redirect — use external browser sign-in — Lumen",
+                        );
+                    }
+                }
                 return false;
             }
-            if let Some(tok) = extract_oauth_token_from_url(nav_url) {
-                let mut slot = url_token_nav.lock().unwrap_or_else(|e| e.into_inner());
-                if slot.is_none() {
-                    *slot = Some(tok);
-                }
+            if let Some(win) = app_for_nav.get_webview_window(&label_for_nav) {
+                let _ = win.set_title(&format_signin_window_title(nav_url));
             }
             true
         });
@@ -281,14 +281,6 @@ pub async fn run_webview_sign_in(app: &AppHandle, proxy: Option<&str>) -> Result
     let result: Result<String> = loop {
         if cancel_token.load(Ordering::SeqCst) {
             break Err(anyhow::anyhow!("Sign-in cancelled by user."));
-        }
-
-        if let Some(tok) = url_token
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            break Ok(tok);
         }
 
         if window_closed.load(Ordering::SeqCst) || app.get_webview_window(&label).is_none() {
@@ -383,72 +375,63 @@ mod tests {
     }
 
     #[test]
-    fn extracts_oauth_token_only_from_https_accounts_google_com() {
-        let url_q = Url::parse(
-            "https://accounts.google.com/EmbeddedSetup?oauth_token=oauth2_4/test_query_token_1234",
-        )
-        .unwrap();
+    fn format_signin_window_title_shows_current_host() {
         assert_eq!(
-            extract_oauth_token_from_url(&url_q).as_deref(),
-            Some("oauth2_4/test_query_token_1234")
+            format_signin_window_title(
+                &Url::parse("https://accounts.google.com/embedded/setup/v2/android").unwrap()
+            ),
+            "Sign in with Google — accounts.google.com — Lumen"
         );
-
-        let url_f = Url::parse(
-            "https://accounts.google.com/done#foo=1&oauth_token=oauth2_4/test_frag_token_5678",
-        )
-        .unwrap();
         assert_eq!(
-            extract_oauth_token_from_url(&url_f).as_deref(),
-            Some("oauth2_4/test_frag_token_5678")
+            format_signin_window_title(&Url::parse("about:blank").unwrap()),
+            "Sign in with Google — Lumen"
         );
-
-        // Short / invalid token rejected by normalize_oauth_token
-        let url_short =
-            Url::parse("https://accounts.google.com/EmbeddedSetup?oauth_token=short").unwrap();
-        assert_eq!(extract_oauth_token_from_url(&url_short), None);
-
-        // Non-accounts Google subdomain must be rejected
-        let url_sites = Url::parse(
-            "https://sites.google.com/view/attacker?oauth_token=oauth2_4/test_query_token_1234",
-        )
-        .unwrap();
-        assert_eq!(extract_oauth_token_from_url(&url_sites), None);
-
-        let url_http = Url::parse(
-            "http://accounts.google.com/EmbeddedSetup?oauth_token=oauth2_4/test_query_token_1234",
-        )
-        .unwrap();
-        assert_eq!(extract_oauth_token_from_url(&url_http), None);
-
-        let url_evil = Url::parse(
-            "https://evilgoogle.com/?oauth_token=oauth2_4/test_query_token_1234",
-        )
-        .unwrap();
-        assert_eq!(extract_oauth_token_from_url(&url_evil), None);
     }
 
     #[test]
     fn enforces_signin_navigation_allowlist() {
-        assert!(is_allowed_signin_navigation_url(
-            &Url::parse("https://accounts.google.com/embedded/setup/v2/android").unwrap()
-        ));
-        assert!(is_allowed_signin_navigation_url(&Url::parse("about:blank").unwrap()));
+        for allowed in [
+            "https://accounts.google.com/embedded/setup/v2/android",
+            "https://accounts.google.com:443/o/oauth2/programmatic_auth",
+            "https://accounts.youtube.com/accounts/CheckConnection",
+            "https://myaccount.google.com/",
+            "https://gds.google.com/",
+            "https://accounts.gstatic.com/script.js",
+            "https://ssl.gstatic.com/accounts/ui/logo.png",
+            "https://www.gstatic.com/identity/foo.js",
+            "https://consent.google.com/",
+            "https://ogs.google.com/",
+            "about:blank",
+        ] {
+            assert!(
+                is_allowed_signin_navigation_url(&Url::parse(allowed).unwrap()),
+                "expected allowed URL: {}",
+                allowed
+            );
+        }
 
-        assert!(!is_allowed_signin_navigation_url(
-            &Url::parse("http://accounts.google.com/").unwrap()
-        ));
-        assert!(!is_allowed_signin_navigation_url(
-            &Url::parse("https://tauri.localhost/index.html").unwrap()
-        ));
-        assert!(!is_allowed_signin_navigation_url(
-            &Url::parse("https://ipc.localhost/invoke").unwrap()
-        ));
-        assert!(!is_allowed_signin_navigation_url(
-            &Url::parse("file:///etc/passwd").unwrap()
-        ));
-        assert!(!is_allowed_signin_navigation_url(
-            &Url::parse("javascript:alert(1)").unwrap()
-        ));
+        for denied in [
+            "http://accounts.google.com/",
+            "https://tauri.localhost/index.html",
+            "https://ipc.localhost/invoke",
+            "https://example.com/",
+            "https://evilgoogle.com/",
+            "https://sites.google.com/view/attacker",
+            "https://google.com/",
+            "https://accounts.google.com:8443/embedded/setup/v2/android",
+            "https://user:pass@accounts.google.com/embedded/setup/v2/android",
+            "https://127.0.0.1/",
+            "https://[::1]/",
+            "https://192.168.1.1/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            assert!(
+                !is_allowed_signin_navigation_url(&Url::parse(denied).unwrap()),
+                "expected denied URL: {}",
+                denied
+            );
+        }
     }
 
     #[test]

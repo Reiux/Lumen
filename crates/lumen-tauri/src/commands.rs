@@ -62,12 +62,14 @@ pub struct AppState {
     pub hash_cache: Option<HashCache>,
     pub backup_history: Option<BackupHistory>,
     pub album_registry: AlbumRegistry,
+    pub upload_engine: Arc<UploadEngine>,
     pub logs: Arc<std::sync::RwLock<Vec<LogEntry>>>,
     pub upload_cancel: Arc<AtomicBool>,
     pub upload_pause: Arc<AtomicBool>,
     pub scan_cancel: Arc<AtomicBool>,
     pub review_scan_cancel: Arc<AtomicBool>,
     pub is_uploading: Arc<AtomicBool>,
+    pub active_upload_accounts: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
     pub account_blocked: Arc<std::sync::RwLock<std::collections::HashMap<String, AccountBlockedEvent>>>,
     pub pending_watch_files: Arc<std::sync::Mutex<Vec<PendingUploadBatch>>>,
     pub pending_launch_files: Arc<std::sync::Mutex<Vec<String>>>,
@@ -92,6 +94,13 @@ struct AtomicFlagResetGuard(Arc<AtomicBool>);
 impl Drop for AtomicFlagResetGuard {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+struct ActiveUploadAccountsGuard(Arc<std::sync::RwLock<std::collections::HashSet<String>>>);
+impl Drop for ActiveUploadAccountsGuard {
+    fn drop(&mut self) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
 
@@ -513,22 +522,15 @@ fn is_launch_on_startup_active() -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        let autostart_dir = if let Some(xdg) = std::env::var("XDG_CONFIG_HOME")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
+        let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        if let Ok((autostart_dir, _)) =
+            resolve_linux_autostart_dir_from_env(xdg.as_deref(), home.as_deref())
         {
-            std::path::PathBuf::from(xdg).join("autostart")
-        } else if let Some(home) = std::env::var("HOME")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-        {
-            std::path::PathBuf::from(home).join(".config").join("autostart")
-        } else {
-            std::path::PathBuf::from(".config").join("autostart")
-        };
-        let desktop_file = autostart_dir.join(AUTOSTART_DESKTOP_FILENAME);
-        if desktop_file.exists() {
-            return true;
+            let desktop_file = autostart_dir.join(AUTOSTART_DESKTOP_FILENAME);
+            if desktop_file.exists() {
+                return true;
+            }
         }
     }
     false
@@ -541,11 +543,253 @@ pub fn get_launch_on_startup(_state: tauri::State<AppState>) -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn refuse_if_symlink(path: &Path) -> Result<(), String> {
-    if std::fs::symlink_metadata(path)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(format!("Refusing to overwrite symlink at {}", path.display()))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "Failed to inspect path {} before writing: {}",
+            path.display(),
+            e
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_linux_autostart_dir_from_env(
+    xdg: Option<&str>,
+    home: Option<&str>,
+) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    if let Some(raw_xdg) = xdg.map(str::trim).filter(|s| !s.is_empty()) {
+        let base = PathBuf::from(raw_xdg);
+        if !base.is_absolute() {
+            return Err(
+                "XDG_CONFIG_HOME must be an absolute path; refusing to configure Linux autostart"
+                    .to_string(),
+            );
+        }
+        let autostart = base.join("autostart");
+        return Ok((autostart.clone(), vec![base, autostart]));
+    }
+    if let Some(raw_home) = home.map(str::trim).filter(|s| !s.is_empty()) {
+        let base = PathBuf::from(raw_home);
+        if !base.is_absolute() {
+            return Err(
+                "HOME must be an absolute path; refusing to configure Linux autostart".to_string(),
+            );
+        }
+        let config_dir = base.join(".config");
+        let autostart = config_dir.join("autostart");
+        return Ok((autostart.clone(), vec![base, config_dir, autostart]));
+    }
+    Err(
+        "Neither XDG_CONFIG_HOME nor HOME is set to an absolute path; cannot configure Linux autostart"
+            .to_string(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn linux_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "m68k"
+    ))]
     {
-        return Err(format!("Refusing to overwrite symlink at {}", path.display()));
+        0x8000
+    }
+    #[cfg(not(any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "m68k"
+    )))]
+    {
+        0x20000
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn current_euid() -> u32 {
+    extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
+}
+
+#[cfg(target_os = "linux")]
+fn verify_and_optionally_create_owned_dirs(
+    dirs: &[PathBuf],
+    create_missing: bool,
+) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let uid = current_euid();
+    for dir in dirs {
+        match std::fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "Refusing to use symlinked autostart ancestor directory {}",
+                        dir.display()
+                    ));
+                }
+                if !meta.is_dir() {
+                    return Err(format!(
+                        "Autostart ancestor path {} is not a directory",
+                        dir.display()
+                    ));
+                }
+                if meta.uid() != uid {
+                    return Err(format!(
+                        "Refusing to use autostart ancestor directory {} not owned by current user",
+                        dir.display()
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !create_missing {
+                    return Ok(());
+                }
+                match std::fs::create_dir(dir) {
+                    Ok(()) => {
+                        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+                    }
+                    Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(create_err) => return Err(create_err.to_string()),
+                }
+                let meta = std::fs::symlink_metadata(dir).map_err(|err| err.to_string())?;
+                if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+                    return Err(format!(
+                        "Refusing to use unsafe autostart directory {}",
+                        dir.display()
+                    ));
+                }
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Failed to inspect autostart directory {}: {}",
+                    dir.display(),
+                    e
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn write_file_atomic_no_follow(path: &Path, content: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Target path {} has no parent directory", path.display()))?;
+    refuse_if_symlink(path)?;
+
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let pid = std::process::id();
+    let mut created: Option<(PathBuf, std::fs::File)> = None;
+    for _ in 0..32 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".lumen-autostart-{}-{}.tmp", pid, seq));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(linux_o_nofollow())
+            .open(&candidate)
+        {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let (tmp_path, mut tmp_file) = created
+        .ok_or_else(|| "Failed to allocate unique temporary autostart file".to_string())?;
+
+    let write_res = (|| -> Result<(), String> {
+        tmp_file.write_all(content).map_err(|e| e.to_string())?;
+        tmp_file.sync_all().map_err(|e| e.to_string())?;
+        drop(tmp_file);
+        refuse_if_symlink(path)?;
+        std::fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_autostart_entry(
+    xdg: Option<&str>,
+    home: Option<&str>,
+    v: bool,
+    minimized: bool,
+    launch_path_override: Option<&Path>,
+) -> Result<(), String> {
+    let (autostart_dir, ancestor_dirs) = resolve_linux_autostart_dir_from_env(xdg, home)?;
+    verify_and_optionally_create_owned_dirs(&ancestor_dirs, v)?;
+    let desktop_file = autostart_dir.join(AUTOSTART_DESKTOP_FILENAME);
+    refuse_if_symlink(&desktop_file)?;
+    if v {
+        let owned_launch_path;
+        let launch_path = match launch_path_override {
+            Some(p) => p,
+            None => {
+                owned_launch_path = resolve_linux_launch_path()?;
+                &owned_launch_path
+            }
+        };
+        let escaped_exe = launch_path
+            .to_string_lossy()
+            .chars()
+            .filter(|c| !c.is_control())
+            .fold(String::new(), |mut acc, c| {
+                match c {
+                    '\\' => acc.push_str("\\\\"),
+                    '"' => acc.push_str("\\\""),
+                    '$' => acc.push_str("\\$"),
+                    '`' => acc.push_str("\\`"),
+                    '%' => acc.push_str("%%"),
+                    other => acc.push(other),
+                }
+                acc
+            });
+        let exec_line = if minimized {
+            format!("\"{}\" --minimized", escaped_exe)
+        } else {
+            format!("\"{}\"", escaped_exe)
+        };
+        let desktop_entry = format!(
+            "[Desktop Entry]\nType=Application\nName={}\nComment={} Google Photos Backup\nExec={}\nTerminal=false\nCategories=Utility;\n",
+            STARTUP_APP_NAME, STARTUP_APP_NAME, exec_line
+        );
+        write_file_atomic_no_follow(&desktop_file, desktop_entry.as_bytes())?;
+    } else {
+        match std::fs::symlink_metadata(&desktop_file) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "Refusing to remove symlink at {}",
+                    desktop_file.display()
+                ));
+            }
+            Ok(_) => std::fs::remove_file(&desktop_file).map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
     }
     Ok(())
 }
@@ -621,52 +865,9 @@ fn apply_launch_on_startup_os(v: bool, minimized: bool) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
-        let autostart_dir = if let Some(xdg) = std::env::var("XDG_CONFIG_HOME")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-        {
-            std::path::PathBuf::from(xdg).join("autostart")
-        } else if let Some(home) = std::env::var("HOME")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-        {
-            std::path::PathBuf::from(home).join(".config").join("autostart")
-        } else {
-            std::path::PathBuf::from(".config").join("autostart")
-        };
-        let desktop_file = autostart_dir.join(AUTOSTART_DESKTOP_FILENAME);
-        refuse_if_symlink(&desktop_file)?;
-        if v {
-            std::fs::create_dir_all(&autostart_dir).map_err(|e| e.to_string())?;
-            let launch_path = resolve_linux_launch_path()?;
-            let escaped_exe = launch_path
-                .to_string_lossy()
-                .chars()
-                .filter(|c| !c.is_control())
-                .fold(String::new(), |mut acc, c| {
-                    match c {
-                        '\\' => acc.push_str("\\\\"),
-                        '"' => acc.push_str("\\\""),
-                        '$' => acc.push_str("\\$"),
-                        '`' => acc.push_str("\\`"),
-                        '%' => acc.push_str("%%"),
-                        other => acc.push(other),
-                    }
-                    acc
-                });
-            let exec_line = if minimized {
-                format!("\"{}\" --minimized", escaped_exe)
-            } else {
-                format!("\"{}\"", escaped_exe)
-            };
-            let desktop_entry = format!(
-                "[Desktop Entry]\nType=Application\nName={}\nComment={} Google Photos Backup\nExec={}\nTerminal=false\nCategories=Utility;\n",
-                STARTUP_APP_NAME, STARTUP_APP_NAME, exec_line
-            );
-            std::fs::write(&desktop_file, desktop_entry).map_err(|e| e.to_string())?;
-        } else if desktop_file.exists() {
-            std::fs::remove_file(&desktop_file).map_err(|e| e.to_string())?;
-        }
+        let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        apply_linux_autostart_entry(xdg.as_deref(), home.as_deref(), v, minimized, None)?;
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
@@ -1456,19 +1657,111 @@ fn check_account_blocked(state: &AppState, account: &str) -> Result<(), String> 
     })
 }
 
+fn purge_pending_batches_for_removed_account(
+    pending: &mut Vec<PendingUploadBatch>,
+    removed_email: &str,
+    pre_remove_cfg: &lumen_core::config::Config,
+) {
+    let target = normalize_account_key(removed_email);
+    if target.is_empty() {
+        return;
+    }
+    let removed_selected = normalize_account_key(&pre_remove_cfg.account.selected) == target;
+    let bound_removed_folders: Vec<&lumen_core::config::WatchedFolderConfig> = pre_remove_cfg
+        .preferences
+        .watched_folder_configs
+        .iter()
+        .filter(|wf| normalize_account_key(&wf.account_email) == target)
+        .collect();
+
+    pending.retain_mut(|batch| {
+        if let Some(ref acct) = batch.account_override {
+            if normalize_account_key(acct) == target {
+                return false;
+            }
+        }
+        let has_explicit_override = batch
+            .account_override
+            .as_deref()
+            .map(|a| !normalize_account_key(a).is_empty())
+            .unwrap_or(false);
+
+        if batch.is_watched {
+            batch.files.retain(|f| {
+                if let Some(matched) = find_core_watched_folder_config_in_slice(
+                    f,
+                    &pre_remove_cfg.preferences.watched_folder_configs,
+                    false,
+                ) {
+                    let matched_acct = normalize_account_key(&matched.account_email);
+                    if matched_acct == target {
+                        return false;
+                    }
+                    if matched_acct.is_empty() && !has_explicit_override && removed_selected {
+                        return false;
+                    }
+                } else if bound_removed_folders.iter().any(|wf| {
+                    path_starts_with_case_insensitive(Path::new(f), Path::new(&wf.path))
+                }) {
+                    return false;
+                }
+                true
+            });
+            if batch.files.is_empty() {
+                return false;
+            }
+        } else if !has_explicit_override && removed_selected {
+            return false;
+        }
+        true
+    });
+}
+
+fn clear_account_state_for_removed_account(
+    state: &AppState,
+    email: &str,
+    pre_remove_cfg: &lumen_core::config::Config,
+) {
+    let target = normalize_account_key(email);
+    if target.is_empty() {
+        return;
+    }
+    clear_account_blocked_for_email(state, email);
+    {
+        let mut pending = state
+            .pending_watch_files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        purge_pending_batches_for_removed_account(&mut pending, email, pre_remove_cfg);
+    }
+    state.upload_engine.invalidate_account_token(email);
+
+    let is_active_for_removed = state
+        .active_upload_accounts
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&target);
+    if is_active_for_removed && state.is_uploading.load(Ordering::SeqCst) {
+        state.upload_cancel.store(true, Ordering::SeqCst);
+        state.scan_cancel.store(true, Ordering::SeqCst);
+    }
+}
+
 #[tauri::command]
 pub fn remove_credentials(
     email: String,
     app: AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<(), String> {
+    let pre_remove_cfg = state.config_manager.get_config();
     let res = state.config_manager.remove_credential(&email);
     if res.is_ok() && !email.trim().is_empty() {
-        clear_account_blocked_for_email(&state, &email);
+        clear_account_state_for_removed_account(&state, &email, &pre_remove_cfg);
         if let Some(ref hist) = state.backup_history {
             let _ = hist.clear_history(Some(&email));
             let _ = app.emit("history:updated", ());
         }
+        sync_folder_watcher(&state);
         crate::tray::refresh_tray_state(&app);
     }
     res
@@ -1526,6 +1819,7 @@ async fn persist_validated_credential(
                 timestamp: chrono_iso(),
                 level: "WARN".to_string(),
                 category: "Auth".to_string(),
+                account_email: email.clone(),
                 user_message: Some("OS keyring unavailable; saving credentials directly to configuration file with mode 0600 permissions.".to_string()),
                 ..Default::default()
             },
@@ -1734,18 +2028,15 @@ pub fn get_log_entries(
         .collect()
 }
 
-#[tauri::command]
-pub fn get_problem_logs(state: tauri::State<AppState>) -> Vec<LogEntry> {
-    let mut out: Vec<LogEntry> = {
-        let logs = state.logs.read().unwrap_or_else(|e| e.into_inner());
-        logs.iter()
-            .rev()
-            .filter(|e| e.level == "WARN" || e.level == "ERROR")
-            .cloned()
-            .collect()
-    };
+fn build_problem_logs(logs: &[LogEntry], backup_history: Option<&BackupHistory>) -> Vec<LogEntry> {
+    let mut out: Vec<LogEntry> = logs
+        .iter()
+        .rev()
+        .filter(|e| e.level == "WARN" || e.level == "ERROR")
+        .cloned()
+        .collect();
 
-    if let Some(ref hist) = state.backup_history {
+    if let Some(hist) = backup_history {
         if let Ok(items) = hist.query_recent_problems(None, 200) {
             let mut seen: std::collections::HashSet<(String, String)> = out
                 .iter()
@@ -1756,15 +2047,32 @@ pub fn get_problem_logs(state: tauri::State<AppState>) -> Vec<LogEntry> {
                     )
                 })
                 .collect();
+            let mut run_account_cache: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
 
             for item in items {
                 let key = (item.run_id.clone(), item.file_path.clone());
                 if seen.insert(key) {
+                    let account_email = if !item.account_email.trim().is_empty() {
+                        item.account_email.trim().to_string()
+                    } else {
+                        run_account_cache
+                            .entry(item.run_id.clone())
+                            .or_insert_with(|| {
+                                hist.get_run(&item.run_id)
+                                    .ok()
+                                    .flatten()
+                                    .map(|r| r.account_email.trim().to_string())
+                                    .unwrap_or_default()
+                            })
+                            .clone()
+                    };
                     out.push(LogEntry {
                         id: format!("hist-{}", item.id),
                         timestamp: item.timestamp,
                         level: "ERROR".to_string(),
                         category: "Upload".to_string(),
+                        account_email,
                         run_id: Some(item.run_id),
                         file_name: Some(item.file_name),
                         file_path: Some(item.file_path),
@@ -1784,6 +2092,12 @@ pub fn get_problem_logs(state: tauri::State<AppState>) -> Vec<LogEntry> {
     }
 
     out
+}
+
+#[tauri::command]
+pub fn get_problem_logs(state: tauri::State<AppState>) -> Vec<LogEntry> {
+    let logs = state.logs.read().unwrap_or_else(|e| e.into_inner());
+    build_problem_logs(&logs, state.backup_history.as_ref())
 }
 
 #[tauri::command]
@@ -2261,6 +2575,46 @@ fn filter_and_group_watched_files(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn build_watched_pending_batches(
+    files: Vec<String>,
+    cfg: &lumen_core::config::Config,
+    notify_watch_detected: bool,
+    dry_run_override: Option<bool>,
+    recursive_override: Option<bool>,
+    source: &'static str,
+    fallback_account_override: Option<&str>,
+    allow_disabled_watched_folder: bool,
+) -> Vec<PendingUploadBatch> {
+    let grouped = filter_and_group_watched_files(
+        files,
+        &cfg.preferences.watched_folder_configs,
+        allow_disabled_watched_folder,
+    );
+    grouped
+        .into_iter()
+        .map(|(folder_cfg, group_files)| {
+            let resolved_account = folder_cfg
+                .as_ref()
+                .map(|fc| fc.account_email.trim())
+                .filter(|s| !s.is_empty())
+                .or_else(|| fallback_account_override.map(str::trim).filter(|s| !s.is_empty()))
+                .or_else(|| Some(cfg.account.selected.trim()).filter(|s| !s.is_empty()))
+                .map(str::to_string);
+            PendingUploadBatch {
+                files: group_files,
+                is_watched: true,
+                notify_watch_detected,
+                dry_run_override,
+                recursive_override,
+                source,
+                account_override: resolved_account,
+                allow_disabled_watched_folder,
+            }
+        })
+        .collect()
+}
+
 fn pop_next_ready_pending_batch(
     pending: &mut Vec<PendingUploadBatch>,
     cfg: &lumen_core::config::Config,
@@ -2444,21 +2798,43 @@ fn execute_upload_inner_full(
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        {
-            let mut pending = state
-                .pending_watch_files
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            pending.push(PendingUploadBatch {
+        let cfg = state.config_manager.get_config();
+        let new_batches = if is_watched {
+            build_watched_pending_batches(
                 files,
-                is_watched,
+                &cfg,
                 notify_watch_detected,
                 dry_run_override,
                 recursive_override,
                 source,
-                account_override,
+                account_override.as_deref(),
                 allow_disabled_watched_folder,
-            });
+            )
+        } else {
+            let resolved_account = account_override
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    let sel = cfg.account.selected.trim();
+                    (!sel.is_empty()).then(|| sel.to_string())
+                });
+            vec![PendingUploadBatch {
+                files,
+                is_watched: false,
+                notify_watch_detected,
+                dry_run_override,
+                recursive_override,
+                source,
+                account_override: resolved_account,
+                allow_disabled_watched_folder,
+            }]
+        };
+        if !new_batches.is_empty() {
+            let mut pending = state
+                .pending_watch_files
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.extend(new_batches);
         }
         if !state.is_uploading.load(Ordering::SeqCst) {
             drain_ready_pending_batches(&app, &state);
@@ -2488,15 +2864,24 @@ fn execute_upload_inner_full(
         files = first_files;
 
         let remaining: Vec<PendingUploadBatch> = iter
-            .map(|(_, g)| PendingUploadBatch {
-                files: g,
-                is_watched: true,
-                notify_watch_detected,
-                dry_run_override,
-                recursive_override,
-                source,
-                account_override: account_override.clone(),
-                allow_disabled_watched_folder,
+            .map(|(fc, g)| {
+                let resolved_account = fc
+                    .as_ref()
+                    .map(|c| c.account_email.trim())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| account_override.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                    .or_else(|| Some(cfg.account.selected.trim()).filter(|s| !s.is_empty()))
+                    .map(str::to_string);
+                PendingUploadBatch {
+                    files: g,
+                    is_watched: true,
+                    notify_watch_detected,
+                    dry_run_override,
+                    recursive_override,
+                    source,
+                    account_override: resolved_account,
+                    allow_disabled_watched_folder,
+                }
             })
             .collect();
         if !remaining.is_empty() {
@@ -2601,14 +2986,21 @@ fn execute_upload_inner_full(
     crate::tray::refresh_tray_state(&app);
 
     let upload_cancel_flag = state.upload_cancel.clone();
-    let upload_pause_flag = state.upload_pause.clone();
     let scan_cancel_flag = state.scan_cancel.clone();
     let is_uploading_flag = state.is_uploading.clone();
+    let active_upload_accounts = state.active_upload_accounts.clone();
+    {
+        let mut active_accts = active_upload_accounts
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        active_accts.clear();
+        active_accts.insert(normalize_account_key(&account));
+    }
+    let active_accounts_guard = ActiveUploadAccountsGuard(active_upload_accounts.clone());
     let notify_on_complete = cfg.preferences.notify_on_complete;
-    let hash_cache = state.hash_cache.clone();
     let backup_history = state.backup_history.clone();
-    let album_registry = state.album_registry.clone();
     let config_manager = state.config_manager.clone();
+    let upload_engine = state.upload_engine.clone();
     let logs = state.logs.clone();
     let log_seq = state.log_seq.clone();
     let run_id = format!(
@@ -2621,6 +3013,7 @@ fn execute_upload_inner_full(
 
     tokio::spawn(async move {
         let _upload_guard = AtomicFlagResetGuard(is_uploading_flag.clone());
+        let _active_accounts_guard = active_accounts_guard;
         // Classify work
         let path_bufs: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
         let scan_opts = ScanOptions {
@@ -2741,10 +3134,23 @@ fn execute_upload_inner_full(
             });
             if items.is_empty() {
                 let _ = app_clone.emit("uploadStop", ());
+                drop(_active_accounts_guard);
                 drop(_upload_guard);
                 crate::tray::reset_upload_progress(&app_clone);
                 spawn_drain_pending_watch_files(app_clone.clone(), state_for_drain.clone());
                 return;
+            }
+            {
+                let mut active_accts = active_upload_accounts
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                active_accts.clear();
+                for item in &items {
+                    let key = normalize_account_key(item.account_email());
+                    if !key.is_empty() {
+                        active_accts.insert(key);
+                    }
+                }
             }
         }
 
@@ -2788,14 +3194,7 @@ fn execute_upload_inner_full(
         };
 
         let config_mgr_for_events = config_manager.clone();
-
-        let engine = UploadEngine::new(
-            config_manager,
-            if cfg.preferences.use_local_hash_cache { hash_cache } else { None },
-            album_registry,
-        )
-        .with_cancelled(upload_cancel_flag.clone())
-        .with_paused(upload_pause_flag);
+        let engine = upload_engine;
 
         struct RunSummaryAccum {
             batch_started: bool,
@@ -2908,6 +3307,11 @@ fn execute_upload_inner_full(
                                 completed_bytes_sum = completed_bytes_sum.saturating_add(size_u64);
                             }
 
+                            let item_account = if res.account_email.is_empty() {
+                                run_account.clone()
+                            } else {
+                                res.account_email.clone()
+                            };
                             if let Some(ref hist) = hist_for_events {
                                 let item_status = if is_error {
                                     "FAILED"
@@ -2916,14 +3320,9 @@ fn execute_upload_inner_full(
                                 } else {
                                     "UPLOADED"
                                 };
-                                let item_account = if res.account_email.is_empty() {
-                                    run_account.clone()
-                                } else {
-                                    res.account_email.clone()
-                                };
                                 let _ = hist.record_item(&NewBackupItem {
                                     run_id: run_id.clone(),
-                                    account_email: item_account,
+                                    account_email: item_account.clone(),
                                     file_path: path_str.clone(),
                                     file_name: file_name.clone(),
                                     status: item_status.to_string(),
@@ -2973,6 +3372,7 @@ fn execute_upload_inner_full(
                                 timestamp: chrono_iso(),
                                 level: if is_error { "ERROR".to_string() } else { "INFO".to_string() },
                                 category: "Upload".to_string(),
+                                account_email: item_account,
                                 run_id: Some(run_id.clone()),
                                 file_name: Some(file_name),
                                 file_path: Some(path_str),
@@ -3142,6 +3542,7 @@ fn execute_upload_inner_full(
         }
 
         let _ = app_clone.emit("uploadStop", ());
+        drop(_active_accounts_guard);
         drop(_upload_guard);
         crate::tray::reset_upload_progress(&app_clone);
 
@@ -4116,6 +4517,85 @@ pub fn reveal_in_folder(file_path: String, app: AppHandle) -> Result<(), String>
     Err("File or parent folder no longer exists on disk".to_string())
 }
 
+fn group_retry_run_items_by_account(
+    run_meta: Option<&lumen_core::history::BackupRunRecord>,
+    failed_items: Vec<lumen_core::history::BackupItemRecord>,
+    config_manager: &ConfigManager,
+) -> Result<Vec<(String, Vec<String>)>, String> {
+    let fallback_account = run_meta
+        .map(|r| r.account_email.trim())
+        .unwrap_or("");
+    let mut order: Vec<String> = Vec::new();
+    let mut display_accounts: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut groups: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+
+    for item in failed_items {
+        let trimmed = item.file_path.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
+            continue;
+        }
+        let p = Path::new(trimmed);
+        let Ok(meta) = std::fs::symlink_metadata(p) else {
+            continue;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            continue;
+        }
+
+        let raw_account = if !item.account_email.trim().is_empty() {
+            item.account_email.trim()
+        } else {
+            fallback_account
+        };
+        if raw_account.is_empty() {
+            return Err(
+                "Cannot retry failed files: missing account email for one or more history items."
+                    .to_string(),
+            );
+        }
+        let validated_account =
+            resolve_retry_history_account_override(Some(raw_account.to_string()), config_manager)?
+                .ok_or_else(|| {
+                    "Cannot retry failed files: missing account email for one or more history items."
+                        .to_string()
+                })?;
+
+        let acct_key = normalize_account_key(&validated_account);
+        let path_key = if cfg!(any(windows, target_os = "macos")) {
+            trimmed.to_lowercase()
+        } else {
+            trimmed.to_string()
+        };
+        if seen.insert((acct_key.clone(), path_key)) {
+            if !groups.contains_key(&acct_key) {
+                order.push(acct_key.clone());
+                display_accounts.insert(acct_key.clone(), validated_account);
+                groups.insert(acct_key.clone(), Vec::new());
+            }
+            if let Some(bucket) = groups.get_mut(&acct_key) {
+                bucket.push(trimmed.to_string());
+            }
+        }
+    }
+
+    if order.is_empty() {
+        return Err("No retryable failed files found on disk for this batch".to_string());
+    }
+
+    let mut result = Vec::with_capacity(order.len());
+    for acct_key in order {
+        if let (Some(acct), Some(paths)) =
+            (display_accounts.remove(&acct_key), groups.remove(&acct_key))
+        {
+            result.push((acct, paths));
+        }
+    }
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn retry_run_failures(
     run_id: String,
@@ -4137,50 +4617,24 @@ pub async fn retry_run_failures(
     .await
     .map_err(|e| e.to_string())??;
 
-    let mut seen = std::collections::HashSet::new();
-    let mut retry_paths = Vec::new();
-    for item in failed_items {
-        let trimmed = item.file_path.trim();
-        if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
-            continue;
-        }
-        let p = Path::new(trimmed);
-        if let Ok(meta) = std::fs::symlink_metadata(p) {
-            if meta.is_file() && !meta.file_type().is_symlink() {
-                let key = if cfg!(any(windows, target_os = "macos")) {
-                    trimmed.to_lowercase()
-                } else {
-                    trimmed.to_string()
-                };
-                if seen.insert(key) {
-                    retry_paths.push(trimmed.to_string());
-                }
-            }
-        }
+    let groups =
+        group_retry_run_items_by_account(run_meta.as_ref(), failed_items, &state.config_manager)?;
+    let total_count: usize = groups.iter().map(|(_, paths)| paths.len()).sum();
+
+    for (account_email, retry_paths) in groups {
+        execute_upload_inner_with_source(
+            retry_paths,
+            app.clone(),
+            (*state).clone(),
+            false,
+            false,
+            None,
+            None,
+            "retry",
+            Some(account_email),
+        )?;
     }
-
-    if retry_paths.is_empty() {
-        return Err("No retryable failed files found on disk for this batch".to_string());
-    }
-
-    let account_override = run_meta
-        .map(|r| r.account_email)
-        .filter(|e| !e.trim().is_empty())
-        .filter(|e| state.config_manager.get_credential_for_account(Some(e)).is_ok());
-
-    let count = retry_paths.len();
-    execute_upload_inner_with_source(
-        retry_paths,
-        app,
-        (*state).clone(),
-        false,
-        false,
-        None,
-        None,
-        "retry",
-        account_override,
-    )?;
-    Ok(count)
+    Ok(total_count)
 }
 
 fn resolve_retry_history_account_override(
@@ -5030,17 +5484,27 @@ mod tests {
             lumen_core::keyring::MockKeyringProvider::new(),
         )));
         let config_manager = Arc::new(ConfigManager::new(dir.join("config.yaml"), keyring));
+        let album_registry = AlbumRegistry::in_memory();
+        let upload_cancel = Arc::new(AtomicBool::new(false));
+        let upload_pause = Arc::new(AtomicBool::new(false));
+        let upload_engine = Arc::new(
+            UploadEngine::new(config_manager.clone(), None, album_registry.clone())
+                .with_cancelled(upload_cancel.clone())
+                .with_paused(upload_pause.clone()),
+        );
         AppState {
             config_manager,
             hash_cache: None,
             backup_history: None,
-            album_registry: AlbumRegistry::in_memory(),
+            album_registry,
+            upload_engine,
             logs: Arc::new(std::sync::RwLock::new(Vec::new())),
-            upload_cancel: Arc::new(AtomicBool::new(false)),
-            upload_pause: Arc::new(AtomicBool::new(false)),
+            upload_cancel,
+            upload_pause,
             scan_cancel: Arc::new(AtomicBool::new(false)),
             review_scan_cancel: Arc::new(AtomicBool::new(false)),
             is_uploading: Arc::new(AtomicBool::new(false)),
+            active_upload_accounts: Arc::new(std::sync::RwLock::new(std::collections::HashSet::new())),
             account_blocked: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             pending_watch_files: Arc::new(std::sync::Mutex::new(Vec::new())),
             pending_launch_files: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -5380,5 +5844,384 @@ mod tests {
         let ok = run_with_cached_verified_update(&slot, |a| Ok(a.tag)).await.unwrap();
         assert_eq!(ok, "v2.3.0");
         assert!(slot.lock().unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_refuse_if_symlink_fails_closed_on_enotdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let regular_file = dir.path().join("not_a_dir");
+        std::fs::write(&regular_file, b"x").unwrap();
+        let bogus_child = regular_file.join("lumen.desktop");
+        assert!(
+            refuse_if_symlink(&bogus_child).is_err(),
+            "refuse_if_symlink must fail closed on non-NotFound errors such as ENOTDIR"
+        );
+    }
+
+    #[test]
+    fn test_account_removal_purges_matching_pending_batches_and_cancels_active_upload() {
+        let dir = tempfile::tempdir().unwrap();
+        let alice_dir = dir.path().join("alice");
+        let bob_dir = dir.path().join("bob");
+        let unbound_dir = dir.path().join("unbound");
+        std::fs::create_dir_all(&alice_dir).unwrap();
+        std::fs::create_dir_all(&bob_dir).unwrap();
+        std::fs::create_dir_all(&unbound_dir).unwrap();
+        let alice_file = alice_dir.join("a.jpg").to_string_lossy().to_string();
+        let bob_file = bob_dir.join("b.jpg").to_string_lossy().to_string();
+        let unbound_file = unbound_dir.join("u.jpg").to_string_lossy().to_string();
+
+        let state = make_test_app_state(dir.path());
+        state
+            .config_manager
+            .save_credential("alice@example.com", "Email=alice@example.com&Token=tok_a")
+            .unwrap();
+        state
+            .config_manager
+            .save_credential("bob@example.com", "Email=bob@example.com&Token=tok_b")
+            .unwrap();
+        state
+            .config_manager
+            .update(|cfg| {
+                cfg.account.selected = "alice@example.com".to_string();
+                cfg.preferences.watched_folder_configs = vec![
+                    lumen_core::config::WatchedFolderConfig {
+                        path: alice_dir.to_string_lossy().to_string(),
+                        account_email: "alice@example.com".to_string(),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                    lumen_core::config::WatchedFolderConfig {
+                        path: bob_dir.to_string_lossy().to_string(),
+                        account_email: "bob@example.com".to_string(),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                    lumen_core::config::WatchedFolderConfig {
+                        path: unbound_dir.to_string_lossy().to_string(),
+                        account_email: String::new(),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                ];
+            })
+            .unwrap();
+
+        let pre_cfg = state.config_manager.get_config();
+        let stamped = build_watched_pending_batches(
+            vec![alice_file.clone(), bob_file.clone(), unbound_file.clone()],
+            &pre_cfg,
+            true,
+            None,
+            None,
+            "watched",
+            None,
+            false,
+        );
+        assert_eq!(stamped.len(), 3);
+        assert_eq!(stamped[0].account_override.as_deref(), Some("alice@example.com"));
+        assert_eq!(stamped[1].account_override.as_deref(), Some("bob@example.com"));
+        assert_eq!(stamped[2].account_override.as_deref(), Some("alice@example.com"));
+
+        {
+            let mut pending = state.pending_watch_files.lock().unwrap();
+            pending.extend(stamped);
+            // Mixed legacy watched batch with no explicit override
+            pending.push(PendingUploadBatch {
+                files: vec![alice_file.clone(), bob_file.clone()],
+                is_watched: true,
+                notify_watch_detected: true,
+                dry_run_override: None,
+                recursive_override: None,
+                source: "watched",
+                account_override: None,
+                allow_disabled_watched_folder: false,
+            });
+            // Manual batch for bob must survive; manual batch with no override (was alice selected) must drop
+            pending.push(PendingUploadBatch {
+                files: vec![bob_file.clone()],
+                is_watched: false,
+                notify_watch_detected: false,
+                dry_run_override: None,
+                recursive_override: None,
+                source: "manual",
+                account_override: Some("BOB@example.com".to_string()),
+                allow_disabled_watched_folder: false,
+            });
+            pending.push(PendingUploadBatch {
+                files: vec![alice_file.clone()],
+                is_watched: false,
+                notify_watch_detected: false,
+                dry_run_override: None,
+                recursive_override: None,
+                source: "manual",
+                account_override: None,
+                allow_disabled_watched_folder: false,
+            });
+        }
+
+        // Simulate active upload for alice
+        state.is_uploading.store(true, Ordering::SeqCst);
+        state
+            .active_upload_accounts
+            .write()
+            .unwrap()
+            .insert("alice@example.com".to_string());
+
+        state
+            .config_manager
+            .remove_credential("ALICE@example.com")
+            .unwrap();
+        clear_account_state_for_removed_account(&state, "ALICE@example.com", &pre_cfg);
+
+        assert!(state.upload_cancel.load(Ordering::SeqCst));
+        assert!(state.scan_cancel.load(Ordering::SeqCst));
+
+        let remaining = state.pending_watch_files.lock().unwrap().clone();
+        assert_eq!(remaining.len(), 3);
+        for batch in &remaining {
+            assert_eq!(batch.files, vec![bob_file.clone()]);
+        }
+    }
+
+    #[test]
+    fn test_group_retry_run_items_by_account_groups_and_rejects_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let f1 = dir.path().join("f1.jpg");
+        let f2 = dir.path().join("f2.jpg");
+        let f3 = dir.path().join("f3.jpg");
+        std::fs::write(&f1, b"1").unwrap();
+        std::fs::write(&f2, b"2").unwrap();
+        std::fs::write(&f3, b"3").unwrap();
+
+        let keyring = Arc::new(lumen_core::keyring::KeyringStorage::new(Arc::new(
+            lumen_core::keyring::MockKeyringProvider::new(),
+        )));
+        let cfg_mgr = ConfigManager::new(dir.path().join("config.yaml"), keyring);
+        cfg_mgr
+            .save_credential("alice@example.com", "Email=alice@example.com&Token=tok_a")
+            .unwrap();
+        cfg_mgr
+            .save_credential("bob@example.com", "Email=bob@example.com&Token=tok_b")
+            .unwrap();
+
+        let run_meta = lumen_core::history::BackupRunRecord {
+            id: "run-1".to_string(),
+            account_email: "alice@example.com".to_string(),
+            album_name: String::new(),
+            source: "watched".to_string(),
+            status: "PARTIAL".to_string(),
+            total_count: 3,
+            uploaded_count: 0,
+            skipped_count: 0,
+            failed_count: 3,
+            total_bytes: 3,
+            duration_ms: 10,
+            started_at: "2026-01-01T00:00:00Z".to_string(),
+            started_at_ms: 100,
+            finished_at: "2026-01-01T00:00:01Z".to_string(),
+            finished_at_ms: 110,
+        };
+
+        let make_item = |id: i64, account: &str, path: &Path| lumen_core::history::BackupItemRecord {
+            id,
+            run_id: "run-1".to_string(),
+            account_email: account.to_string(),
+            file_path: path.to_string_lossy().to_string(),
+            file_name: path.file_name().unwrap().to_string_lossy().to_string(),
+            status: "FAILED".to_string(),
+            media_key: String::new(),
+            error_message: "boom".to_string(),
+            skip_reason: String::new(),
+            album_name: String::new(),
+            size_bytes: 1,
+            duration_ms: 1,
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            timestamp_ms: 100 + id,
+        };
+
+        // Multi-account run groups by item.account_email, falling back to run_meta only when empty
+        let grouped = group_retry_run_items_by_account(
+            Some(&run_meta),
+            vec![
+                make_item(1, "alice@example.com", &f1),
+                make_item(2, "bob@example.com", &f2),
+                make_item(3, "", &f3),
+            ],
+            &cfg_mgr,
+        )
+        .unwrap();
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].0, "alice@example.com");
+        assert_eq!(
+            grouped[0].1,
+            vec![f1.to_string_lossy().to_string(), f3.to_string_lossy().to_string()]
+        );
+        assert_eq!(grouped[1].0, "bob@example.com");
+        assert_eq!(grouped[1].1, vec![f2.to_string_lossy().to_string()]);
+
+        // Missing credentials for one account must error instead of falling back to selected
+        let err = group_retry_run_items_by_account(
+            Some(&run_meta),
+            vec![
+                make_item(1, "alice@example.com", &f1),
+                make_item(2, "ghost@example.com", &f2),
+            ],
+            &cfg_mgr,
+        );
+        assert!(err.is_err());
+
+        // Missing account on both item and run_meta must error instead of falling back to selected
+        let empty_run = lumen_core::history::BackupRunRecord {
+            account_email: String::new(),
+            ..run_meta
+        };
+        let err_empty = group_retry_run_items_by_account(
+            Some(&empty_run),
+            vec![make_item(1, "", &f1)],
+            &cfg_mgr,
+        );
+        assert!(err_empty.is_err());
+    }
+
+    #[test]
+    fn test_get_problem_logs_populates_account_email_from_item_and_run_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let hist = BackupHistory::open(&dir.path().join("history.db")).unwrap();
+        hist.start_run(&NewBackupRun {
+            id: "run-a".to_string(),
+            account_email: "runowner@example.com".to_string(),
+            album_name: String::new(),
+            source: "manual".to_string(),
+            status: "FAILED".to_string(),
+            total_count: 2,
+            total_bytes: 20,
+            started_at_ms: 1000,
+        })
+        .unwrap();
+        hist.record_item(&NewBackupItem {
+            run_id: "run-a".to_string(),
+            account_email: "direct@example.com".to_string(),
+            file_path: "/tmp/direct.jpg".to_string(),
+            file_name: "direct.jpg".to_string(),
+            status: "FAILED".to_string(),
+            media_key: String::new(),
+            error_message: "err1".to_string(),
+            skip_reason: String::new(),
+            album_name: String::new(),
+            size_bytes: 10,
+            duration_ms: 5,
+            timestamp_ms: 1001,
+        })
+        .unwrap();
+        hist.record_item(&NewBackupItem {
+            run_id: "run-a".to_string(),
+            account_email: String::new(),
+            file_path: "/tmp/fallback.jpg".to_string(),
+            file_name: "fallback.jpg".to_string(),
+            status: "FAILED".to_string(),
+            media_key: String::new(),
+            error_message: "err2".to_string(),
+            skip_reason: String::new(),
+            album_name: String::new(),
+            size_bytes: 10,
+            duration_ms: 5,
+            timestamp_ms: 1002,
+        })
+        .unwrap();
+
+        let problems = build_problem_logs(&[], Some(&hist));
+        let direct = problems
+            .iter()
+            .find(|p| p.file_name.as_deref() == Some("direct.jpg"))
+            .unwrap();
+        let fallback = problems
+            .iter()
+            .find(|p| p.file_name.as_deref() == Some("fallback.jpg"))
+            .unwrap();
+        assert_eq!(direct.account_email, "direct@example.com");
+        assert_eq!(fallback.account_email, "runowner@example.com");
+
+        let json = serde_json::to_value(direct).unwrap();
+        assert_eq!(json.get("accountEmail").and_then(|v| v.as_str()), Some("direct@example.com"));
+        let empty_json = serde_json::to_value(LogEntry::default()).unwrap();
+        assert!(empty_json.get("accountEmail").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_linux_autostart_env_validation_symlinks_and_atomic_write() {
+        // Missing or relative env vars must error (no CWD fallback)
+        assert!(resolve_linux_autostart_dir_from_env(None, None).is_err());
+        assert!(resolve_linux_autostart_dir_from_env(Some("  "), Some("")).is_err());
+        assert!(resolve_linux_autostart_dir_from_env(Some("rel/xdg"), None).is_err());
+        assert!(resolve_linux_autostart_dir_from_env(None, Some("rel/home")).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let xdg = dir.path().join("xdg");
+        std::fs::create_dir_all(&xdg).unwrap();
+        let fake_exe = dir.path().join("lumen-bin");
+        std::fs::write(&fake_exe, b"bin").unwrap();
+
+        // Valid atomic write creates desktop entry and leaves no sibling temp file
+        apply_linux_autostart_entry(
+            Some(xdg.to_str().unwrap()),
+            None,
+            true,
+            true,
+            Some(&fake_exe),
+        )
+        .unwrap();
+        let autostart = xdg.join("autostart");
+        let desktop_file = autostart.join(AUTOSTART_DESKTOP_FILENAME);
+        let content = std::fs::read_to_string(&desktop_file).unwrap();
+        assert!(content.contains("--minimized"));
+        let names: Vec<_> = std::fs::read_dir(&autostart)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec![AUTOSTART_DESKTOP_FILENAME]);
+
+        // Disable removes regular desktop entry
+        apply_linux_autostart_entry(Some(xdg.to_str().unwrap()), None, false, false, None).unwrap();
+        assert!(!desktop_file.exists());
+
+        // Symlinked desktop entry is refused on both enable and disable
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        std::os::unix::fs::symlink(&victim, &desktop_file).unwrap();
+        assert!(apply_linux_autostart_entry(
+            Some(xdg.to_str().unwrap()),
+            None,
+            true,
+            false,
+            Some(&fake_exe),
+        )
+        .is_err());
+        assert!(apply_linux_autostart_entry(
+            Some(xdg.to_str().unwrap()),
+            None,
+            false,
+            false,
+            None,
+        )
+        .is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+
+        // Symlinked ancestor dir is refused
+        let linked_xdg = dir.path().join("linked_xdg");
+        let real_xdg = dir.path().join("real_xdg");
+        std::fs::create_dir_all(&real_xdg).unwrap();
+        std::os::unix::fs::symlink(&real_xdg, &linked_xdg).unwrap();
+        assert!(apply_linux_autostart_entry(
+            Some(linked_xdg.to_str().unwrap()),
+            None,
+            true,
+            false,
+            Some(&fake_exe),
+        )
+        .is_err());
     }
 }
