@@ -61,6 +61,7 @@ interface Settings {
   skipIncompleteLivePhotos: boolean
   updateExistingPhotosToLive: boolean
   deleteFromHost: boolean
+  trashOnDelete: boolean
   disableUnsupportedFilesFilter: boolean
   setDateFromFilename: boolean
   timestampSource: TimestampSource
@@ -91,6 +92,7 @@ const settings = ref<Settings>({
   skipIncompleteLivePhotos: true,
   updateExistingPhotosToLive: false,
   deleteFromHost: false,
+  trashOnDelete: true,
   disableUnsupportedFilesFilter: false,
   setDateFromFilename: false,
   timestampSource: 'auto_metadata',
@@ -371,6 +373,7 @@ onMounted(async () => {
       skipIncompleteLivePhotos: config.skipIncompleteLivePhotos ?? true,
       updateExistingPhotosToLive: config.updateExistingPhotosToLive || false,
       deleteFromHost: config.deleteFromHost || false,
+      trashOnDelete: config.trashOnDelete ?? true,
       disableUnsupportedFilesFilter: config.disableUnsupportedFilesFilter || false,
       setDateFromFilename: config.setDateFromFilename || false,
       timestampSource: effectiveTimestampSource,
@@ -682,6 +685,15 @@ watch(() => settings.value.deleteFromHost, (newValue, oldValue) => {
     'deleteFromHost',
     () => ConfigManager.SetDeleteFromHost(newValue),
     () => { settings.value.deleteFromHost = oldValue },
+  )
+})
+
+watch(() => settings.value.trashOnDelete, (newValue, oldValue) => {
+  if (isKeySuppressed('trashOnDelete')) return
+  saveSetting(
+    'trashOnDelete',
+    () => ConfigManager.SetTrashOnDelete(newValue),
+    () => { settings.value.trashOnDelete = oldValue },
   )
 })
 
@@ -1917,26 +1929,54 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
           </div>
 
           <div class="flex flex-col gap-1">
-            <div class="m3-setting-card flex items-center justify-between gap-4 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
-              <div class="flex flex-col min-w-0 flex-1 pr-2">
-                <label
-                  for="delete-host-switch"
-                  class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
-                >
-                  {{ t('settings.deleteFromHost') }}
-                </label>
-                <span class="m3-body-medium mt-0.5">
-                  {{ t('settings.deleteFromHostSubtitle') }}
-                </span>
+            <div class="m3-setting-card flex flex-col gap-3 p-5 bg-[var(--md-sys-color-surface-container)] rounded-[var(--md-sys-shape-corner-extra-small)] first:rounded-t-[var(--md-sys-shape-corner-large-increased)] last:rounded-b-[var(--md-sys-shape-corner-large-increased)]">
+              <div class="flex items-center justify-between gap-4">
+                <div class="flex flex-col min-w-0 flex-1 pr-2">
+                  <label
+                    for="delete-host-switch"
+                    class="m3-title-medium text-[var(--md-sys-color-on-surface)] cursor-pointer"
+                  >
+                    {{ t('settings.deleteFromHost') }}
+                  </label>
+                  <span class="m3-body-medium mt-0.5">
+                    {{ t('settings.deleteFromHostSubtitle') }}
+                  </span>
+                </div>
+                <M3Switch
+                  id="delete-host-switch"
+                  v-model="settings.deleteFromHost"
+                  class="shrink-0"
+                  variant="danger"
+                  :aria-label="t('settings.deleteFromHost')"
+                  @update:model-value="onToggleDelete"
+                />
               </div>
-              <M3Switch
-                id="delete-host-switch"
-                v-model="settings.deleteFromHost"
-                class="shrink-0"
-                variant="danger"
-                :aria-label="t('settings.deleteFromHost')"
-                @update:model-value="onToggleDelete"
-              />
+
+              <!-- Sub-options when enabled (outer 20px, p-5 20px -> 8px small) -->
+              <div
+                v-if="settings.deleteFromHost"
+                class="flex flex-col gap-2 rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-surface-container-high)] p-3 mt-1"
+              >
+                <div class="flex items-center justify-between gap-3">
+                  <div class="flex flex-col min-w-0 flex-1 pr-2">
+                    <label
+                      for="trash-on-delete-switch"
+                      class="m3-body-large text-[var(--md-sys-color-on-surface)] cursor-pointer"
+                    >
+                      {{ t('settings.trashOnDelete') }}
+                    </label>
+                    <span class="m3-body-small text-[var(--md-sys-color-on-surface-variant)] mt-0.5">
+                      {{ t('settings.trashOnDeleteSubtitle') }}
+                    </span>
+                  </div>
+                  <M3Switch
+                    id="trash-on-delete-switch"
+                    v-model="settings.trashOnDelete"
+                    class="shrink-0"
+                    :aria-label="t('settings.trashOnDelete')"
+                  />
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1966,10 +2006,10 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               <M3Shape
                 name="soft-boom"
                 :size="56"
-                tone="error"
+                :tone="settings.trashOnDelete ? 'warning' : 'error'"
               >
                 <M3Icon
-                  name="delete_forever"
+                  :name="settings.trashOnDelete ? 'recycling' : 'delete_forever'"
                   :size="28"
                   :filled="true"
                 />
@@ -1990,17 +2030,27 @@ watch(() => settings.value.dryRun, (newValue, oldValue) => {
               </div>
             </div>
 
-            <!-- Tonal Error Warning Callout -->
+            <!-- Tonal Warning/Error Callout -->
             <div class="m3-dialog-body flex-1 min-h-0 px-6 py-2 overflow-y-auto">
-              <div class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-medium)] bg-[var(--md-sys-color-error-container)] px-4 py-3.5 text-[var(--md-sys-color-on-error-container)]">
+              <div
+                class="flex items-start gap-3 rounded-[var(--md-sys-shape-corner-medium)] px-4 py-3.5"
+                :class="settings.trashOnDelete
+                  ? 'bg-[var(--md-sys-color-warning-container)] text-[var(--md-sys-color-on-warning-container)]'
+                  : 'bg-[var(--md-sys-color-error-container)] text-[var(--md-sys-color-on-error-container)]'"
+              >
                 <M3Icon
-                  name="warning"
+                  :name="settings.trashOnDelete ? 'recycling' : 'warning'"
                   :filled="true"
                   :size="20"
                   class="shrink-0 mt-0.5"
                 />
-                <p class="m3-body-medium leading-snug !text-[var(--md-sys-color-on-error-container)]">
-                  {{ t('settings.deleteConfirmP2') }}
+                <p
+                  class="m3-body-medium leading-snug"
+                  :class="settings.trashOnDelete
+                    ? '!text-[var(--md-sys-color-on-warning-container)]'
+                    : '!text-[var(--md-sys-color-on-error-container)]'"
+                >
+                  {{ settings.trashOnDelete ? t('settings.deleteConfirmP2Trash') : t('settings.deleteConfirmP2') }}
                 </p>
               </div>
             </div>

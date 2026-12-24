@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -212,6 +213,7 @@ pub struct TokenManager {
     account_email: String,
     inner: Arc<RwLock<TokenState>>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    revoked: Arc<AtomicBool>,
 }
 
 struct TokenState {
@@ -228,7 +230,12 @@ impl TokenManager {
                 expires_at: UNIX_EPOCH,
             })),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            revoked: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn is_revoked(&self) -> bool {
+        self.revoked.load(Ordering::SeqCst)
     }
 
     pub fn refresh_lock(&self) -> &Arc<tokio::sync::Mutex<()>> {
@@ -240,6 +247,9 @@ impl TokenManager {
     }
 
     pub fn get_cached_token(&self) -> Option<String> {
+        if self.is_revoked() {
+            return None;
+        }
         let state = self.inner.read().ok()?;
         if state.access_token.is_empty() {
             return None;
@@ -255,6 +265,9 @@ impl TokenManager {
 
     pub fn set_token(&self, token: String, expires_in: Duration) {
         if let Ok(mut state) = self.inner.write() {
+            if self.revoked.load(Ordering::SeqCst) {
+                return;
+            }
             state.access_token = token;
             state.expires_at = SystemTime::now()
                 .checked_add(expires_in)
@@ -271,6 +284,12 @@ impl TokenManager {
             state.access_token.clear();
             state.expires_at = UNIX_EPOCH;
         }
+    }
+
+    /// Invalidates all cached auth state for this account unconditionally and marks it revoked.
+    pub fn invalidate_all(&self) {
+        self.revoked.store(true, Ordering::SeqCst);
+        self.invalidate();
     }
 
     /// Invalidates the cached token only if it still equals `token`, preventing a stale
@@ -324,6 +343,29 @@ mod tests {
 
         // Token with 2 minutes expiry (< 5 min margin) should be treated as expired
         tm.set_token("token_short".to_string(), Duration::from_secs(120));
+        assert!(tm.get_cached_token().is_none());
+    }
+
+    #[test]
+    fn test_token_manager_invalidate_all_revokes_clones_and_blocks_set_token() {
+        let tm = TokenManager::new("revoked@example.com");
+        let clone = tm.clone();
+        assert!(!tm.is_revoked());
+        assert!(!clone.is_revoked());
+
+        tm.set_token("active_token".to_string(), Duration::from_secs(3600));
+        assert_eq!(clone.get_cached_token().as_deref(), Some("active_token"));
+
+        tm.invalidate_all();
+        assert!(tm.is_revoked());
+        assert!(clone.is_revoked());
+        assert!(tm.get_cached_token().is_none());
+        assert!(clone.get_cached_token().is_none());
+
+        // Subsequent set_token on any clone must be a no-op
+        clone.set_token("resurrected_token".to_string(), Duration::from_secs(3600));
+        assert!(clone.is_revoked());
+        assert!(clone.get_cached_token().is_none());
         assert!(tm.get_cached_token().is_none());
     }
 }

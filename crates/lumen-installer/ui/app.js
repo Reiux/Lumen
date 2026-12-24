@@ -16,7 +16,7 @@ let installedTargetDir = "";
 
 function formatDisplayVer(ver) {
   const cleaned = (ver || '').trim().replace(/^v/i, '');
-  return cleaned ? `v${cleaned}` : 'v2.2.0';
+  return cleaned ? `v${cleaned}` : 'v2.2.1';
 }
 
 function setButtonLabel(btn, text) {

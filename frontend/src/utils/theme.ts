@@ -606,24 +606,34 @@ export async function setMatugenEnabled(enabled: boolean) {
   }
 
   if (enabled) {
-    const colors = await tauriInvoke<Record<string, string>>('get_matugen_colors', {
-      dark: resolvedIsDark.value,
-    })
-    if (reqSeq !== matugenRequestSeq || !isMatugenActive.value) {
-      return
-    }
-    if (colors && Object.keys(colors).length > 0) {
-      matugenColors.value = colors
-      applyMatugenColorsOrSeed(colors)
-    } else if (matugenColors.value && Object.keys(matugenColors.value).length > 0) {
-      applyMatugenColorsOrSeed(matugenColors.value)
-    } else {
-      isMatugenActive.value = false
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(THEME_MODE_STORAGE_KEY, 'preset')
+    try {
+      const colors = await tauriInvoke<Record<string, string>>('get_matugen_colors', {
+        dark: resolvedIsDark.value,
+      })
+      if (reqSeq !== matugenRequestSeq || !isMatugenActive.value) {
+        return
       }
-      applyTheme(currentThemeSeed.value, currentPaletteVariant.value, resolvedIsDark.value)
+      if (colors && Object.keys(colors).length > 0) {
+        matugenColors.value = colors
+        applyMatugenColorsOrSeed(colors)
+        return
+      }
+      if (matugenColors.value && Object.keys(matugenColors.value).length > 0) {
+        applyMatugenColorsOrSeed(matugenColors.value)
+        return
+      }
+    } catch (err) {
+      console.debug('Failed to fetch matugen colors:', err)
+      if (reqSeq !== matugenRequestSeq) {
+        return
+      }
     }
+    isMatugenActive.value = false
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(THEME_MODE_STORAGE_KEY, 'preset')
+    }
+    clearMatugenInlineOverrides()
+    applyTheme(currentThemeSeed.value, currentPaletteVariant.value, resolvedIsDark.value)
   } else {
     clearMatugenInlineOverrides()
     applyTheme(currentThemeSeed.value, currentPaletteVariant.value, resolvedIsDark.value)
@@ -766,10 +776,12 @@ export async function initTheme() {
       // Wire live wallpaper / color change listener (re-fetch for active light/dark mode)
       Events.On('matugen:colors-changed', async (event: { data: Record<string, string> }) => {
         if (!event || !event.data) return
+        const reqSeq = ++matugenRequestSeq
         try {
           const modeColors = await tauriInvoke<Record<string, string>>('get_matugen_colors', {
             dark: resolvedIsDark.value,
           })
+          if (reqSeq !== matugenRequestSeq) return
           if (modeColors && Object.keys(modeColors).length > 0) {
             matugenColors.value = modeColors
             if (isMatugenActive.value) {
@@ -778,8 +790,10 @@ export async function initTheme() {
             return
           }
         } catch {
+          if (reqSeq !== matugenRequestSeq) return
           // Fall through to event.data
         }
+        if (reqSeq !== matugenRequestSeq) return
         matugenColors.value = event.data
         if (isMatugenActive.value) {
           applyMatugenColorsOrSeed(event.data)

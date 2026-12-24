@@ -64,6 +64,7 @@ let mockUpdateDownloadCancelled = false;
 let mockOnboardingCompleted =
   typeof localStorage !== 'undefined' && localStorage.getItem('lumen_onboarding_completed') === 'true';
 let mockTimestampSource: 'auto_metadata' | 'filename_only' | 'file_mtime' = 'auto_metadata';
+let mockTrashOnDelete = true;
 
 function parseMockAlbumKey(input: string): string {
   const trimmed = input.trim();
@@ -160,10 +161,10 @@ export const ConfigManager = {
       const res = await tauriInvoke('check_for_updates', { manual });
       return $models.UpdateInfo.createFrom(res);
     }
-    const fallbackVer = import.meta.env.DEV ? '2.2.0-dev' : '2.2.0';
+    const fallbackVer = import.meta.env.DEV ? '2.2.1-dev' : '2.2.1';
     return new $models.UpdateInfo({
       currentVersion: fallbackVer,
-      latestVersion: '2.2.0',
+      latestVersion: '2.2.1',
       hasUpdate: false,
       releaseUrl: 'https://github.com/Reiux/Lumen/releases/latest',
       releaseNotes: '',
@@ -291,7 +292,7 @@ export const ConfigManager = {
   },
 
   async GetAppVersion(): Promise<string> {
-    const fallbackVer = import.meta.env.DEV ? '2.2.0-dev' : '2.2.0';
+    const fallbackVer = import.meta.env.DEV ? '2.2.1-dev' : '2.2.1';
     if (hasTauri()) {
       return (await tauriInvoke<string>('get_app_version')) || fallbackVer;
     }
@@ -373,6 +374,7 @@ export const ConfigManager = {
     return new $models.Preferences({
       onboardingCompleted: mockOnboardingCompleted,
       timestampSource: mockTimestampSource,
+      trashOnDelete: mockTrashOnDelete,
     });
   },
 
@@ -542,6 +544,21 @@ export const ConfigManager = {
     if (hasTauri()) {
       return tauriInvoke('set_delete_from_host', { deleteFromHost });
     }
+  },
+
+  async GetTrashOnDelete(): Promise<boolean> {
+    if (hasTauri()) {
+      const res = await tauriInvoke<boolean>('get_trash_on_delete');
+      return res ?? true;
+    }
+    return mockTrashOnDelete;
+  },
+
+  async SetTrashOnDelete(enabled: boolean): Promise<void> {
+    if (hasTauri()) {
+      return tauriInvoke('set_trash_on_delete', { enabled });
+    }
+    mockTrashOnDelete = enabled;
   },
 
   async SetDisableUnsupportedFilesFilter(disableUnsupportedFilesFilter: boolean): Promise<void> {
@@ -862,9 +879,12 @@ export const ConfigManager = {
     return failed.items.length;
   },
 
-  async RetryHistoryItem(filePath: string): Promise<void> {
+  async RetryHistoryItem(filePath: string, accountEmail?: string): Promise<void> {
     if (hasTauri()) {
-      return tauriInvoke('retry_history_item', { filePath });
+      return tauriInvoke('retry_history_item', {
+        filePath,
+        accountEmail: accountEmail || null,
+      });
     }
   },
 
@@ -1202,7 +1222,7 @@ export const ConfigManager = {
       action: 'restarting',
       shouldExit: false,
       message: 'Update verified and prepared (mock mode).',
-      targetPath: '/tmp/Lumen-2.2.0-x86_64.AppImage',
+      targetPath: '/tmp/Lumen-2.2.1-x86_64.AppImage',
     };
   },
 

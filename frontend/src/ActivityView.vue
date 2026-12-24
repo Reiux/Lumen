@@ -324,11 +324,28 @@ async function handleRetryRun(runId: string) {
   }
 }
 
-async function handleRetryItem(filePath: string, displayName?: string) {
+function resolveProblemAccount(prob: LogEntry): string {
+  const direct = prob.accountEmail?.trim()
+  if (direct) return direct
+  if (!prob.runId) return ''
+  return runs.value.find((r) => r.id === prob.runId)?.accountEmail?.trim() || ''
+}
+
+async function handleRetryProblem(prob: LogEntry) {
+  if (!prob.filePath || retryingPath.value) return
+  const accountEmail = resolveProblemAccount(prob)
+  if (!accountEmail) {
+    toast.warning(t('activity.retryMissingAccount'))
+    return
+  }
+  await handleRetryItem(prob.filePath, prob.fileName, accountEmail)
+}
+
+async function handleRetryItem(filePath: string, displayName?: string, accountEmail?: string) {
   if (!filePath || retryingPath.value) return
   retryingPath.value = filePath
   try {
-    await ConfigManager.RetryHistoryItem(filePath)
+    await ConfigManager.RetryHistoryItem(filePath, accountEmail)
     toast.success(t('activity.toastRetryItemStarted', { name: displayName || basenameFromPath(filePath) }))
     emit('retry-started')
   } catch (err) {
@@ -724,6 +741,13 @@ defineExpose({
                   >
                     {{ prob.fileName || prob.category || t('activity.notice') }}
                   </span>
+                  <span
+                    v-if="prob.accountEmail"
+                    class="inline-flex items-center rounded-full bg-[var(--md-sys-color-surface-container-highest)] px-2.5 py-0.5 m3-label-small text-[var(--md-sys-color-on-surface-variant)] max-w-[240px] truncate"
+                    :title="prob.accountEmail"
+                  >
+                    {{ prob.accountEmail }}
+                  </span>
                 </div>
                 <span class="m3-body-medium shrink-0 whitespace-nowrap">
                   {{ prob.timestamp ? new Date(prob.timestamp).toLocaleTimeString() : '' }}
@@ -770,7 +794,7 @@ defineExpose({
                     icon="refresh"
                     :loading="retryingPath === prob.filePath"
                     :aria-label="t('activity.retryItemAria', { name: prob.fileName || basenameFromPath(prob.filePath) })"
-                    @click="handleRetryItem(prob.filePath, prob.fileName)"
+                    @click="handleRetryProblem(prob)"
                   >
                     <span>{{ t('activity.retryItem') }}</span>
                   </M3Button>
@@ -1067,7 +1091,7 @@ defineExpose({
                               icon="refresh"
                               :loading="retryingPath === item.filePath"
                               :aria-label="t('activity.retryItemAria', { name: item.fileName || basenameFromPath(item.filePath) })"
-                              @click="handleRetryItem(item.filePath, item.fileName)"
+                              @click="handleRetryItem(item.filePath, item.fileName, item.accountEmail)"
                             >
                               <span>{{ t('activity.retryItem') }}</span>
                             </M3Button>

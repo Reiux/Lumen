@@ -325,6 +325,14 @@ export function SetDeleteFromHost(deleteFromHost: boolean): $CancellablePromise<
     return $Call.ByID(3351995250, deleteFromHost);
 }
 
+export function GetTrashOnDelete(): $CancellablePromise<boolean> {
+    return $Call.ByID(9999999944);
+}
+
+export function SetTrashOnDelete(enabled: boolean): $CancellablePromise<void> {
+    return $Call.ByID(9999999945, enabled);
+}
+
 export function SetDisableUnsupportedFilesFilter(disableUnsupportedFilesFilter: boolean): $CancellablePromise<void> {
     return $Call.ByID(523767289, disableUnsupportedFilesFilter);
 }
@@ -547,8 +555,8 @@ export function RetryRunFailures(runId: string): $CancellablePromise<number> {
     return $Call.ByID(9999999921, runId);
 }
 
-export function RetryHistoryItem(filePath: string): $CancellablePromise<void> {
-    return $Call.ByID(9999999922, filePath);
+export function RetryHistoryItem(filePath: string, accountEmail?: string): $CancellablePromise<void> {
+    return $Call.ByID(9999999922, filePath, accountEmail);
 }
 
 export function GetTrackedAlbums(account?: string): $CancellablePromise<TrackedAlbum[]> {

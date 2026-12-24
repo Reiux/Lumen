@@ -8,11 +8,14 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+#[cfg(not(unix))]
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
+#[cfg(not(unix))]
 use tokio_tungstenite::connect_async;
+#[cfg(not(unix))]
 use tokio_tungstenite::tungstenite::Message;
 
 struct ActiveBrowserSession {
@@ -387,10 +390,231 @@ async fn terminate_child_async(mut child: Child) {
     .await;
 }
 
+const EMBEDDED_SETUP_URL: &str = "https://accounts.google.com/embedded/setup/v2/android";
+
+fn build_chromium_launch_args(user_data_dir: &Path, proxy_arg: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        format!("--user-data-dir={}", user_data_dir.display()),
+    ];
+    #[cfg(unix)]
+    {
+        args.push("--remote-debugging-pipe".to_string());
+    }
+    #[cfg(not(unix))]
+    {
+        args.push("--remote-debugging-address=127.0.0.1".to_string());
+        args.push("--remote-debugging-port=0".to_string());
+    }
+    args.push("--no-first-run".to_string());
+    args.push("--no-default-browser-check".to_string());
+    if let Some(arg) = proxy_arg {
+        args.push(arg.to_string());
+    }
+    args.push(EMBEDDED_SETUP_URL.to_string());
+    args
+}
+
+#[cfg(any(unix, test))]
+const MAX_CDP_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(any(unix, test))]
+fn write_cdp_pipe_frame<W: std::io::Write>(writer: &mut W, json: &str) -> Result<()> {
+    if json.as_bytes().contains(&0) {
+        bail!("CDP pipe frame must not contain embedded NUL bytes");
+    }
+    writer
+        .write_all(json.as_bytes())
+        .context("Failed to write CDP request frame")?;
+    writer
+        .write_all(&[0u8])
+        .context("Failed to write CDP frame terminator")?;
+    writer.flush().context("Failed to flush CDP pipe")?;
+    Ok(())
+}
+
+#[cfg(any(unix, test))]
+#[derive(Default)]
+struct CdpPipeDecoder {
+    buf: Vec<u8>,
+    ready: std::collections::VecDeque<String>,
+}
+
+#[cfg(any(unix, test))]
+impl CdpPipeDecoder {
+    fn push_chunk(&mut self, chunk: &[u8]) -> Result<()> {
+        let mut rest = chunk;
+        while let Some(pos) = rest.iter().position(|&b| b == 0) {
+            let segment = &rest[..pos];
+            if self.buf.len().saturating_add(segment.len()) > MAX_CDP_FRAME_BYTES {
+                bail!("CDP pipe frame exceeded maximum allowed size");
+            }
+            let frame_bytes = if self.buf.is_empty() {
+                segment.to_vec()
+            } else {
+                let mut combined = std::mem::take(&mut self.buf);
+                combined.extend_from_slice(segment);
+                combined
+            };
+            if !frame_bytes.is_empty() {
+                let msg = String::from_utf8(frame_bytes)
+                    .context("CDP pipe frame contained invalid UTF-8")?;
+                self.ready.push_back(msg);
+            }
+            rest = &rest[pos + 1..];
+        }
+        if !rest.is_empty() {
+            if self.buf.len().saturating_add(rest.len()) > MAX_CDP_FRAME_BYTES {
+                bail!("CDP pipe frame exceeded maximum allowed size");
+            }
+            self.buf.extend_from_slice(rest);
+        }
+        Ok(())
+    }
+
+    fn read_next_frame<R: std::io::Read>(&mut self, reader: &mut R) -> Result<Option<String>> {
+        if let Some(msg) = self.ready.pop_front() {
+            return Ok(Some(msg));
+        }
+        let mut chunk = [0u8; 4096];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => {
+                    if self.buf.is_empty() {
+                        return Ok(None);
+                    }
+                    bail!("Truncated CDP pipe frame at EOF");
+                }
+                Ok(n) => {
+                    self.push_chunk(&chunk[..n])?;
+                    if let Some(msg) = self.ready.pop_front() {
+                        return Ok(Some(msg));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e).context("Failed reading from CDP pipe"),
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod unix_pipe {
+    use std::ffi::c_int;
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+
+    use anyhow::{Context, Result};
+
+    const F_DUPFD: c_int = 0;
+    const F_GETFD: c_int = 1;
+    const F_SETFD: c_int = 2;
+    const FD_CLOEXEC: c_int = 1;
+
+    extern "C" {
+        fn pipe(fds: *mut c_int) -> c_int;
+        fn dup2(oldfd: c_int, newfd: c_int) -> c_int;
+        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+        fn close(fd: c_int) -> c_int;
+    }
+
+    fn set_cloexec(fd: RawFd) -> std::io::Result<()> {
+        let flags = unsafe { fcntl(fd, F_GETFD) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if unsafe { fcntl(fd, F_SETFD, flags | FD_CLOEXEC) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(super) fn create_cloexec_pipe() -> Result<(File, File)> {
+        let mut fds = [0 as c_int; 2];
+        if unsafe { pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error()).context("Failed to create OS pipe for CDP");
+        }
+        let read_end = unsafe { File::from_raw_fd(fds[0]) };
+        let write_end = unsafe { File::from_raw_fd(fds[1]) };
+        set_cloexec(read_end.as_raw_fd()).context("Failed to set FD_CLOEXEC on CDP pipe read end")?;
+        set_cloexec(write_end.as_raw_fd()).context("Failed to set FD_CLOEXEC on CDP pipe write end")?;
+        Ok((read_end, write_end))
+    }
+
+    /// Move `file` to an fd >= 5 so `dup2` onto Chromium's fixed pipe fds (3 and 4)
+    /// can never collide with each other and always clears `FD_CLOEXEC`.
+    fn ensure_fd_at_least_5(file: File) -> Result<File> {
+        let raw = file.as_raw_fd();
+        if raw >= 5 {
+            return Ok(file);
+        }
+        let duped = unsafe { fcntl(raw, F_DUPFD, 5 as c_int) };
+        if duped < 0 {
+            return Err(std::io::Error::last_os_error())
+                .context("Failed to relocate CDP pipe fd above fd 4");
+        }
+        let moved = unsafe { File::from_raw_fd(duped) };
+        set_cloexec(moved.as_raw_fd()).context("Failed to set FD_CLOEXEC on relocated CDP pipe fd")?;
+        Ok(moved)
+    }
+
+    pub(super) struct CdpPipeFds {
+        pub(super) parent_write: File,
+        pub(super) parent_read: File,
+        pub(super) child_read: File,
+        pub(super) child_write: File,
+    }
+
+    impl CdpPipeFds {
+        pub(super) fn create() -> Result<Self> {
+            let (child_read, parent_write) = create_cloexec_pipe()?;
+            let (parent_read, child_write) = create_cloexec_pipe()?;
+            let child_read = ensure_fd_at_least_5(child_read)?;
+            let child_write = ensure_fd_at_least_5(child_write)?;
+            Ok(Self {
+                parent_write,
+                parent_read,
+                child_read,
+                child_write,
+            })
+        }
+    }
+
+    /// Async-signal-safe helper called in `pre_exec` to bind parent->browser to fd 3
+    /// and browser->parent to fd 4. Because both source fds are guaranteed >= 5,
+    /// `dup2` has `oldfd != newfd` and POSIX clears `FD_CLOEXEC` on fds 3 and 4.
+    pub(super) fn install_child_cdp_fds(
+        child_read_fd: RawFd,
+        child_write_fd: RawFd,
+    ) -> std::io::Result<()> {
+        if unsafe { dup2(child_read_fd, 3) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if unsafe { dup2(child_write_fd, 4) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if child_read_fd != 3 && child_read_fd != 4 {
+            unsafe {
+                let _ = close(child_read_fd);
+            }
+        }
+        if child_write_fd != 3 && child_write_fd != 4 && child_write_fd != child_read_fd {
+            unsafe {
+                let _ = close(child_write_fd);
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct CdpSession {
     session_id: u64,
     child: Option<Child>,
     user_data_dir: tempfile::TempDir,
+    #[cfg(unix)]
+    pipe_writer: Arc<std::sync::Mutex<Option<std::fs::File>>>,
+    #[cfg(unix)]
+    pipe_reader: Option<std::fs::File>,
+    #[cfg(not(unix))]
     ws_url: String,
     cancelled: Arc<AtomicBool>,
     closed: bool,
@@ -432,23 +656,35 @@ impl CdpSession {
         let cancelled = Arc::new(AtomicBool::new(false));
 
         let mut cmd = Command::new(&browser_path);
-        cmd.arg(format!("--user-data-dir={}", user_data_dir.path().display()))
-            .arg("--remote-debugging-address=127.0.0.1")
-            .arg("--remote-debugging-port=0")
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check");
-        if let Some(ref arg) = proxy_arg {
+        for arg in build_chromium_launch_args(user_data_dir.path(), proxy_arg.as_deref()) {
             cmd.arg(arg);
         }
-        cmd.arg("https://accounts.google.com/embedded/setup/v2/android");
 
         #[cfg(unix)]
-        {
+        let pipe_fds = {
+            use std::os::fd::AsRawFd;
             use std::os::unix::process::CommandExt;
+
+            let fds = unix_pipe::CdpPipeFds::create()?;
+            let child_read_fd = fds.child_read.as_raw_fd();
+            let child_write_fd = fds.child_write.as_raw_fd();
             cmd.process_group(0);
-        }
+            unsafe {
+                cmd.pre_exec(move || {
+                    unix_pipe::install_child_cdp_fds(child_read_fd, child_write_fd)
+                });
+            }
+            fds
+        };
 
         let mut child = cmd.spawn().context("Failed to spawn browser process")?;
+
+        #[cfg(unix)]
+        let (parent_write, parent_read) = {
+            drop(pipe_fds.child_read);
+            drop(pipe_fds.child_write);
+            (pipe_fds.parent_write, pipe_fds.parent_read)
+        };
 
         let session_id = NEXT_SESSION_ID.fetch_add(1, Ordering::SeqCst);
         *ACTIVE_BROWSER_SESSION
@@ -460,8 +696,6 @@ impl CdpSession {
             cancelled: Arc::clone(&cancelled),
         });
 
-        let port_file = user_data_dir.path().join("DevToolsActivePort");
-
         let clear_session = |sid: u64| {
             let mut guard = ACTIVE_BROWSER_SESSION
                 .lock()
@@ -471,74 +705,209 @@ impl CdpSession {
             }
         };
 
-        let mut port_content = String::new();
-        for _ in 0..40 {
+        #[cfg(unix)]
+        {
             if cancelled.load(Ordering::SeqCst) {
                 clear_session(session_id);
+                drop(parent_write);
+                drop(parent_read);
                 terminate_child_async(child).await;
                 bail!("Browser sign-in was cancelled by user.");
             }
             if let Ok(Some(status)) = child.try_wait() {
                 clear_session(session_id);
+                drop(parent_write);
+                drop(parent_read);
                 terminate_child_async(child).await;
                 bail!(
-                    "Browser exited before remote debugging became ready (exit status: {}).",
+                    "Browser exited before remote debugging pipe became ready (exit status: {}).",
                     status
                 );
             }
-            if port_file.exists() {
-                if let Ok(c) = fs::read_to_string(&port_file) {
-                    if c.lines().count() >= 2
-                        && !c.lines().nth(1).unwrap_or("").trim().is_empty()
-                    {
-                        port_content = c;
-                        break;
+
+            Ok(Self {
+                session_id,
+                child: Some(child),
+                user_data_dir,
+                pipe_writer: Arc::new(std::sync::Mutex::new(Some(parent_write))),
+                pipe_reader: Some(parent_read),
+                cancelled,
+                closed: false,
+            })
+        }
+
+        #[cfg(not(unix))]
+        {
+            let port_file = user_data_dir.path().join("DevToolsActivePort");
+            let mut port_content = String::new();
+            for _ in 0..40 {
+                if cancelled.load(Ordering::SeqCst) {
+                    clear_session(session_id);
+                    terminate_child_async(child).await;
+                    bail!("Browser sign-in was cancelled by user.");
+                }
+                if let Ok(Some(status)) = child.try_wait() {
+                    clear_session(session_id);
+                    terminate_child_async(child).await;
+                    bail!(
+                        "Browser exited before remote debugging became ready (exit status: {}).",
+                        status
+                    );
+                }
+                if port_file.exists() {
+                    if let Ok(c) = fs::read_to_string(&port_file) {
+                        if c.lines().count() >= 2
+                            && !c.lines().nth(1).unwrap_or("").trim().is_empty()
+                        {
+                            port_content = c;
+                            break;
+                        }
+                    }
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+
+            if port_content.is_empty() {
+                clear_session(session_id);
+                terminate_child_async(child).await;
+                bail!("Timed out waiting for Chromium remote debugging port to become active.");
+            }
+
+            let lines: Vec<&str> = port_content.lines().collect();
+            if lines.len() < 2 {
+                clear_session(session_id);
+                terminate_child_async(child).await;
+                bail!("Invalid DevToolsActivePort file format from browser");
+            }
+
+            let port_str = lines[0].trim();
+            let port: u16 = match port_str.parse() {
+                Ok(p) => p,
+                Err(e) => {
+                    clear_session(session_id);
+                    terminate_child_async(child).await;
+                    return Err(e).context("Invalid DevToolsActivePort: port is not a valid number");
+                }
+            };
+            let ws_path = lines[1].trim();
+            let clean_ws_path = if ws_path.starts_with('/') {
+                ws_path.to_string()
+            } else {
+                format!("/{}", ws_path)
+            };
+            let ws_url = format!("ws://127.0.0.1:{}{}", port, clean_ws_path);
+
+            Ok(Self {
+                session_id,
+                child: Some(child),
+                user_data_dir,
+                ws_url,
+                cancelled,
+                closed: false,
+            })
+        }
+    }
+
+    #[cfg(unix)]
+    pub async fn wait_for_google_auth_cookies(&mut self) -> Result<String> {
+        let mut reader = self
+            .pipe_reader
+            .take()
+            .context("CDP pipe reader was already consumed")?;
+        let (frame_tx, mut frame_rx) = tokio::sync::mpsc::channel::<Result<Option<String>>>(64);
+        std::thread::spawn(move || {
+            let mut decoder = CdpPipeDecoder::default();
+            loop {
+                let next = decoder.read_next_frame(&mut reader);
+                let stop = matches!(next, Ok(None) | Err(_));
+                if frame_tx.blocking_send(next).is_err() || stop {
+                    break;
+                }
+            }
+        });
+
+        let mut req_id: u64 = 0;
+
+        for _ in 0..180 {
+            if self.cancelled.load(Ordering::SeqCst) {
+                let _ = self.close_async().await;
+                bail!("Browser sign-in was cancelled by user.");
+            }
+
+            if let Some(ref mut child) = self.child {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        bail!(
+                            "Browser was closed early before sign-in completed (exit status: {})",
+                            status
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::debug!("Error polling browser child status: {}", e);
                     }
                 }
             }
-            sleep(Duration::from_millis(250)).await;
-        }
 
-        if port_content.is_empty() {
-            clear_session(session_id);
-            terminate_child_async(child).await;
-            bail!("Timed out waiting for Chromium remote debugging port to become active.");
-        }
+            req_id += 1;
+            let req = serde_json::to_string(&CdpRequest {
+                id: req_id,
+                method: "Storage.getCookies",
+            })?;
 
-        let lines: Vec<&str> = port_content.lines().collect();
-        if lines.len() < 2 {
-            clear_session(session_id);
-            terminate_child_async(child).await;
-            bail!("Invalid DevToolsActivePort file format from browser");
-        }
+            let writer_slot = Arc::clone(&self.pipe_writer);
+            let write_res = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::task::spawn_blocking(move || {
+                    let mut guard = writer_slot.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(file) = guard.as_mut() else {
+                        bail!("Browser connection was closed before sign-in completed");
+                    };
+                    write_cdp_pipe_frame(file, &req)
+                }),
+            )
+            .await;
 
-        let port_str = lines[0].trim();
-        let port: u16 = match port_str.parse() {
-            Ok(p) => p,
-            Err(e) => {
-                clear_session(session_id);
-                terminate_child_async(child).await;
-                return Err(e).context("Invalid DevToolsActivePort: port is not a valid number");
+            match write_res {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(_))) | Ok(Err(_)) | Err(_) => {
+                    bail!("Browser connection was closed before sign-in completed");
+                }
             }
-        };
-        let ws_path = lines[1].trim();
-        let clean_ws_path = if ws_path.starts_with('/') {
-            ws_path.to_string()
-        } else {
-            format!("/{}", ws_path)
-        };
-        let ws_url = format!("ws://127.0.0.1:{}{}", port, clean_ws_path);
 
-        Ok(Self {
-            session_id,
-            child: Some(child),
-            user_data_dir,
-            ws_url,
-            cancelled,
-            closed: false,
-        })
+            let read_deadline = tokio::time::Instant::now() + Duration::from_millis(800);
+            loop {
+                let remaining = read_deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(remaining, frame_rx.recv()).await {
+                    Ok(Some(Ok(Some(text)))) => {
+                        if let Ok(resp) = serde_json::from_str::<CdpResponse>(&text) {
+                            if resp.id == Some(req_id) {
+                                if let Some(res) = resp.result {
+                                    if let Some(tok) = extract_google_auth_cookie(&res.cookies) {
+                                        return Ok(tok);
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    Ok(Some(Ok(None))) | Ok(Some(Err(_))) | Ok(None) => {
+                        bail!("Browser connection was closed before sign-in completed");
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            sleep(Duration::from_millis(1000)).await;
+        }
+
+        bail!("Browser sign-in timed out. Please try again or paste the oauth_token manually.")
     }
 
+    #[cfg(not(unix))]
     pub async fn wait_for_google_auth_cookies(&mut self) -> Result<String> {
         let (mut ws_stream, _) = tokio::time::timeout(
             Duration::from_secs(15),
@@ -625,6 +994,15 @@ impl CdpSession {
             return true;
         }
         self.closed = true;
+        #[cfg(unix)]
+        {
+            let _ = self
+                .pipe_writer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            let _ = self.pipe_reader.take();
+        }
         {
             let mut guard = ACTIVE_BROWSER_SESSION
                 .lock()
@@ -655,6 +1033,15 @@ impl CdpSession {
             return true;
         }
         self.closed = true;
+        #[cfg(unix)]
+        {
+            let _ = self
+                .pipe_writer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            let _ = self.pipe_reader.take();
+        }
         {
             let mut guard = ACTIVE_BROWSER_SESSION
                 .lock()
@@ -804,5 +1191,94 @@ mod tests {
             extract_google_auth_cookie(&valid).as_deref(),
             Some("oauth2_4/valid_token")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_unix_launch_args_use_remote_debugging_pipe_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = build_chromium_launch_args(dir.path(), Some("--proxy-server=http://127.0.0.1:7890"));
+        assert!(args.iter().any(|a| a == "--remote-debugging-pipe"));
+        assert!(!args.iter().any(|a| a.starts_with("--remote-debugging-port")));
+        assert!(!args.iter().any(|a| a.starts_with("--remote-debugging-address")));
+        assert!(args.iter().any(|a| a == "--proxy-server=http://127.0.0.1:7890"));
+        assert_eq!(args.last().map(String::as_str), Some(EMBEDDED_SETUP_URL));
+    }
+
+    #[test]
+    fn test_cdp_pipe_framing_partial_multi_message_and_eof() {
+        // Request framing appends a single NUL delimiter and rejects embedded NUL bytes
+        let mut out = Vec::new();
+        let req_json = serde_json::to_string(&CdpRequest {
+            id: 7,
+            method: "Storage.getCookies",
+        })
+        .unwrap();
+        write_cdp_pipe_frame(&mut out, &req_json).unwrap();
+        assert_eq!(out, format!("{}\0", req_json).into_bytes());
+        assert!(write_cdp_pipe_frame(&mut out, "{\"bad\":\"\0\"}").is_err());
+
+        // Partial reads across chunk boundaries + multi-message single chunk + EOF
+        let msg1 = r#"{"id":1,"result":{"cookies":[]}}"#;
+        let msg2 = r#"{"id":2,"result":{"cookies":[{"name":"oauth_token","value":"oauth2_4/tok","domain":".google.com","secure":true}]}}"#;
+        let stream = format!("{}\0{}\0", msg1, msg2);
+        let bytes = stream.as_bytes();
+        let split1 = 10;
+        let split2 = bytes.len() - 5;
+        struct ChunkedReader<'a> {
+            chunks: Vec<&'a [u8]>,
+            idx: usize,
+        }
+        impl std::io::Read for ChunkedReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.idx >= self.chunks.len() {
+                    return Ok(0);
+                }
+                let c = self.chunks[self.idx];
+                self.idx += 1;
+                let n = c.len().min(buf.len());
+                buf[..n].copy_from_slice(&c[..n]);
+                Ok(n)
+            }
+        }
+
+        let mut reader = ChunkedReader {
+            chunks: vec![&bytes[..split1], &bytes[split1..split2], &bytes[split2..]],
+            idx: 0,
+        };
+        let mut decoder = CdpPipeDecoder::default();
+        let f1 = decoder.read_next_frame(&mut reader).unwrap().unwrap();
+        let f2 = decoder.read_next_frame(&mut reader).unwrap().unwrap();
+        assert_eq!(f1, msg1);
+        assert_eq!(f2, msg2);
+        let parsed: CdpResponse = serde_json::from_str(&f2).unwrap();
+        assert_eq!(parsed.id, Some(2));
+        assert_eq!(
+            extract_google_auth_cookie(&parsed.result.unwrap().cookies).as_deref(),
+            Some("oauth2_4/tok")
+        );
+        assert_eq!(decoder.read_next_frame(&mut reader).unwrap(), None);
+
+        // Truncated non-empty trailing frame at EOF must return Err
+        let mut trunc_reader = std::io::Cursor::new(b"{\"id\":3".to_vec());
+        let mut trunc_decoder = CdpPipeDecoder::default();
+        assert!(trunc_decoder.read_next_frame(&mut trunc_reader).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_cdp_os_pipe_roundtrip_and_eof_on_close() {
+        let (mut r, mut w) = unix_pipe::create_cloexec_pipe().unwrap();
+        let req_json = serde_json::to_string(&CdpRequest {
+            id: 1,
+            method: "Storage.getCookies",
+        })
+        .unwrap();
+        write_cdp_pipe_frame(&mut w, &req_json).unwrap();
+        drop(w);
+
+        let mut decoder = CdpPipeDecoder::default();
+        assert_eq!(decoder.read_next_frame(&mut r).unwrap(), Some(req_json));
+        assert_eq!(decoder.read_next_frame(&mut r).unwrap(), None);
     }
 }

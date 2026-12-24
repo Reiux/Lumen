@@ -1548,3 +1548,449 @@ async fn test_upload_records_file_path_and_trash_safety_guards() {
         "failed album attach must NEVER delete or trash local file"
     );
 }
+
+#[tokio::test]
+async fn test_trash_on_delete_without_delete_from_host_never_deletes_and_uses_hash_cache() {
+    let server = MockServer::start().await;
+    let base_url = server.uri();
+
+    let dir = tempdir().unwrap();
+    let photo = create_test_file(dir.path(), "cached_keep.jpg", b"cached keep payload");
+    let (_, sha1_b64) = lumen_core::dedup::calculate_file_sha1(&photo).unwrap();
+    let size = fs::metadata(&photo).unwrap().len() as i64;
+
+    let cfg_mgr = Arc::new(ConfigManager::new_with_mock_keyring(dir.path().join("lumen.config")));
+    cfg_mgr
+        .save_credential("user@example.com", "androidId=1&Email=user@example.com&Token=tok")
+        .unwrap();
+
+    let hash_cache = HashCache::open(&dir.path().join("hashes.db")).unwrap();
+    hash_cache
+        .put("user@example.com", &sha1_b64, "existing_cached_key", size, 0)
+        .unwrap();
+    let album_registry = AlbumRegistry::new(dir.path().join("albums.json")).unwrap();
+
+    // No remote upload/hash endpoints mounted: if hash cache is bypassed, wiremock returns 404
+    // and we catch the bypass without touching the OS Trash.
+    let engine = UploadEngine::new(cfg_mgr, Some(hash_cache), album_registry);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(100);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let results = engine
+        .run_upload(
+            vec![UploadWorkItem::Single {
+                path: photo.clone(),
+                account_email: "user@example.com".to_string(),
+            }],
+            UploadOptions {
+                threads: 1,
+                use_local_hash_cache: true,
+                delete_from_host: false,
+                trash_on_delete: true,
+                custom_endpoint_base: Some(base_url),
+                ..Default::default()
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+    let _ = drain.await;
+
+    assert_eq!(results.len(), 1);
+    assert!(!results[0].is_error, "expected local hash cache hit, got error: {}", results[0].error_message);
+    assert!(results[0].skipped);
+    assert_eq!(results[0].skip_code, "hash-cache");
+    assert!(
+        photo.exists(),
+        "trash_on_delete=true with delete_from_host=false must NEVER delete or trash local file"
+    );
+}
+
+#[tokio::test]
+async fn test_hash_check_429_does_not_immediately_upload() {
+    let server = MockServer::start().await;
+    let base_url = server.uri();
+
+    let dir = tempdir().unwrap();
+    let photo = create_test_file(dir.path(), "ratelimited.jpg", b"rate limit payload");
+
+    let cfg_mgr = Arc::new(ConfigManager::new_with_mock_keyring(dir.path().join("lumen.config")));
+    cfg_mgr
+        .save_credential("user@example.com", "androidId=1&Email=user@example.com&Token=tok")
+        .unwrap();
+
+    let hash_cache = HashCache::open(&dir.path().join("hashes.db")).unwrap();
+    let album_registry = AlbumRegistry::new(dir.path().join("albums.json")).unwrap();
+
+    Mock::given(method("POST"))
+        .and(path("/auth"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Auth=bearer_ok\nExpiry=3600\n"))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/5084965799730810217"))
+        .respond_with(ResponseTemplate::new(429).set_body_string("Too Many Requests"))
+        .mount(&server)
+        .await;
+
+    let upload_mock = Mock::given(method("POST"))
+        .and(path("/data/upload/uploadmedia/interactive"))
+        .respond_with(ResponseTemplate::new(200).insert_header("X-GUploader-UploadID", "should_not_happen"))
+        .expect(0)
+        .named("upload_must_not_run_on_429_hash_check");
+    server.register(upload_mock).await;
+
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_trigger = cancelled.clone();
+    let engine = UploadEngine::new(cfg_mgr, Some(hash_cache), album_registry).with_cancelled(cancelled);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(100);
+    let drain = tokio::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            if matches!(ev, UploadEvent::AccountBlocked { reason, .. } if reason == "RATE_LIMITED") {
+                cancel_trigger.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
+
+    let results = engine
+        .run_upload(
+            vec![UploadWorkItem::Single {
+                path: photo,
+                account_email: "user@example.com".to_string(),
+            }],
+            UploadOptions {
+                threads: 1,
+                custom_endpoint_base: Some(base_url),
+                ..Default::default()
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+    let _ = drain.await;
+
+    assert_eq!(results.len(), 1);
+    assert!(
+        results[0].is_error,
+        "429 on hash check must not fall through to upload, got {:?}",
+        results[0]
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn test_whitespace_only_album_name_is_trimmed_and_skipped() {
+    let server = MockServer::start().await;
+    let base_url = server.uri();
+
+    let dir = tempdir().unwrap();
+    let photo = create_test_file(dir.path(), "ws_album.jpg", b"ws album payload");
+
+    let cfg_mgr = Arc::new(ConfigManager::new_with_mock_keyring(dir.path().join("lumen.config")));
+    cfg_mgr
+        .save_credential("user@example.com", "androidId=1&Email=user@example.com&Token=tok")
+        .unwrap();
+
+    let hash_cache = HashCache::open(&dir.path().join("hashes.db")).unwrap();
+    let album_registry = AlbumRegistry::new(dir.path().join("albums.json")).unwrap();
+
+    Mock::given(method("POST"))
+        .and(path("/auth"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Auth=bearer_ok\nExpiry=3600\n"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/5084965799730810217"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_empty_remote_matches_bytes()))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/data/upload/uploadmedia/interactive"))
+        .respond_with(ResponseTemplate::new(200).insert_header("X-GUploader-UploadID", "ws_up"))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/data/upload/uploadmedia/interactive"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_commit_token_bytes()))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/16538846908252377752"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_commit_response_bytes("ws_key")))
+        .mount(&server)
+        .await;
+    let create_album_mock = Mock::given(method("POST"))
+        .and(path("/8386163679468898444"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_create_album_response_bytes("AF1Qip_bad")))
+        .expect(0)
+        .named("whitespace_album_must_not_create_album");
+    server.register(create_album_mock).await;
+
+    let engine = UploadEngine::new(cfg_mgr, Some(hash_cache), album_registry);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(100);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+
+    let results = engine
+        .run_upload(
+            vec![UploadWorkItem::Single {
+                path: photo,
+                account_email: "user@example.com".to_string(),
+            }],
+            UploadOptions {
+                threads: 1,
+                album_name: "   ".to_string(),
+                custom_endpoint_base: Some(base_url),
+                ..Default::default()
+            },
+            tx,
+        )
+        .await
+        .unwrap();
+    let _ = drain.await;
+
+    assert_eq!(results.len(), 1);
+    assert!(
+        !results[0].is_error,
+        "whitespace-only album_name must not fail upload: {}",
+        results[0].error_message
+    );
+    server.verify().await;
+}
+
+/// Regression test: UploadEngine with Some(hash_cache) and use_local_hash_cache=false
+/// must perform ZERO reads, writes, or deletes against hash_cache.db (including upload_sessions).
+#[tokio::test]
+async fn test_use_local_hash_cache_false_does_not_touch_hash_cache_or_upload_sessions() {
+    let mock_server = MockServer::start().await;
+    let base_url = mock_server.uri();
+
+    let dir = tempdir().unwrap();
+    let photo_a = create_test_file(dir.path(), "no_cache_a.jpg", b"no cache payload alpha");
+    let photo_b = create_test_file(dir.path(), "no_cache_b.jpg", b"no cache payload beta!");
+
+    let cfg_mgr = Arc::new(ConfigManager::new_with_mock_keyring(dir.path().join("lumen.config")));
+    cfg_mgr
+        .save_credential("user@example.com", "androidId=12345&Email=user@example.com&Token=oauth2_token")
+        .unwrap();
+
+    let hash_cache = HashCache::open(&dir.path().join("hash_cache.db")).unwrap();
+    let album_registry = AlbumRegistry::new(dir.path().join("albums.json")).unwrap();
+
+    // Pre-seed both hash_cache and upload_sessions for photo_a.
+    // With use_local_hash_cache=false, neither may be read, overwritten, or deleted.
+    let (_raw_a, sha1_a) = lumen_core::dedup::calculate_file_sha1(&photo_a).unwrap();
+    let size_a = fs::metadata(&photo_a).unwrap().len() as i64;
+    hash_cache
+        .put("user@example.com", &sha1_a, "preexisting_hash_key", size_a, 100)
+        .unwrap();
+    hash_cache
+        .save_upload_session("user@example.com", &sha1_a, size_a, "preexisting_session_tok")
+        .unwrap();
+
+    let (_raw_b, sha1_b) = lumen_core::dedup::calculate_file_sha1(&photo_b).unwrap();
+    let size_b = fs::metadata(&photo_b).unwrap().len() as i64;
+
+    Mock::given(method("POST"))
+        .and(path("/auth"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Auth=bearer_no_cache\nExpiry=3600\n"))
+        .mount(&mock_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/5084965799730810217"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_empty_remote_matches_bytes()))
+        .mount(&mock_server)
+        .await;
+
+    // Resumable query must NEVER be called because upload_sessions must not be read.
+    Mock::given(method("POST"))
+        .and(path("/data/upload/uploadmedia/interactive"))
+        .and(header("X-Goog-Upload-Command", "query"))
+        .respond_with(ResponseTemplate::new(200).insert_header("x-goog-upload-size-received", "0"))
+        .expect(0)
+        .named("upload_sessions_must_not_be_queried_when_cache_disabled")
+        .mount(&mock_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/data/upload/uploadmedia/interactive"))
+        .respond_with(ResponseTemplate::new(200).insert_header("X-GUploader-UploadID", "fresh_no_cache_sess"))
+        .mount(&mock_server)
+        .await;
+
+    Mock::given(method("PUT"))
+        .and(path("/data/upload/uploadmedia/interactive"))
+        .and(query_param("upload_id", "fresh_no_cache_sess"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_commit_token_bytes()))
+        .mount(&mock_server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/16538846908252377752"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_commit_response_bytes("new_media_key_no_cache")))
+        .mount(&mock_server)
+        .await;
+
+    let engine = UploadEngine::new(cfg_mgr, Some(hash_cache.clone()), album_registry);
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(100);
+    let drain = tokio::spawn(async move { while event_rx.recv().await.is_some() {} });
+
+    let results = engine
+        .run_upload(
+            vec![
+                UploadWorkItem::Single {
+                    path: photo_a,
+                    account_email: "user@example.com".to_string(),
+                },
+                UploadWorkItem::Single {
+                    path: photo_b,
+                    account_email: "user@example.com".to_string(),
+                },
+            ],
+            UploadOptions {
+                threads: 1,
+                use_local_hash_cache: false,
+                custom_endpoint_base: Some(base_url),
+                ..Default::default()
+            },
+            event_tx,
+        )
+        .await
+        .unwrap();
+    let _ = drain.await;
+
+    assert_eq!(results.len(), 2);
+    for res in &results {
+        assert!(!res.is_error, "unexpected error: {}", res.error_message);
+        assert!(!res.skipped, "cache-disabled run must not skip via local cache");
+        assert_eq!(res.media_key, "new_media_key_no_cache");
+    }
+
+    // photo_a's pre-seeded rows must be completely untouched (not read, overwritten, or deleted)
+    assert_eq!(
+        hash_cache.get("user@example.com", &sha1_a, size_a).unwrap().as_deref(),
+        Some("preexisting_hash_key")
+    );
+    assert_eq!(
+        hash_cache.get_upload_session("user@example.com", &sha1_a, size_a).unwrap().as_deref(),
+        Some("preexisting_session_tok")
+    );
+
+    // photo_b must have zero rows written
+    assert_eq!(hash_cache.get("user@example.com", &sha1_b, size_b).unwrap(), None);
+    assert_eq!(hash_cache.get_upload_session("user@example.com", &sha1_b, size_b).unwrap(), None);
+
+    mock_server.verify().await;
+}
+
+/// Regression test: cancelling during post-upload album attachment stops remaining album RPCs
+/// and marks unattached items as cancelled so delete_from_host cannot remove them.
+#[tokio::test]
+async fn test_album_attachment_stops_when_cancelled() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use wiremock::{Request, Respond};
+
+    struct CancelOnFirstAlbumRespond {
+        hits: Arc<AtomicUsize>,
+        cancelled: Arc<AtomicBool>,
+    }
+    impl Respond for CancelOnFirstAlbumRespond {
+        fn respond(&self, _request: &Request) -> ResponseTemplate {
+            self.hits.fetch_add(1, Ordering::SeqCst);
+            self.cancelled.store(true, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_bytes(helper_create_album_response_bytes("album_key_first"))
+        }
+    }
+
+    let mock_server = MockServer::start().await;
+    let base_url = mock_server.uri();
+
+    let dir = tempdir().unwrap();
+    let photo_alice = create_test_file(dir.path(), "alice_cancel.jpg", b"alice cancel bytes");
+    let photo_bob = create_test_file(dir.path(), "bob_cancel.jpg", b"bob cancel bytes!!");
+
+    let cfg_mgr = Arc::new(ConfigManager::new_with_mock_keyring(dir.path().join("lumen.config")));
+    cfg_mgr
+        .save_credential("alice@example.com", "androidId=11111&Email=alice@example.com&Token=tok_a")
+        .unwrap();
+    cfg_mgr
+        .save_credential("bob@example.com", "androidId=22222&Email=bob@example.com&Token=tok_b")
+        .unwrap();
+
+    let album_registry = AlbumRegistry::new(dir.path().join("albums.json")).unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let album_hits = Arc::new(AtomicUsize::new(0));
+
+    Mock::given(method("POST"))
+        .and(path("/auth"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Auth=bearer_ok\nExpiry=3600\n"))
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/5084965799730810217"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_empty_remote_matches_bytes()))
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/data/upload/uploadmedia/interactive"))
+        .respond_with(ResponseTemplate::new(200).insert_header("X-GUploader-UploadID", "up_cancel"))
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/data/upload/uploadmedia/interactive"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_commit_token_bytes()))
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/16538846908252377752"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(helper_commit_response_bytes("mk_cancel")))
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/8386163679468898444"))
+        .respond_with(CancelOnFirstAlbumRespond {
+            hits: album_hits.clone(),
+            cancelled: cancelled.clone(),
+        })
+        .mount(&mock_server)
+        .await;
+
+    let engine = UploadEngine::new(cfg_mgr, None, album_registry).with_cancelled(cancelled);
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(100);
+    let drain = tokio::spawn(async move { while event_rx.recv().await.is_some() {} });
+
+    let results = engine
+        .run_upload(
+            vec![
+                UploadWorkItem::Single {
+                    path: photo_alice.clone(),
+                    account_email: "alice@example.com".to_string(),
+                },
+                UploadWorkItem::Single {
+                    path: photo_bob.clone(),
+                    account_email: "bob@example.com".to_string(),
+                },
+            ],
+            UploadOptions {
+                threads: 1,
+                album_name: "CancelTrip".to_string(),
+                delete_from_host: true,
+                custom_endpoint_base: Some(base_url),
+                ..Default::default()
+            },
+            event_tx,
+        )
+        .await
+        .unwrap();
+    let _ = drain.await;
+
+    assert_eq!(album_hits.load(Ordering::SeqCst), 1, "remaining account album RPC must stop once cancelled");
+    let cancelled_count = results.iter().filter(|r| r.is_error && r.skip_code == "cancelled").count();
+    let ok_count = results.iter().filter(|r| !r.is_error).count();
+    assert_eq!(ok_count, 1);
+    assert_eq!(cancelled_count, 1);
+
+    // The unattached photo must NOT be deleted when album attachment was cancelled
+    let cancelled_res = results.iter().find(|r| r.skip_code == "cancelled").unwrap();
+    assert!(cancelled_res.path.exists(), "cancelled album item must not be deleted from disk");
+}

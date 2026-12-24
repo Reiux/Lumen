@@ -28,6 +28,209 @@ use commands::AppState;
 #[cfg(windows)]
 const WINDOWS_NOTIFICATION_ICON_PNG: &[u8] = include_bytes!("../icons/128x128.png");
 
+#[cfg(any(windows, test))]
+fn is_symlink_or_reparse_point(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+#[cfg(windows)]
+fn restrict_icon_file_permissions_windows(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    let user = user.trim();
+    if user.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "USERNAME environment variable is empty; cannot restrict icon ACLs",
+        ));
+    }
+    let sys_root = std::env::var_os("SystemRoot").ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "SystemRoot environment variable is not set; cannot locate icacls.exe",
+        )
+    })?;
+    let icacls = std::path::PathBuf::from(sys_root)
+        .join("System32")
+        .join("icacls.exe");
+    let icacls_meta = std::fs::symlink_metadata(&icacls)?;
+    if !icacls_meta.is_file() || is_symlink_or_reparse_point(&icacls_meta) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "System32 icacls.exe is missing or not a regular file",
+        ));
+    }
+    let principal = match std::env::var("USERDOMAIN") {
+        Ok(domain) if !domain.trim().is_empty() => format!("{}\\{}", domain.trim(), user),
+        _ => user.to_string(),
+    };
+    let grant = format!("{}:(F)", principal);
+    let status = std::process::Command::new(&icacls)
+        .arg(path)
+        .args(["/inheritance:r", "/grant:r", &grant])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    if !status.success() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("icacls failed for {} with status {}", path.display(), status),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn write_aumid_icon_safe(data_dir: &Path, icon_bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use std::io::{Read, Write};
+
+    match std::fs::symlink_metadata(data_dir) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "Refusing to write AUMID icon inside symlink/non-directory {}",
+                        data_dir.display()
+                    ),
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(data_dir)?;
+            let meta = std::fs::symlink_metadata(data_dir)?;
+            if is_symlink_or_reparse_point(&meta) || !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "AUMID icon directory {} is not a regular directory",
+                        data_dir.display()
+                    ),
+                ));
+            }
+        }
+        Err(e) => return Err(e),
+    }
+
+    let icon_path = data_dir.join("app-icon.png");
+    match std::fs::symlink_metadata(&icon_path) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_point(&meta) || !meta.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "Refusing to overwrite symlink or non-regular file at {}",
+                        icon_path.display()
+                    ),
+                ));
+            }
+            if meta.len() == icon_bytes.len() as u64 {
+                let mut existing_opts = std::fs::OpenOptions::new();
+                existing_opts.read(true);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+                    existing_opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+                }
+                if let Ok(mut existing_file) = existing_opts.open(&icon_path) {
+                    if let Ok(open_meta) = existing_file.metadata() {
+                        if !is_symlink_or_reparse_point(&open_meta) && open_meta.is_file() {
+                            let mut existing = Vec::with_capacity(icon_bytes.len());
+                            if existing_file.read_to_end(&mut existing).is_ok()
+                                && existing == icon_bytes
+                            {
+                                return Ok(icon_path);
+                            }
+                        } else {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                format!(
+                                    "Refusing to follow reparse point at {}",
+                                    icon_path.display()
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+
+    let pid = std::process::id();
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let mut created: Option<(std::path::PathBuf, std::fs::File)> = None;
+    for _ in 0..32 {
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = data_dir.join(format!(".app-icon-{}-{}.tmp", pid, seq));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(f) => {
+                created = Some((candidate, f));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let (tmp_path, mut tmp_file) = created.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Failed to create unique temporary AUMID icon file",
+        )
+    })?;
+
+    let write_res = (|| -> std::io::Result<()> {
+        #[cfg(windows)]
+        restrict_icon_file_permissions_windows(&tmp_path)?;
+        tmp_file.write_all(icon_bytes)?;
+        tmp_file.sync_all()?;
+        drop(tmp_file);
+        match std::fs::symlink_metadata(&icon_path) {
+            Ok(meta) if is_symlink_or_reparse_point(&meta) || !meta.is_file() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "Refusing to overwrite symlink or non-regular file at {}",
+                        icon_path.display()
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        std::fs::rename(&tmp_path, &icon_path)?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(icon_path)
+}
+
 #[cfg(windows)]
 fn to_reg_expand_sz(s: &str) -> winreg::RegValue<'static> {
     let mut bytes: Vec<u8> = s
@@ -288,10 +491,13 @@ fn register_windows_notification_aumid(data_dir: &Path) {
     };
     set_process_aumid(AUMID);
 
-    let _ = std::fs::create_dir_all(data_dir);
-    let icon_path = data_dir.join("app-icon.png");
-    let _ = std::fs::write(&icon_path, WINDOWS_NOTIFICATION_ICON_PNG);
-    let icon_path_str = icon_path.to_string_lossy().to_string();
+    let icon_path_str = match write_aumid_icon_safe(data_dir, WINDOWS_NOTIFICATION_ICON_PNG) {
+        Ok(icon_path) => Some(icon_path.to_string_lossy().to_string()),
+        Err(e) => {
+            tracing::warn!("Skipping Windows AUMID icon write: {}", e);
+            None
+        }
+    };
 
     let display_name = if cfg!(debug_assertions) {
         "Lumen Dev"
@@ -334,7 +540,9 @@ fn register_windows_notification_aumid(data_dir: &Path) {
 
         if let Ok((key, _)) = hkcu.create_subkey(&aumid_subkey) {
             let _ = key.set_raw_value("DisplayName", &to_reg_expand_sz(display_name));
-            let _ = key.set_raw_value("IconUri", &to_reg_expand_sz(&icon_path_str));
+            if let Some(ref icon_uri) = icon_path_str {
+                let _ = key.set_raw_value("IconUri", &to_reg_expand_sz(icon_uri));
+            }
             let _ = key.set_value("IconBackgroundColor", &"FF121316");
         }
     }
@@ -410,17 +618,31 @@ fn main() {
             .iter()
             .any(|a| a == "--minimized" || a == "--silent");
 
+    let upload_cancel = Arc::new(AtomicBool::new(false));
+    let upload_pause = Arc::new(AtomicBool::new(false));
+    let upload_engine = Arc::new(
+        lumen_core::upload::UploadEngine::new(
+            config_manager.clone(),
+            hash_cache.clone(),
+            album_registry.clone(),
+        )
+        .with_cancelled(upload_cancel.clone())
+        .with_paused(upload_pause.clone()),
+    );
+
     let app_state = AppState {
         config_manager: config_manager.clone(),
         hash_cache,
         backup_history,
         album_registry,
+        upload_engine,
         logs: Arc::new(std::sync::RwLock::new(Vec::new())),
-        upload_cancel: Arc::new(AtomicBool::new(false)),
-        upload_pause: Arc::new(AtomicBool::new(false)),
+        upload_cancel,
+        upload_pause,
         scan_cancel: Arc::new(AtomicBool::new(false)),
         review_scan_cancel: Arc::new(AtomicBool::new(false)),
         is_uploading: Arc::new(AtomicBool::new(false)),
+        active_upload_accounts: Arc::new(std::sync::RwLock::new(std::collections::HashSet::new())),
         account_blocked: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         pending_watch_files: Arc::new(std::sync::Mutex::new(Vec::new())),
         pending_launch_files: Arc::new(std::sync::Mutex::new(launch_files)),
@@ -502,6 +724,8 @@ fn main() {
             commands::set_skip_incomplete_live_photos,
             commands::set_update_existing_photos_to_live,
             commands::set_delete_from_host,
+            commands::set_trash_on_delete,
+            commands::get_trash_on_delete,
             commands::set_disable_unsupported_files_filter,
             commands::set_set_date_from_filename,
             commands::set_exclude_pattern,
@@ -804,37 +1028,45 @@ fn main() {
                         )
                     {
                         tracing::info!("Folder watcher: holding {} files outside scheduled quiet hours", string_paths.len());
-                        let mut pending = state
-                            .pending_watch_files
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        pending.push(commands::PendingUploadBatch {
-                            files: string_paths,
-                            is_watched: true,
-                            notify_watch_detected: true,
-                            dry_run_override: None,
-                            recursive_override: None,
-                            source: "watched",
-                            account_override: None,
-                        });
+                        let batches = commands::build_watched_pending_batches(
+                            string_paths,
+                            &cfg,
+                            true,
+                            None,
+                            None,
+                            "watched",
+                            None,
+                            false,
+                        );
+                        if !batches.is_empty() {
+                            let mut pending = state
+                                .pending_watch_files
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            pending.extend(batches);
+                        }
                         return;
                     }
 
                     if cfg.preferences.pause_on_battery && lumen_core::safety::is_running_on_battery() {
                         tracing::info!("Folder watcher: holding {} files while on battery", string_paths.len());
-                        let mut pending = state
-                            .pending_watch_files
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        pending.push(commands::PendingUploadBatch {
-                            files: string_paths,
-                            is_watched: true,
-                            notify_watch_detected: true,
-                            dry_run_override: None,
-                            recursive_override: None,
-                            source: "watched",
-                            account_override: None,
-                        });
+                        let batches = commands::build_watched_pending_batches(
+                            string_paths,
+                            &cfg,
+                            true,
+                            None,
+                            None,
+                            "watched",
+                            None,
+                            false,
+                        );
+                        if !batches.is_empty() {
+                            let mut pending = state
+                                .pending_watch_files
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            pending.extend(batches);
+                        }
                         return;
                     }
 
@@ -913,4 +1145,54 @@ fn main() {
             let _ = (app_handle, event);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn test_write_aumid_icon_safe_refuses_symlinks_and_skips_identical_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        // First write succeeds atomically with no leftover temp file
+        let icon_path = write_aumid_icon_safe(&data_dir, b"png-v1").unwrap();
+        assert_eq!(std::fs::read(&icon_path).unwrap(), b"png-v1");
+        let entries: Vec<_> = std::fs::read_dir(&data_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries, vec!["app-icon.png"]);
+
+        // Identical write skips replacement (inode preserved)
+        use std::os::unix::fs::MetadataExt;
+        let ino_before = std::fs::symlink_metadata(&icon_path).unwrap().ino();
+        write_aumid_icon_safe(&data_dir, b"png-v1").unwrap();
+        let ino_after = std::fs::symlink_metadata(&icon_path).unwrap().ino();
+        assert_eq!(ino_before, ino_after);
+
+        // Changed bytes replace atomically
+        write_aumid_icon_safe(&data_dir, b"png-v2").unwrap();
+        assert_eq!(std::fs::read(&icon_path).unwrap(), b"png-v2");
+
+        // Symlinked icon file is refused without modifying victim
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        std::fs::remove_file(&icon_path).unwrap();
+        std::os::unix::fs::symlink(&victim, &icon_path).unwrap();
+        assert!(write_aumid_icon_safe(&data_dir, b"png-v3").is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+
+        // Symlinked data_dir is refused
+        let linked_dir = dir.path().join("linked_data");
+        let real_target = dir.path().join("real_target");
+        std::fs::create_dir_all(&real_target).unwrap();
+        std::os::unix::fs::symlink(&real_target, &linked_dir).unwrap();
+        assert!(write_aumid_icon_safe(&linked_dir, b"png-v4").is_err());
+        assert!(!real_target.join("app-icon.png").exists());
+    }
 }

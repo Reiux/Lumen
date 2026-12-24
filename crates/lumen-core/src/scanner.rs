@@ -150,6 +150,8 @@ pub struct FolderFilterRules {
     #[serde(default)]
     pub media_filter: MediaFilter,
     #[serde(default)]
+    pub include_extensions: Vec<String>,
+    #[serde(default)]
     pub exclude_patterns: Vec<String>,
     #[serde(default)]
     pub min_file_size_bytes: Option<u64>,
@@ -159,8 +161,19 @@ pub struct FolderFilterRules {
 
 impl From<&WatchedFolderConfig> for FolderFilterRules {
     fn from(cfg: &WatchedFolderConfig) -> Self {
+        let mut include_extensions = Vec::new();
+        let mut seen = HashSet::new();
+        for raw in &cfg.include_extensions {
+            // Preserve invalid raw entries so unvalidated configs fail closed rather than widening.
+            let norm = crate::config::normalize_include_extension(raw)
+                .unwrap_or_else(|_| raw.trim().to_ascii_lowercase());
+            if seen.insert(norm.clone()) {
+                include_extensions.push(norm);
+            }
+        }
         Self {
             media_filter: cfg.media_filter,
+            include_extensions,
             exclude_patterns: cfg.exclude_patterns.clone(),
             min_file_size_bytes: cfg.min_file_size_bytes,
             max_file_size_bytes: cfg.max_file_size_bytes,
@@ -207,6 +220,26 @@ impl FolderFilterRules {
     pub fn matches_path_without_size(&self, path: &Path, root: Option<&Path>) -> bool {
         if !matches_media_filter(path, self.media_filter) {
             return false;
+        }
+
+        if !self.include_extensions.is_empty() {
+            let file_ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase());
+            let allowed = match file_ext {
+                Some(ref ext) => self.include_extensions.iter().any(|entry| {
+                    let trimmed = entry.trim();
+                    let normalized = trimmed.strip_prefix('.').unwrap_or(trimmed);
+                    !normalized.is_empty()
+                        && normalized.chars().all(|c| c.is_ascii_alphanumeric())
+                        && normalized.eq_ignore_ascii_case(ext)
+                }),
+                None => false,
+            };
+            if !allowed {
+                return false;
+            }
         }
 
         if self.exclude_patterns.is_empty() {
@@ -312,6 +345,7 @@ pub fn validate_exclude_pattern(pattern: &str) -> Result<(), String> {
         return Err("Exclude pattern must not exceed 1024 characters".to_string());
     }
     regex::RegexBuilder::new(trimmed)
+        .case_insensitive(true)
         .size_limit(MAX_EXCLUDE_REGEX_SIZE_BYTES)
         .build()
         .map_err(|e| format!("Invalid regular expression: {}", e))?;
@@ -324,6 +358,7 @@ pub fn compile_exclude_regex(pattern: &str) -> Option<regex::Regex> {
         return None;
     }
     regex::RegexBuilder::new(trimmed)
+        .case_insensitive(true)
         .size_limit(MAX_EXCLUDE_REGEX_SIZE_BYTES)
         .build()
         .ok()
@@ -334,18 +369,15 @@ pub fn is_path_excluded_with_regex(
     pattern: &str,
     compiled_regex: Option<&regex::Regex>,
 ) -> bool {
-    let pattern = pattern.trim();
-    if pattern.is_empty() {
+    if pattern.trim().is_empty() {
         return false;
     }
+    let Some(re) = compiled_regex else {
+        return false;
+    };
     let file_name = path.file_name().unwrap_or_default().to_string_lossy();
     let full_path = path.to_string_lossy();
-    if let Some(re) = compiled_regex {
-        if re.is_match(&file_name) || re.is_match(&full_path) {
-            return true;
-        }
-    }
-    file_name == pattern || full_path.contains(pattern)
+    re.is_match(&file_name) || re.is_match(&full_path)
 }
 
 pub fn is_path_excluded(path: &Path, pattern: &str) -> bool {
@@ -454,6 +486,11 @@ where
             continue;
         }
 
+        let canon_root = match root_path.canonicalize() {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+
         let mut stack = VecDeque::new();
         stack.push_back((root_path.clone(), 0usize));
 
@@ -466,7 +503,13 @@ where
                 continue;
             }
 
-            let canon_dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            let canon_dir = match dir.canonicalize() {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
+            if !crate::config::path_starts_with(&canon_dir, &canon_root) {
+                continue;
+            }
             if !visited_dirs.insert(canon_dir) {
                 continue;
             }
@@ -516,6 +559,12 @@ where
                     if is_trash_or_hidden_directory(&file_name) {
                         continue;
                     }
+                    let Ok(canon_child) = path.canonicalize() else {
+                        continue;
+                    };
+                    if !crate::config::path_starts_with(&canon_child, &canon_root) {
+                        continue;
+                    }
                     stack.push_back((path, depth + 1));
                 } else if file_type.is_file() {
                     let meta = match fs::symlink_metadata(&path) {
@@ -539,7 +588,12 @@ where
                             continue;
                         }
                     }
-                    let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+                    let Ok(canon) = path.canonicalize() else {
+                        continue;
+                    };
+                    if !crate::config::path_starts_with(&canon, &canon_root) {
+                        continue;
+                    }
                     if seen_files.insert(canon) {
                         supported_files.push(path);
                     }
@@ -731,6 +785,7 @@ mod tests {
                 exclude_patterns: vec!["IMG_202?.*".to_string(), "*/screenshots/*".to_string()],
                 min_file_size_bytes: Some(100),
                 max_file_size_bytes: Some(2000),
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -805,5 +860,129 @@ mod tests {
 
         assert!(!rules.matches_path_without_size(&top_ss_img, Some(root)));
         assert!(rules.matches_path_without_size(&cam_img, Some(root)));
+    }
+
+    #[test]
+    fn test_exclude_pattern_case_insensitive_and_no_literal_fallback() {
+        // Case-insensitive match by default (e.g., Windows uppercase extensions)
+        assert!(is_path_excluded(Path::new("/tmp/clip.TS"), r"\.(ts|mkv)$"));
+        assert!(is_path_excluded(Path::new("/tmp/movie.MKV"), r"\.(ts|mkv)$"));
+        assert!(is_path_excluded(Path::new("/tmp/clip.ts"), r"\.(ts|mkv)$"));
+
+        // Explicit (?-i) keeps case-sensitive matching
+        assert!(is_path_excluded(Path::new("/tmp/clip.ts"), r"(?-i)\.(ts)$"));
+        assert!(!is_path_excluded(Path::new("/tmp/clip.TS"), r"(?-i)\.(ts)$"));
+
+        // Valid non-matching regex must NOT fall back to literal substring match
+        assert!(!is_path_excluded(
+            Path::new("/tmp/foo^secret.jpg"),
+            "^secret"
+        ));
+        assert!(is_path_excluded(Path::new("secret_file.jpg"), "^secret"));
+
+        // Invalid regex must NOT fall back to literal substring match
+        assert!(!is_path_excluded(
+            Path::new("/tmp/[unclosed.jpg"),
+            "[unclosed"
+        ));
+        assert!(compile_exclude_regex("[unclosed").is_none());
+
+        // Passing None as compiled_regex must return false even if pattern appears in path
+        assert!(!is_path_excluded_with_regex(
+            Path::new("/tmp/literal.jpg"),
+            "literal",
+            None
+        ));
+    }
+
+    #[test]
+    fn test_folder_filter_rules_include_extensions_and_precedence() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+
+        let cfg = WatchedFolderConfig {
+            media_filter: MediaFilter::PhotosOnly,
+            include_extensions: vec![
+                ".JPG".to_string(),
+                "  png ".to_string(),
+                "jpg".to_string(),
+                ".mp4".to_string(),
+            ],
+            exclude_patterns: vec!["secret.*".to_string()],
+            ..Default::default()
+        };
+        let rules = FolderFilterRules::from(&cfg);
+        assert_eq!(rules.include_extensions, vec!["jpg", "png", "mp4"]);
+
+        let keep_jpg = root.join("keep.JPG");
+        let keep_png = root.join("keep.png");
+        let skip_heic = root.join("other.heic");
+        let skip_no_ext = root.join("README");
+        let skip_excluded = root.join("secret.jpg");
+        let skip_media_filter = root.join("clip.mp4");
+
+        for p in [
+            &keep_jpg,
+            &keep_png,
+            &skip_heic,
+            &skip_no_ext,
+            &skip_excluded,
+            &skip_media_filter,
+        ] {
+            fs::write(p, b"data").unwrap();
+        }
+
+        // Case-insensitive match passes
+        assert!(rules.matches_path_without_size(&keep_jpg, Some(root)));
+        assert!(rules.matches_path_without_size(&keep_png, Some(root)));
+        // Non-whitelisted extension and no-extension rejected
+        assert!(!rules.matches_path_without_size(&skip_heic, Some(root)));
+        assert!(!rules.matches_path_without_size(&skip_no_ext, Some(root)));
+        // Exclude ALWAYS beats include
+        assert!(!rules.matches_path_without_size(&skip_excluded, Some(root)));
+        // media_filter runs before include_extensions
+        assert!(!rules.matches_path_without_size(&skip_media_filter, Some(root)));
+
+        // Invalid unvalidated entry fails closed instead of widening whitelist
+        let bad_rules = FolderFilterRules::from(&WatchedFolderConfig {
+            include_extensions: vec!["*.jpg".to_string()],
+            ..Default::default()
+        });
+        assert!(!bad_rules.include_extensions.is_empty());
+        assert!(!bad_rules.matches_path_without_size(&keep_jpg, Some(root)));
+
+        // End-to-end scan honors include_extensions + exclude precedence
+        let scan_opts = ScanOptions {
+            folder_rules: Some(rules),
+            filter_unsupported_files: false,
+            ..Default::default()
+        };
+        let mut found = scan_directories_incremental(
+            &[root.to_path_buf()],
+            &scan_opts,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .unwrap();
+        found.sort();
+        let mut expected = vec![keep_jpg, keep_png];
+        expected.sort();
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn test_validate_exclude_pattern_matches_compile_case_insensitivity() {
+        // With case_insensitive(true), Unicode folding pushes the compiled NFA over
+        // MAX_EXCLUDE_REGEX_SIZE_BYTES even if case-sensitive build succeeds.
+        let pattern = "(?:\\p{Letter}){250}";
+        let compiled = compile_exclude_regex(pattern);
+        let validated = validate_exclude_pattern(pattern);
+        assert_eq!(
+            validated.is_ok(),
+            compiled.is_some(),
+            "validate_exclude_pattern ({:?}) must match compile_exclude_regex ({})",
+            validated,
+            compiled.is_some()
+        );
     }
 }

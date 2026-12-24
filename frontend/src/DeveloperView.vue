@@ -26,6 +26,7 @@ import type { LogEntry } from '../bindings/app/core/models'
 import { Clipboard, Events } from '@wailsio/runtime'
 import { toast } from 'vue-sonner'
 import { preferencesState, refreshPreferences, setNotifyOnComplete } from './utils/configStore'
+import { anonymizeFileName, sanitizeUserMessage } from './utils/logSanitizer'
 import M3Button from './components/ui/M3Button.vue'
 import M3ButtonGroup from './components/ui/M3ButtonGroup.vue'
 import M3Chip from './components/ui/M3Chip.vue'
@@ -114,53 +115,6 @@ let testNotificationTimer: ReturnType<typeof setTimeout> | null = null
 watch(() => mockState.enabled, () => {
   mockLogsCleared.value = false
 })
-
-function anonymizeIdentifier(prefix: string, raw?: string, preserveExt = false): string {
-  if (!raw) return ''
-  let ext = ''
-  if (preserveExt) {
-    const dotIndex = raw.lastIndexOf('.')
-    ext = dotIndex !== -1 ? raw.substring(dotIndex) : ''
-  }
-  let hash = 0
-  for (let i = 0; i < raw.length; i++) {
-    hash = (hash * 31 + raw.charCodeAt(i)) >>> 0
-  }
-  const hex = hash.toString(16).padStart(4, '0').slice(-4)
-  return `${prefix}_${hex}${ext}`
-}
-
-function anonymizeFileName(fileName?: string): string {
-  return anonymizeIdentifier('media', fileName, true)
-}
-
-function sanitizeUserMessage(msg?: string, fileName?: string): string {
-  if (!msg) return ''
-  let sanitized = msg
-  // Redact Bearer tokens and credential query/cookie parameters first
-  sanitized = sanitized.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, 'Bearer [redacted]')
-  sanitized = sanitized.replace(/\b(oauth_token|Token|MasterToken|auth|androidId)=[^\s&;,"']+/g, '$1=[redacted]')
-  // Replace full filesystem paths first (including paths with spaces and single-slash Unix root files)
-  sanitized = sanitized.replace(
-    /(?:[a-zA-Z]:[/\\]|\/)(?:[^\r\n/\\:"*?<>|]+[/\\])*([^\r\n/:\\"*?<>|\s]+(?:\.[^\r\n/:\\"*?<>|\s]+)?)/g,
-    (match, base) => {
-      if (match.startsWith('//')) return match
-      return anonymizeFileName(base)
-    },
-  )
-  // Mask standalone fileName occurrences if not already replaced inside a path
-  if (fileName) {
-    const masked = anonymizeFileName(fileName)
-    if (!sanitized.includes(masked)) {
-      sanitized = sanitized.replaceAll(fileName, masked)
-    }
-  }
-  // Redact account email addresses in diagnostic/auth error messages
-  sanitized = sanitized.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, (email) =>
-    anonymizeIdentifier('account', email.toLowerCase(), false),
-  )
-  return sanitized
-}
 
 async function loadBackendLogs() {
   isFetchingLogs.value = true

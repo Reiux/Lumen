@@ -143,4 +143,64 @@ describe('theme.ts M3E harmonization & defaults', () => {
     expect(hexRelativeLuminance(lightInvOnSurface)).toBeGreaterThan(0.7)
     expect(contrastRatio(lightInvSurface, lightInvOnSurface)).toBeGreaterThanOrEqual(7)
   })
+
+  it('reverts matugen state when get_matugen_colors rejects and ignores stale colors-changed events', async () => {
+    const eventHandlers = new Map<string, Array<(ev: { data: Record<string, string> }) => unknown>>()
+    let resolveStale: (val: Record<string, string>) => void = () => {}
+
+    const mockInvoke = vi.fn<(cmd: string) => Promise<unknown>>((cmd: string) => {
+      if (cmd === 'get_matugen_status') {
+        return Promise.resolve({
+          supported: true,
+          available: false,
+          colors: {},
+        })
+      }
+      if (cmd === 'get_matugen_colors') {
+        return Promise.reject(new Error('matugen unavailable'))
+      }
+      return Promise.resolve(null)
+    })
+
+    vi.doMock('../tauri-compat/wails-runtime', () => ({
+      hasTauri: () => true,
+      tauriInvoke: mockInvoke,
+      Events: {
+        On: (name: string, cb: (ev: { data: Record<string, string> }) => unknown) => {
+          const list = eventHandlers.get(name) ?? []
+          list.push(cb)
+          eventHandlers.set(name, list)
+          return () => {}
+        },
+        Emit: vi.fn(),
+      },
+    }))
+
+    const { initTheme, isMatugenActive, matugenColors, setMatugenEnabled } = await import('./theme')
+    await initTheme()
+
+    await expect(setMatugenEnabled(true)).resolves.toBeUndefined()
+    expect(isMatugenActive.value).toBe(false)
+    expect(localStorage.getItem('lumen_theme_mode')).toBe('preset')
+
+    // Now test race: colors-changed fetch hangs while user disables matugen
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'get_matugen_colors') {
+        return new Promise<Record<string, string>>((resolve) => {
+          resolveStale = resolve
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    const listener = eventHandlers.get('matugen:colors-changed')?.[0]
+    expect(listener).toBeDefined()
+    const stalePromise = listener!({ data: { primary: '#ff0000' } })
+    await setMatugenEnabled(false)
+    resolveStale({ primary: '#00ff00', surface: '#111111' })
+    await stalePromise
+
+    expect(matugenColors.value?.primary).not.toBe('#00ff00')
+    vi.doUnmock('../tauri-compat/wails-runtime')
+  })
 })

@@ -354,13 +354,11 @@ async function saveRelink() {
 
 function openSyncModal(album: TrackedAlbum) {
   syncTargetAlbum.value = album
-  const matchingFolder = watchedFolders.value.find(
-    (wf) =>
-      wf.albumMode === 'custom' &&
-      wf.albumNameOrKey &&
-      wf.albumNameOrKey.trim() === album.albumKey,
+  const matchingFolder = linkedFolderForAlbum(album)
+  const fallbackFolder = watchedFolders.value.find(
+    (wf) => !wf.accountEmail || wf.accountEmail.toLowerCase() === album.accountEmail.toLowerCase(),
   )
-  syncFolderPath.value = matchingFolder?.path || watchedFolders.value[0]?.path || ''
+  syncFolderPath.value = matchingFolder?.path || fallbackFolder?.path || ''
   syncIncludeSubfolders.value = matchingFolder ? matchingFolder.includeSubfolders : false
   showSyncModal.value = true
 }

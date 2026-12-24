@@ -43,6 +43,8 @@ impl FileSnapshot {
 }
 
 const MAX_TRANSIENT_RETRIES: usize = 3;
+const MAX_HASH_CHECK_RATE_LIMIT_RETRIES: usize = 2;
+const HASH_CHECK_RATE_LIMIT_PAUSE: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn resolve_timestamp_source(opts: &UploadOptions) -> TimestampSource {
     match opts.timestamp_source {
@@ -218,6 +220,7 @@ pub struct UploadEngine {
     config_manager: Arc<ConfigManager>,
     hash_cache: Option<HashCache>,
     album_registry: AlbumRegistry,
+    token_managers: Arc<std::sync::Mutex<HashMap<String, TokenManager>>>,
     cancelled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
 }
@@ -232,8 +235,21 @@ impl UploadEngine {
             config_manager,
             hash_cache,
             album_registry,
+            token_managers: Arc::new(std::sync::Mutex::new(HashMap::new())),
             cancelled: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn invalidate_account_token(&self, account_email: &str) {
+        let key = account_email.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        if let Ok(mut tm_map) = self.token_managers.lock() {
+            if let Some(tm) = tm_map.remove(&key) {
+                tm.invalidate_all();
+            }
         }
     }
 
@@ -310,9 +326,8 @@ impl UploadEngine {
         let breakers: Arc<tokio::sync::Mutex<HashMap<String, Arc<CircuitBreaker>>>> =
             Arc::new(tokio::sync::Mutex::new(HashMap::new()));
 
-        // Token managers per account
-        let token_managers: Arc<tokio::sync::Mutex<HashMap<String, TokenManager>>> =
-            Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+        // Token managers per account (owned by UploadEngine so credential removal can invalidate them)
+        let token_managers = self.token_managers.clone();
 
         // Shared HTTP client across workers and album attachment when proxy configuration is valid
         let initial_proxy = self.config_manager.get_preferences().proxy;
@@ -331,6 +346,13 @@ impl UploadEngine {
         let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(work_items)));
         let results = Arc::new(tokio::sync::Mutex::new(Vec::<(FileUploadResult, HashMap<PathBuf, FileSnapshot>)>::new()));
 
+        // Gate hash_cache handle on opts.use_local_hash_cache so disabled runs never touch
+        // hash_cache.db (including upload_sessions reads, writes, or deletes).
+        let run_hash_cache = opts
+            .use_local_hash_cache
+            .then(|| self.hash_cache.clone())
+            .flatten();
+
         let mut tasks = Vec::new();
 
         for worker_id in 0..num_threads {
@@ -338,7 +360,7 @@ impl UploadEngine {
             let results = results.clone();
             let event_tx = event_tx.clone();
             let config_mgr = self.config_manager.clone();
-            let hash_cache = self.hash_cache.clone();
+            let hash_cache = run_hash_cache.clone();
             let opts = opts.clone();
             let cancelled = self.cancelled.clone();
             let paused = self.paused.clone();
@@ -602,8 +624,12 @@ impl UploadEngine {
                     };
 
                     let tm = {
-                        let mut tm_map = token_managers.lock().await;
-                        tm_map.entry(account_email.clone()).or_insert_with(|| TokenManager::new(&account_email)).clone()
+                        let tm_key = account_email.trim().to_ascii_lowercase();
+                        let mut tm_map = token_managers.lock().unwrap();
+                        tm_map
+                            .entry(tm_key)
+                            .or_insert_with(|| TokenManager::new(&account_email))
+                            .clone()
                     };
                     api.set_token_manager(tm);
                     api.set_rate_limiter(worker_limiter.clone());
@@ -673,14 +699,15 @@ impl UploadEngine {
             } else {
                 count_uploaded += 1;
                 if !opts.dry_run && !res.media_key.is_empty() && res.skip_code != "dry-run" {
+                    let trimmed_album = opts.album_name.trim();
                     let target_album = if opts.album_auto_mode {
                         res.path.parent()
                             .and_then(|p| p.file_name())
                             .and_then(|n| n.to_str())
                             .unwrap_or("")
                             .to_string()
-                    } else if !opts.album_name.is_empty() {
-                        opts.album_name.clone()
+                    } else if !trimmed_album.is_empty() {
+                        trimmed_album.to_string()
                     } else {
                         String::new()
                     };
@@ -700,36 +727,72 @@ impl UploadEngine {
         // Attach to albums if requested
         let configured_proxy = self.config_manager.get_preferences().proxy;
         for (account, albums) in album_batches {
-            let cred = self.config_manager.get_credential_for_account(Some(&account)).unwrap_or_default();
-            let api_opts = ApiOptions {
-                account: account.clone(),
-                proxy: configured_proxy.clone(),
-                saver: opts.saver,
-                use_quota: opts.use_quota,
-                speed_limit_kbps: opts.upload_speed_limit_kbps,
-                custom_endpoint_base: opts.custom_endpoint_base.clone(),
-            };
-            let api_res = if configured_proxy == shared_client_cache.0 {
-                if let Some(ref client) = shared_client_cache.1 {
-                    Api::new_with_client(api_opts, &cred, client.clone())
-                } else {
-                    Api::new(api_opts, &cred)
+            if self.cancelled.load(Ordering::Relaxed) {
+                for (name, items) in albums {
+                    for (idx, _) in items {
+                        if let Some(res) = finished_results.get_mut(idx) {
+                            if !res.is_error {
+                                res.is_error = true;
+                                res.skip_code = "cancelled".to_string();
+                                res.error_message = format!("Album attachment cancelled for '{}'", name);
+                                count_failed += 1;
+                                count_uploaded = count_uploaded.saturating_sub(1);
+                            }
+                        }
+                    }
                 }
-            } else {
-                Api::new(api_opts, &cred)
-            };
+                continue;
+            }
+            let api_res = self
+                .config_manager
+                .get_credential_for_account(Some(&account))
+                .map_err(crate::api::ApiError::Auth)
+                .and_then(|cred| {
+                    let api_opts = ApiOptions {
+                        account: account.clone(),
+                        proxy: configured_proxy.clone(),
+                        saver: opts.saver,
+                        use_quota: opts.use_quota,
+                        speed_limit_kbps: opts.upload_speed_limit_kbps,
+                        custom_endpoint_base: opts.custom_endpoint_base.clone(),
+                    };
+                    if configured_proxy == shared_client_cache.0 {
+                        if let Some(ref client) = shared_client_cache.1 {
+                            Api::new_with_client(api_opts, &cred, client.clone())
+                        } else {
+                            Api::new(api_opts, &cred)
+                        }
+                    } else {
+                        Api::new(api_opts, &cred)
+                    }
+                });
             match api_res {
                 Ok(mut api) => {
                     let tm = {
-                        let mut tm_map = token_managers.lock().await;
+                        let tm_key = account.trim().to_ascii_lowercase();
+                        let mut tm_map = token_managers.lock().unwrap();
                         tm_map
-                            .entry(account.clone())
+                            .entry(tm_key)
                             .or_insert_with(|| TokenManager::new(&account))
                             .clone()
                     };
                     api.set_token_manager(tm);
                     let mgr = AlbumManager::new(Arc::new(api), &account, self.album_registry.clone());
                     for (name, items) in albums {
+                        if self.cancelled.load(Ordering::Relaxed) {
+                            for (idx, _) in items {
+                                if let Some(res) = finished_results.get_mut(idx) {
+                                    if !res.is_error {
+                                        res.is_error = true;
+                                        res.skip_code = "cancelled".to_string();
+                                        res.error_message = format!("Album attachment cancelled for '{}'", name);
+                                        count_failed += 1;
+                                        count_uploaded = count_uploaded.saturating_sub(1);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         let keys: Vec<String> = items.iter().map(|(_, k)| k.clone()).collect();
                         let total_items = keys.len();
                         let _ = event_tx.send(UploadEvent::AlbumProgress {
@@ -740,7 +803,63 @@ impl UploadEngine {
                             is_complete: false,
                         }).await;
 
-                        match mgr.add_to_album(&keys, &name).await {
+                        let add_res = if !opts.album_auto_mode
+                            && (crate::album::is_album_link(&name) || crate::album::is_album_key(&name))
+                        {
+                            let mut created = Vec::new();
+                            let mut err = None;
+                            for chunk in keys.chunks(crate::album::ALBUM_BATCH_SIZE) {
+                                if self.cancelled.load(Ordering::Relaxed) {
+                                    err = Some(crate::album::AlbumError::Cancelled);
+                                    break;
+                                }
+                                match mgr.add_to_album(chunk, &name).await {
+                                    Ok(mut ks) => created.append(&mut ks),
+                                    Err(e) => {
+                                        err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                            match err {
+                                Some(e) => Err(e),
+                                None => {
+                                    created.dedup();
+                                    Ok(created)
+                                }
+                            }
+                        } else {
+                            let mut created = Vec::new();
+                            let mut err = None;
+                            for (idx, chunk) in keys.chunks(crate::album::ALBUM_LIMIT).enumerate() {
+                                if self.cancelled.load(Ordering::Relaxed) {
+                                    err = Some(crate::album::AlbumError::Cancelled);
+                                    break;
+                                }
+                                let title = if keys.len() > crate::album::ALBUM_LIMIT {
+                                    format!("{} ({})", name, idx + 1)
+                                } else {
+                                    name.clone()
+                                };
+                                match mgr.add_to_album_by_name(&title, chunk.to_vec()).await {
+                                    Ok(key) => {
+                                        if !key.is_empty() {
+                                            created.push(key);
+                                        }
+                                    }
+                                    Err(e) => {
+                                        err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                            match err {
+                                Some(e) => Err(e),
+                                None => Ok(created),
+                            }
+                        };
+
+                        match add_res {
                             Ok(created_keys) => {
                                 tracing::info!("Successfully added {} items to album '{}' (keys: {:?})", keys.len(), name, created_keys);
                                 let _ = event_tx.send(UploadEvent::AlbumProgress {
@@ -752,11 +871,16 @@ impl UploadEngine {
                                 }).await;
                             }
                             Err(e) => {
+                                let is_cancelled = matches!(e, crate::album::AlbumError::Cancelled);
                                 if matches!(e, crate::album::AlbumError::NotFound(_)) {
                                     let _ = self.album_registry.mark_missing(&account, &name);
                                 }
                                 let err_msg = e.to_string();
-                                tracing::error!("Failed to add items to album '{}': {}", name, err_msg);
+                                if is_cancelled {
+                                    tracing::info!("Album attachment cancelled for '{}'", name);
+                                } else {
+                                    tracing::error!("Failed to add items to album '{}': {}", name, err_msg);
+                                }
                                 let _ = event_tx.send(UploadEvent::AlbumError {
                                     album_name: name.clone(),
                                     error: err_msg.clone(),
@@ -765,6 +889,9 @@ impl UploadEngine {
                                     if let Some(res) = finished_results.get_mut(idx) {
                                         if !res.is_error {
                                             res.is_error = true;
+                                            if is_cancelled {
+                                                res.skip_code = "cancelled".to_string();
+                                            }
                                             res.error_message = format!("Album error for '{}': {}", name, err_msg);
                                             count_failed += 1;
                                             count_uploaded = count_uploaded.saturating_sub(1);
@@ -804,21 +931,12 @@ impl UploadEngine {
             failed: count_failed,
         }).await;
 
-        let album_requested = opts.album_auto_mode || !opts.album_name.trim().is_empty();
-        if (opts.delete_from_host || opts.trash_on_delete) && !opts.dry_run {
-            for (res, snaps) in finished_results.iter().zip(result_snapshots.iter()) {
-                if !res.is_error
-                    && res.skip_code != "dry-run"
-                    && res.skip_code != "hash-cache"
-                    && res.skip_code != "live-photo-partial-remote"
-                    && !(album_requested && res.skipped)
-                {
-                    for p in &res.paths {
-                        remove_regular_file_if_not_symlink(p, snaps.get(p), opts.trash_on_delete);
-                    }
-                }
-            }
-        }
+        apply_post_upload_deletion(
+            &finished_results,
+            &result_snapshots,
+            &opts,
+            |target| trash::delete(target).map_err(|e| e.to_string()),
+        );
 
         Ok(finished_results)
     }
@@ -969,12 +1087,11 @@ impl UploadEngine {
             }
         };
 
-        // Stage 1.5: Local Hash Cache Check (never short-circuit when delete_from_host or trash_on_delete is enabled;
-        // always verify remotely before allowing local deletion)
+        // Stage 1.5: Local Hash Cache Check (never short-circuit when delete_from_host is enabled;
+        // always verify remotely before allowing local deletion or trashing)
         if !opts.force_upload
             && opts.use_local_hash_cache
             && !opts.delete_from_host
-            && !opts.trash_on_delete
         {
             if let Some(cache) = hash_cache {
                 if let Ok(Some(cached_key)) = cache.get_async(account_email, &sha1_b64, file_size).await {
@@ -1020,7 +1137,15 @@ impl UploadEngine {
                 attempt: 1,
             })).await;
 
-            match api.find_remote_media_by_hash(&sha1_bytes).await {
+            match Self::find_remote_media_with_rate_limit_retry(
+                api,
+                &sha1_bytes,
+                account_email,
+                breaker,
+                cancelled.as_ref(),
+            )
+            .await
+            {
                 Ok(Some(remote_key)) => {
                     if opts.use_local_hash_cache {
                         if let Some(cache) = hash_cache {
@@ -1067,20 +1192,36 @@ impl UploadEngine {
                 Err(e) => {
                     let err_str = e.to_string();
                     let kind = classify_error(&err_str);
-                    if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) {
-                        breaker.trip(kind, account_email, &err_str);
-                    } else if matches!(e, ApiError::Auth(_)) {
-                        breaker.trip(ErrorKind::SignInRequired, account_email, &err_str);
-                    } else if kind == ErrorKind::RateLimited {
-                        breaker.pause(std::time::Duration::from_secs(30), account_email, &err_str);
-                    }
-                    if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) || matches!(e, ApiError::Auth(_)) {
+                    if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted)
+                        || matches!(e, ApiError::Auth(_))
+                    {
                         return FileUploadResult {
                             media_key: String::new(),
                             is_error: true,
                             is_live_photo: false,
                             skipped: false,
                             skip_code: "auth-failure".to_string(),
+                            skip_reason: String::new(),
+                            error_message: err_str,
+                            path: path.to_path_buf(),
+                            paths: vec![path.to_path_buf()],
+                            size_bytes: file_size,
+                            duration_ms: 0,
+                            account_email: account_email.to_string(),
+                        };
+                    }
+                    if kind == ErrorKind::RateLimited {
+                        let skip_code = if cancelled.load(Ordering::Relaxed) {
+                            "cancelled"
+                        } else {
+                            "rate-limited"
+                        };
+                        return FileUploadResult {
+                            media_key: String::new(),
+                            is_error: true,
+                            is_live_photo: false,
+                            skipped: false,
+                            skip_code: skip_code.to_string(),
                             skip_reason: String::new(),
                             error_message: err_str,
                             path: path.to_path_buf(),
@@ -1490,8 +1631,8 @@ impl UploadEngine {
             let mut photo_from_cache = false;
             let mut video_from_cache = false;
 
-            // Never short-circuit via local-only cache when delete_from_host or trash_on_delete is enabled
-            if opts.use_local_hash_cache && !opts.delete_from_host && !opts.trash_on_delete {
+            // Never short-circuit via local-only cache when delete_from_host is enabled
+            if opts.use_local_hash_cache && !opts.delete_from_host {
                 if let Some(cache) = hash_cache {
                     photo_remote = cache.get_async(account_email, &photo_b64, p_meta.len() as i64).await.ok().flatten();
                     photo_from_cache = photo_remote.is_some();
@@ -1501,7 +1642,15 @@ impl UploadEngine {
             }
 
             if photo_remote.is_none() {
-                match api.find_remote_media_by_hash(&photo_sha1).await {
+                match Self::find_remote_media_with_rate_limit_retry(
+                    api,
+                    &photo_sha1,
+                    account_email,
+                    breaker,
+                    cancelled.as_ref(),
+                )
+                .await
+                {
                     Ok(res) => {
                         if let Some(ref key) = res {
                             if opts.use_local_hash_cache {
@@ -1525,14 +1674,9 @@ impl UploadEngine {
                     Err(e) => {
                         let err_str = e.to_string();
                         let kind = classify_error(&err_str);
-                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) {
-                            breaker.trip(kind, account_email, &err_str);
-                        } else if matches!(e, ApiError::Auth(_)) {
-                            breaker.trip(ErrorKind::SignInRequired, account_email, &err_str);
-                        } else if kind == ErrorKind::RateLimited {
-                            breaker.pause(std::time::Duration::from_secs(30), account_email, &err_str);
-                        }
-                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) || matches!(e, ApiError::Auth(_)) {
+                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted)
+                            || matches!(e, ApiError::Auth(_))
+                        {
                             return FileUploadResult {
                                 media_key: String::new(),
                                 is_error: true,
@@ -1548,12 +1692,41 @@ impl UploadEngine {
                                 account_email: account_email.to_string(),
                             };
                         }
+                        if kind == ErrorKind::RateLimited {
+                            let skip_code = if cancelled.load(Ordering::Relaxed) {
+                                "cancelled"
+                            } else {
+                                "rate-limited"
+                            };
+                            return FileUploadResult {
+                                media_key: String::new(),
+                                is_error: true,
+                                is_live_photo: true,
+                                skipped: false,
+                                skip_code: skip_code.to_string(),
+                                skip_reason: String::new(),
+                                error_message: err_str,
+                                path: pair.photo_path.clone(),
+                                paths: vec![pair.photo_path.clone(), pair.video_path.clone()],
+                                size_bytes: total_size,
+                                duration_ms: 0,
+                                account_email: account_email.to_string(),
+                            };
+                        }
                         warn!("Remote photo hash check warning: {}, proceeding with upload", e);
                     }
                 }
             }
             if video_remote.is_none() {
-                match api.find_remote_media_by_hash(&video_sha1).await {
+                match Self::find_remote_media_with_rate_limit_retry(
+                    api,
+                    &video_sha1,
+                    account_email,
+                    breaker,
+                    cancelled.as_ref(),
+                )
+                .await
+                {
                     Ok(res) => {
                         if let Some(ref key) = res {
                             if opts.use_local_hash_cache {
@@ -1577,20 +1750,36 @@ impl UploadEngine {
                     Err(e) => {
                         let err_str = e.to_string();
                         let kind = classify_error(&err_str);
-                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) {
-                            breaker.trip(kind, account_email, &err_str);
-                        } else if matches!(e, ApiError::Auth(_)) {
-                            breaker.trip(ErrorKind::SignInRequired, account_email, &err_str);
-                        } else if kind == ErrorKind::RateLimited {
-                            breaker.pause(std::time::Duration::from_secs(30), account_email, &err_str);
-                        }
-                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) || matches!(e, ApiError::Auth(_)) {
+                        if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted)
+                            || matches!(e, ApiError::Auth(_))
+                        {
                             return FileUploadResult {
                                 media_key: String::new(),
                                 is_error: true,
                                 is_live_photo: true,
                                 skipped: false,
                                 skip_code: "auth-failure".to_string(),
+                                skip_reason: String::new(),
+                                error_message: err_str,
+                                path: pair.photo_path.clone(),
+                                paths: vec![pair.photo_path.clone(), pair.video_path.clone()],
+                                size_bytes: total_size,
+                                duration_ms: 0,
+                                account_email: account_email.to_string(),
+                            };
+                        }
+                        if kind == ErrorKind::RateLimited {
+                            let skip_code = if cancelled.load(Ordering::Relaxed) {
+                                "cancelled"
+                            } else {
+                                "rate-limited"
+                            };
+                            return FileUploadResult {
+                                media_key: String::new(),
+                                is_error: true,
+                                is_live_photo: true,
+                                skipped: false,
+                                skip_code: skip_code.to_string(),
                                 skip_reason: String::new(),
                                 error_message: err_str,
                                 path: pair.photo_path.clone(),
@@ -1917,11 +2106,55 @@ impl UploadEngine {
     }
 }
 
+fn apply_post_upload_deletion<F>(
+    finished_results: &[FileUploadResult],
+    result_snapshots: &[HashMap<PathBuf, FileSnapshot>],
+    opts: &UploadOptions,
+    mut trasher: F,
+) where
+    F: FnMut(&Path) -> Result<(), String>,
+{
+    let album_requested = opts.album_auto_mode || !opts.album_name.trim().is_empty();
+    if opts.delete_from_host && !opts.dry_run {
+        for (res, snaps) in finished_results.iter().zip(result_snapshots.iter()) {
+            if !res.is_error
+                && res.skip_code != "dry-run"
+                && res.skip_code != "hash-cache"
+                && res.skip_code != "live-photo-partial-remote"
+                && !(album_requested && res.skipped)
+            {
+                for p in &res.paths {
+                    remove_regular_file_with_trasher(
+                        p,
+                        snaps.get(p),
+                        opts.trash_on_delete,
+                        &mut trasher,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 fn remove_regular_file_if_not_symlink(
     path: &Path,
     expected: Option<&FileSnapshot>,
     trash_on_delete: bool,
 ) {
+    remove_regular_file_with_trasher(path, expected, trash_on_delete, |target| {
+        trash::delete(target).map_err(|e| e.to_string())
+    });
+}
+
+fn remove_regular_file_with_trasher<F>(
+    path: &Path,
+    expected: Option<&FileSnapshot>,
+    trash_on_delete: bool,
+    mut trasher: F,
+) where
+    F: FnMut(&Path) -> Result<(), String>,
+{
     let Some(expected_snap) = expected else {
         warn!(
             "Skipping deletion of '{}' because no pre-upload metadata snapshot was recorded",
@@ -1940,7 +2173,7 @@ fn remove_regular_file_if_not_symlink(
                 return;
             }
             if trash_on_delete {
-                if let Err(e) = trash::delete(path) {
+                if let Err(e) = trasher(path) {
                     warn!("Failed to move '{}' to Trash: {}", path.display(), e);
                 }
             } else if let Err(e) = fs::remove_file(path) {
@@ -1959,6 +2192,69 @@ impl UploadEngine {
             }
             let rem = deadline.saturating_duration_since(std::time::Instant::now());
             tokio::time::sleep(rem.min(std::time::Duration::from_millis(250))).await;
+        }
+    }
+
+    async fn find_remote_media_with_rate_limit_retry(
+        api: &Api,
+        sha1: &[u8],
+        account_email: &str,
+        breaker: &CircuitBreaker,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<String>, ApiError> {
+        Self::find_remote_media_with_rate_limit_retry_pause(
+            api,
+            sha1,
+            account_email,
+            breaker,
+            cancelled,
+            HASH_CHECK_RATE_LIMIT_PAUSE,
+        )
+        .await
+    }
+
+    async fn find_remote_media_with_rate_limit_retry_pause(
+        api: &Api,
+        sha1: &[u8],
+        account_email: &str,
+        breaker: &CircuitBreaker,
+        cancelled: &AtomicBool,
+        pause_duration: std::time::Duration,
+    ) -> Result<Option<String>, ApiError> {
+        let mut attempt = 0usize;
+        loop {
+            match api.find_remote_media_by_hash(sha1).await {
+                Ok(res) => return Ok(res),
+                Err(e) => {
+                    let err_str = e.to_string();
+                    let kind = classify_error(&err_str);
+                    if matches!(kind, ErrorKind::SignInRequired | ErrorKind::AccountRestricted) {
+                        breaker.trip(kind, account_email, &err_str);
+                        return Err(e);
+                    }
+                    if matches!(e, ApiError::Auth(_)) {
+                        breaker.trip(ErrorKind::SignInRequired, account_email, &err_str);
+                        return Err(e);
+                    }
+                    if kind == ErrorKind::RateLimited {
+                        breaker.pause(pause_duration, account_email, &err_str);
+                        if cancelled.load(Ordering::Relaxed)
+                            || attempt >= MAX_HASH_CHECK_RATE_LIMIT_RETRIES
+                        {
+                            return Err(e);
+                        }
+                        attempt += 1;
+                        if let Some(remaining) = breaker.pause_remaining() {
+                            Self::sleep_cancellable(remaining, cancelled).await;
+                        }
+                        if cancelled.load(Ordering::Relaxed) {
+                            return Err(e);
+                        }
+                        continue;
+                    }
+                    return Err(e);
+                }
+            }
         }
     }
 
@@ -2090,5 +2386,256 @@ mod tests {
 
         assert!(!unchanged.exists(), "unchanged file should be removed");
         assert!(modified.exists(), "modified-in-place file must NOT be deleted");
+    }
+
+    #[test]
+    fn test_remove_regular_file_with_trasher_never_unlinks_on_error() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("keep_on_trash_err.jpg");
+        fs::write(&file, b"important photo").unwrap();
+        let snap = FileSnapshot::from_metadata(&fs::symlink_metadata(&file).unwrap());
+
+        let mut called = Vec::new();
+        remove_regular_file_with_trasher(&file, Some(&snap), true, |target| {
+            called.push(target.to_path_buf());
+            Err("trash backend unavailable".to_string())
+        });
+
+        assert_eq!(called, vec![file.clone()]);
+        assert!(
+            file.exists(),
+            "trasher failure must NEVER fall back to fs::remove_file"
+        );
+
+        let mut ok_called = Vec::new();
+        remove_regular_file_with_trasher(&file, Some(&snap), true, |target| {
+            ok_called.push(target.to_path_buf());
+            Ok(())
+        });
+        assert_eq!(ok_called, vec![file.clone()]);
+        assert!(
+            file.exists(),
+            "trash_on_delete=true must invoke trasher and never call fs::remove_file"
+        );
+    }
+
+    #[test]
+    fn test_apply_post_upload_deletion_gates_and_live_photo_pairs() {
+        let dir = tempdir().unwrap();
+        let single = dir.path().join("single.jpg");
+        let live_photo = dir.path().join("IMG_0001.HEIC");
+        let live_video = dir.path().join("IMG_0001.MOV");
+        fs::write(&single, b"single").unwrap();
+        fs::write(&live_photo, b"heic").unwrap();
+        fs::write(&live_video, b"mov").unwrap();
+
+        let mk_snap = |p: &Path| FileSnapshot::from_metadata(&fs::symlink_metadata(p).unwrap());
+        let results = vec![
+            FileUploadResult {
+                media_key: "k1".to_string(),
+                is_error: false,
+                is_live_photo: false,
+                skipped: false,
+                skip_code: String::new(),
+                skip_reason: String::new(),
+                error_message: String::new(),
+                path: single.clone(),
+                paths: vec![single.clone()],
+                size_bytes: 6,
+                duration_ms: 1,
+                account_email: "user@example.com".to_string(),
+            },
+            FileUploadResult {
+                media_key: "k2".to_string(),
+                is_error: false,
+                is_live_photo: true,
+                skipped: false,
+                skip_code: String::new(),
+                skip_reason: String::new(),
+                error_message: String::new(),
+                path: live_photo.clone(),
+                paths: vec![live_photo.clone(), live_video.clone()],
+                size_bytes: 7,
+                duration_ms: 1,
+                account_email: "user@example.com".to_string(),
+            },
+        ];
+        let snapshots = vec![
+            HashMap::from([(single.clone(), mk_snap(&single))]),
+            HashMap::from([
+                (live_photo.clone(), mk_snap(&live_photo)),
+                (live_video.clone(), mk_snap(&live_video)),
+            ]),
+        ];
+
+        // 1. delete_from_host=false, trash_on_delete=true must NEVER invoke trasher or unlink
+        let mut trashed_disabled = Vec::new();
+        apply_post_upload_deletion(
+            &results,
+            &snapshots,
+            &UploadOptions {
+                delete_from_host: false,
+                trash_on_delete: true,
+                ..Default::default()
+            },
+            |target| {
+                trashed_disabled.push(target.to_path_buf());
+                Ok(())
+            },
+        );
+        assert!(trashed_disabled.is_empty());
+        assert!(single.exists() && live_photo.exists() && live_video.exists());
+
+        // 2. delete_from_host=true, trash_on_delete=true trashes single file and both Live Photo paths
+        let mut trashed_enabled = Vec::new();
+        apply_post_upload_deletion(
+            &results,
+            &snapshots,
+            &UploadOptions {
+                delete_from_host: true,
+                trash_on_delete: true,
+                ..Default::default()
+            },
+            |target| {
+                trashed_enabled.push(target.to_path_buf());
+                Ok(())
+            },
+        );
+        assert_eq!(
+            trashed_enabled,
+            vec![single.clone(), live_photo.clone(), live_video.clone()]
+        );
+        assert!(
+            single.exists() && live_photo.exists() && live_video.exists(),
+            "trasher mock did not unlink files, proving fs::remove_file was not called"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_find_remote_media_rate_limit_retries_then_succeeds_and_bounds_exhaustion() {
+        use std::sync::atomic::AtomicUsize;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+        struct SequenceResponder {
+            hits: Arc<AtomicUsize>,
+            fail_count: usize,
+        }
+        impl Respond for SequenceResponder {
+            fn respond(&self, _request: &Request) -> ResponseTemplate {
+                let idx = self.hits.fetch_add(1, Ordering::SeqCst);
+                if idx < self.fail_count {
+                    ResponseTemplate::new(429).set_body_string("Too Many Requests")
+                } else {
+                    ResponseTemplate::new(200).set_body_bytes(Vec::<u8>::new())
+                }
+            }
+        }
+
+        // Case 1: 429 once -> waits pause -> retries -> succeeds
+        let server_ok = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=tok\nExpiry=3600\n"))
+            .mount(&server_ok)
+            .await;
+        let hits_ok = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("POST"))
+            .and(path("/5084965799730810217"))
+            .respond_with(SequenceResponder {
+                hits: hits_ok.clone(),
+                fail_count: 1,
+            })
+            .mount(&server_ok)
+            .await;
+        let api_ok = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server_ok.uri()),
+                ..Default::default()
+            },
+            "androidId=1&Email=alice@example.com&Token=tok",
+        )
+        .unwrap();
+        let breaker_ok = CircuitBreaker::new(|_| {});
+        let cancelled = AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        let res_ok = UploadEngine::find_remote_media_with_rate_limit_retry_pause(
+            &api_ok,
+            &[1u8; 20],
+            "alice@example.com",
+            &breaker_ok,
+            &cancelled,
+            std::time::Duration::from_millis(25),
+        )
+        .await;
+        assert!(res_ok.is_ok(), "expected retry after 429 to succeed: {:?}", res_ok);
+        assert_eq!(hits_ok.load(Ordering::SeqCst), 2);
+        assert!(started.elapsed() >= std::time::Duration::from_millis(20));
+
+        // Case 2: persistent 429 -> bounded to MAX_HASH_CHECK_RATE_LIMIT_RETRIES + 1 attempts
+        let server_fail = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=tok\nExpiry=3600\n"))
+            .mount(&server_fail)
+            .await;
+        let hits_fail = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("POST"))
+            .and(path("/5084965799730810217"))
+            .respond_with(SequenceResponder {
+                hits: hits_fail.clone(),
+                fail_count: 10,
+            })
+            .mount(&server_fail)
+            .await;
+        let api_fail = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server_fail.uri()),
+                ..Default::default()
+            },
+            "androidId=1&Email=alice@example.com&Token=tok",
+        )
+        .unwrap();
+        let breaker_fail = CircuitBreaker::new(|_| {});
+        let res_fail = UploadEngine::find_remote_media_with_rate_limit_retry_pause(
+            &api_fail,
+            &[1u8; 20],
+            "alice@example.com",
+            &breaker_fail,
+            &cancelled,
+            std::time::Duration::from_millis(10),
+        )
+        .await;
+        assert!(matches!(res_fail, Err(ApiError::HttpStatus { status: 429, .. })));
+        assert_eq!(
+            hits_fail.load(Ordering::SeqCst),
+            MAX_HASH_CHECK_RATE_LIMIT_RETRIES + 1
+        );
+    }
+
+    #[test]
+    fn test_invalidate_account_token_clears_and_removes_cached_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_mgr = Arc::new(ConfigManager::new_with_mock_keyring(dir.path().join("lumen.config")));
+        let engine = UploadEngine::new(cfg_mgr, None, AlbumRegistry::in_memory());
+
+        let alice_tm = TokenManager::new("Alice@Example.com");
+        alice_tm.set_token("secret_access_token".to_string(), std::time::Duration::from_secs(3600));
+        let bob_tm = TokenManager::new("bob@example.com");
+        bob_tm.set_token("bob_token".to_string(), std::time::Duration::from_secs(3600));
+
+        {
+            let mut map = engine.token_managers.lock().unwrap();
+            map.insert("alice@example.com".to_string(), alice_tm.clone());
+            map.insert("bob@example.com".to_string(), bob_tm.clone());
+        }
+
+        engine.invalidate_account_token("  ALICE@example.com ");
+        assert!(alice_tm.get_cached_token().is_none());
+        assert!(!engine.token_managers.lock().unwrap().contains_key("alice@example.com"));
+        assert_eq!(bob_tm.get_cached_token(), Some("bob_token".to_string()));
+        assert!(engine.token_managers.lock().unwrap().contains_key("bob@example.com"));
     }
 }

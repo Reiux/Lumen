@@ -9,7 +9,6 @@ use tokio::sync::mpsc;
 use crate::scanner::{
     directory_has_nomedia, is_ignored_temp_file, is_path_excluded_with_regex,
     is_supported_by_google_photos, is_trash_or_hidden_directory, FolderFilterRules,
-    MAX_EXCLUDE_REGEX_SIZE_BYTES,
 };
 
 const MAX_ZERO_BYTE_CHECKS: usize = 2;
@@ -224,15 +223,7 @@ impl FolderWatcher {
     }
 
     pub fn set_filter_options(&self, filter_unsupported: bool, exclude_pattern: String) {
-        let trimmed = exclude_pattern.trim();
-        let exclude_regex = if trimmed.is_empty() || trimmed.len() > 1024 {
-            None
-        } else {
-            regex::RegexBuilder::new(trimmed)
-                .size_limit(MAX_EXCLUDE_REGEX_SIZE_BYTES)
-                .build()
-                .ok()
-        };
+        let exclude_regex = crate::scanner::compile_exclude_regex(&exclude_pattern);
         let mut opts = self.filter_options.lock().unwrap();
         opts.filter_unsupported = filter_unsupported;
         opts.exclude_pattern = exclude_pattern;
@@ -671,6 +662,7 @@ mod tests {
                 ],
                 min_file_size_bytes: Some(100),
                 max_file_size_bytes: Some(2000),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -831,5 +823,119 @@ mod tests {
         assert!(err.contains("Failed to watch"));
         assert!(fw.watcher.is_none());
         assert!(fw.stop_tx.is_none());
+    }
+
+    #[test]
+    fn test_watcher_set_filter_options_reuses_case_insensitive_exclude_regex() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("Watched");
+        fs::create_dir_all(&root).unwrap();
+
+        let fw = FolderWatcher::new(Duration::from_millis(50));
+        fw.set_filter_options(true, r"\.(ts|mkv)$".to_string());
+        let opts = fw.filter_options.lock().unwrap().clone();
+        assert!(opts.exclude_regex.is_some());
+        assert!(!should_watch_path_with_configs(
+            &root.join("clip.TS"),
+            &HashMap::new(),
+            true,
+            &opts.exclude_pattern,
+            opts.exclude_regex.as_ref(),
+            None
+        ));
+        assert!(!should_watch_path_with_configs(
+            &root.join("movie.MKV"),
+            &HashMap::new(),
+            true,
+            &opts.exclude_pattern,
+            opts.exclude_regex.as_ref(),
+            None
+        ));
+
+        // Explicit (?-i) stays case-sensitive
+        fw.set_filter_options(true, r"(?-i)\.(ts)$".to_string());
+        let opts_cs = fw.filter_options.lock().unwrap().clone();
+        assert!(should_watch_path_with_configs(
+            &root.join("clip.TS"),
+            &HashMap::new(),
+            true,
+            &opts_cs.exclude_pattern,
+            opts_cs.exclude_regex.as_ref(),
+            None
+        ));
+
+        // Invalid regex must not silently match literal substring
+        fw.set_filter_options(true, "[unclosed".to_string());
+        let opts_bad = fw.filter_options.lock().unwrap().clone();
+        assert!(opts_bad.exclude_regex.is_none());
+        assert!(should_watch_path_with_configs(
+            &root.join("[unclosed.jpg"),
+            &HashMap::new(),
+            true,
+            &opts_bad.exclude_pattern,
+            opts_bad.exclude_regex.as_ref(),
+            None
+        ));
+    }
+
+    #[test]
+    fn test_watcher_include_extensions_and_exclude_precedence() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("Watched");
+        fs::create_dir_all(&root).unwrap();
+
+        let mut fw = FolderWatcher::new(Duration::from_millis(50));
+        fw.add_folder_with_rules(
+            root.clone(),
+            true,
+            FolderFilterRules {
+                include_extensions: vec![".JPG".to_string(), "heic".to_string()],
+                exclude_patterns: vec!["private_*".to_string()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let configs = fw.folder_configs.lock().unwrap().clone();
+        assert!(should_watch_path_with_configs(
+            &root.join("ok.jpg"),
+            &configs,
+            true,
+            "",
+            None,
+            Some(100)
+        ));
+        assert!(should_watch_path_with_configs(
+            &root.join("ok.HEIC"),
+            &configs,
+            true,
+            "",
+            None,
+            Some(100)
+        ));
+        assert!(!should_watch_path_with_configs(
+            &root.join("skip.png"),
+            &configs,
+            true,
+            "",
+            None,
+            Some(100)
+        ));
+        assert!(!should_watch_path_with_configs(
+            &root.join("NOEXT"),
+            &configs,
+            false,
+            "",
+            None,
+            Some(100)
+        ));
+        assert!(!should_watch_path_with_configs(
+            &root.join("private_shot.jpg"),
+            &configs,
+            true,
+            "",
+            None,
+            Some(100)
+        ));
     }
 }

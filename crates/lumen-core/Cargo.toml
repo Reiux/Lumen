@@ -1,13 +1,13 @@
 [package]
 name = "lumen-core"
-version = "2.2.0"
+version = "2.2.1"
 edition = "2021"
 
 [dependencies]
 tokio = { version = "1.43", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
 prost = "0.13"
-rusqlite = { version = "0.33", features = ["bundled"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 notify = "8.0"
 keyring = { version = "3.6", default-features = false, features = ["apple-native", "windows-native", "linux-native"] }
 serde = { version = "1.0", features = ["derive"] }

@@ -656,27 +656,29 @@ function updateCustomAvatar(email: string) {
   customAvatar.value = getCustomAvatar(email)
 }
 
+let accountSwitchSeq = 0
+
 watch(selectedOption, async (newValue) => {
+  const seq = ++accountSwitchSeq
   if (newValue) {
-    // Switching to a different healthy account clears a per-account circuit breaker for another email
-    if (
-      uploadState.accountBlocked.isBlocked
-      && uploadState.accountBlocked.email
-      && uploadState.accountBlocked.email.toLowerCase() !== newValue.toLowerCase()
-    ) {
-      uploadManager.clearAccountBlocked()
-    }
+    void uploadManager.syncAccountBlockedFor(newValue)
     updateCustomAvatar(newValue)
     try {
       await ConfigManager.SetSelected(newValue)
+      if (seq !== accountSwitchSeq) return
       await updateTokenBindingPrompt(newValue)
-      albumNicknames.value = (await ConfigManager.GetAlbumNicknames(newValue)) || {}
+      if (seq !== accountSwitchSeq) return
+      const nicknames = (await ConfigManager.GetAlbumNicknames(newValue)) || {}
+      if (seq !== accountSwitchSeq) return
+      albumNicknames.value = nicknames
       console.log('Successfully updated selected value:', newValue)
     } catch (error) {
+      if (seq !== accountSwitchSeq) return
       console.error('Failed to update selected value:', error)
       toast.error(t('accounts.toastSelectError'))
     }
   } else {
+    void uploadManager.syncAccountBlockedFor('')
     tokenBindingEmail.value = ''
     customAvatar.value = null
     albumNicknames.value = {}
@@ -1184,15 +1186,28 @@ useDialogFocusTrap(() => showAlbumInput.value, albumDialogCardRef, {
 })
 
 async function onUploadFolderFromSettings(folderPath: string) {
-  activeTab.value = 'upload'
-  await initiateUpload([folderPath])
+  try {
+    await ConfigManager.StartWatchedFolderUpload(folderPath)
+    activeTab.value = 'upload'
+  } catch (err) {
+    console.error('Failed to start watched folder backup:', err)
+    toast.error(t('backup.toastStartFailed'), {
+      description: err instanceof Error ? err.message : String(err),
+    })
+  }
 }
 
 const isPickingMedia = ref(false)
 
-async function handleAccountAdded() {
-  uploadManager.clearAccountBlocked()
+async function handleAccountAdded(email?: string) {
+  const prevSelected = selectedOption.value
+  if (email) {
+    uploadManager.clearAccountBlocked(email)
+  }
   await refreshCredentials()
+  if (selectedOption.value && selectedOption.value === prevSelected) {
+    void uploadManager.syncAccountBlockedFor(selectedOption.value)
+  }
 }
 
 async function handlePickFiles() {

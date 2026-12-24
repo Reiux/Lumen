@@ -95,53 +95,74 @@ impl HashCache {
         if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
             crate::config::ensure_private_parent_dir(parent)?;
         }
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = db_path.as_os_str().to_os_string();
+            p.push(suffix);
+            let target = std::path::PathBuf::from(p);
+            match std::fs::symlink_metadata(&target) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(DedupError::Io(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("Refusing to open symlinked database path: {}", target.display()),
+                        )));
+                    }
+                    if !meta.is_file() {
+                        return Err(DedupError::Io(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("Database path is not a regular file: {}", target.display()),
+                        )));
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(DedupError::Io(e)),
+            }
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            for suffix in ["", "-wal", "-shm"] {
-                let mut p = db_path.as_os_str().to_os_string();
-                p.push(suffix);
-                let target = std::path::PathBuf::from(p);
-                if let Ok(meta) = std::fs::symlink_metadata(&target) {
-                    if meta.file_type().is_symlink() {
-                        let _ = std::fs::remove_file(&target);
-                    }
-                }
-            }
             let mut opts = std::fs::OpenOptions::new();
             opts.write(true).create(true).truncate(false);
             opts.mode(0o600);
             opts.custom_flags(libc::O_NOFOLLOW);
-            if let Ok(f) = opts.open(db_path) {
-                let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+            let f = opts.open(db_path)?;
+            if !f.metadata()?.is_file() {
+                return Err(DedupError::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("Database path is not a regular file: {}", db_path.display()),
+                )));
             }
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
         let conn = Connection::open(db_path)?;
         let cache = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
         cache.init_schema()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for suffix in ["", "-wal", "-shm"] {
-                let mut p = db_path.as_os_str().to_os_string();
-                p.push(suffix);
-                let target = std::path::PathBuf::from(p);
-                if target.exists() {
-                    let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600));
+        for suffix in ["", "-wal", "-shm"] {
+            let mut p = db_path.as_os_str().to_os_string();
+            p.push(suffix);
+            let target = std::path::PathBuf::from(p);
+            match std::fs::symlink_metadata(&target) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        return Err(DedupError::Io(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("Database path is a symlink or not a regular file: {}", target.display()),
+                        )));
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+                    }
+                    #[cfg(windows)]
+                    {
+                        crate::config::restrict_file_permissions_windows(&target)?;
+                    }
                 }
-            }
-        }
-        #[cfg(windows)]
-        {
-            for suffix in ["", "-wal", "-shm"] {
-                let mut p = db_path.as_os_str().to_os_string();
-                p.push(suffix);
-                let target = std::path::PathBuf::from(p);
-                if target.exists() {
-                    crate::config::restrict_file_permissions_windows(&target);
-                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(DedupError::Io(e)),
             }
         }
         Ok(cache)
@@ -308,6 +329,58 @@ impl HashCache {
         let clamped_limit = limit.clamp(1, 500) as i64;
         let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
         let trimmed_q = query.trim();
+
+        // SQLite LOWER() / LIKE only fold ASCII A-Z; stream and fold in Rust for non-ASCII queries.
+        if !trimmed_q.is_empty() && !trimmed_q.is_ascii() {
+            let needle = trimmed_q.to_lowercase();
+            let (where_clause, bind_values): (&str, Vec<rusqlite::types::Value>) = match account_filter {
+                Some(ref acc) => (
+                    "WHERE account_email = ?",
+                    vec![rusqlite::types::Value::Text(acc.clone())],
+                ),
+                None => ("", Vec::new()),
+            };
+            let select_sql = format!(
+                "SELECT account_email, sha1_b64, media_key, file_size, mtime, created_at, file_path
+                 FROM file_hashes {}
+                 ORDER BY created_at DESC, rowid DESC",
+                where_clause
+            );
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(&select_sql)?;
+            let mut rows = stmt.query(params_from_iter(bind_values))?;
+            let max_entries = clamped_limit as usize;
+            let mut total_count = 0i64;
+            let mut entries = Vec::new();
+            while let Some(row) = rows.next()? {
+                let sha1_b64: String = row.get(1)?;
+                let media_key: String = row.get(2)?;
+                let file_path: String = row.get(6)?;
+                if file_path.to_lowercase().contains(&needle)
+                    || sha1_b64.to_lowercase().contains(&needle)
+                    || media_key.to_lowercase().contains(&needle)
+                {
+                    let match_idx = total_count;
+                    total_count += 1;
+                    if match_idx >= offset_i64 && entries.len() < max_entries {
+                        entries.push(HashCacheEntry {
+                            account_email: row.get(0)?,
+                            sha1_b64,
+                            media_key,
+                            file_size: row.get(3)?,
+                            mtime: row.get(4)?,
+                            created_at: row.get(5)?,
+                            file_path,
+                        });
+                    }
+                }
+            }
+            return Ok(HashCacheSearchResult {
+                entries,
+                total_count,
+            });
+        }
+
         let like_pattern = if trimmed_q.is_empty() {
             None
         } else {
@@ -762,5 +835,70 @@ mod tests {
         assert_eq!(cache.count(Some("alice@example.com")).unwrap(), 1);
         assert_eq!(cache.get("BOB@example.com", "h2", 200).unwrap(), Some("mk_bob".to_string()));
         assert_eq!(cache.get_upload_session("bob@example.com", "h2", 200).unwrap(), Some("tok_bob".to_string()));
+    }
+
+    #[test]
+    fn test_search_hash_entries_non_ascii_case_insensitive() {
+        let cache = HashCache::in_memory().unwrap();
+        cache
+            .put_with_path("alice@example.com", "h_cafe", "mk_cafe", 100, 1, "/photos/CAFÉ_été.jpg")
+            .unwrap();
+        cache
+            .put_with_path("alice@example.com", "h_cyr", "mk_cyr", 100, 2, "/photos/Привет.png")
+            .unwrap();
+        cache
+            .put_with_path("alice@example.com", "h_pct", "mk_pct", 100, 3, "/photos/café_100%.jpg")
+            .unwrap();
+
+        for q in ["CAFÉ", "café", "ПРИВЕТ", "привет"] {
+            let res = cache.search_hash_entries(Some("alice@example.com"), q, 50, 0).unwrap();
+            let expected = if q.eq_ignore_ascii_case("CAFÉ") || q.to_lowercase() == "café" {
+                2
+            } else {
+                1
+            };
+            assert_eq!(res.total_count, expected, "query '{}' failed", q);
+        }
+
+        // Literal '%' in non-ASCII query must not act as wildcard
+        let pct = cache.search_hash_entries(Some("alice@example.com"), "café_100%", 50, 0).unwrap();
+        assert_eq!(pct.total_count, 1);
+        assert_eq!(pct.entries[0].sha1_b64, "h_pct");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_hash_cache_open_rejects_symlinked_db_and_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("victim.db");
+        fs_write_empty(&target);
+
+        for suffix in ["", "-wal", "-shm"] {
+            let sub = tempfile::tempdir().unwrap();
+            let db_path = sub.path().join("hashes.db");
+            let mut link_os = db_path.as_os_str().to_os_string();
+            link_os.push(suffix);
+            let link_path = std::path::PathBuf::from(link_os);
+            std::os::unix::fs::symlink(&target, &link_path).unwrap();
+
+            let res = HashCache::open(&db_path);
+            assert!(
+                res.is_err(),
+                "expected HashCache::open to reject symlinked path for suffix '{}'",
+                suffix
+            );
+            assert!(
+                std::fs::symlink_metadata(&link_path)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false),
+                "symlink for suffix '{}' must be rejected without silently unlinking it",
+                suffix
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    fn fs_write_empty(path: &Path) {
+        std::fs::write(path, b"").unwrap();
     }
 }

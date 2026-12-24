@@ -431,4 +431,49 @@ describe('AlbumsView', () => {
 
     wrapper.unmount()
   })
+
+  it('does not pre-select another account watched folder when opening sync modal for a shared album key', async () => {
+    const sharedKey = 'AF1QipSharedAlbumKey123456789'
+    mockGetTrackedAlbums.mockResolvedValue([
+      {
+        accountEmail: 'second@example.com',
+        name: 'Shared Trip',
+        albumKey: sharedKey,
+        createdAt: 1700000000,
+        lastUsedAt: 1700000000,
+        missingOnRemote: false,
+      },
+    ])
+    mockGetWatchedFolderConfigs.mockResolvedValue([
+      {
+        path: '/home/rei/Pictures/AccountAFolder',
+        accountEmail: 'clara.oswald@gmail.com',
+        enabled: true,
+        includeSubfolders: true,
+        albumMode: 'custom',
+        albumNameOrKey: sharedKey,
+      },
+    ])
+
+    const wrapper = mount(AlbumsView, {
+      global: {
+        plugins: [i18n],
+        stubs: { Teleport: true },
+      },
+    })
+    await flushPromises()
+
+    const syncBtn = wrapper.findAll('button').find((b) => b.text().includes('Sync existing'))
+    expect(syncBtn).toBeTruthy()
+    await syncBtn!.trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.find('[role="dialog"]')
+    expect(dialog.exists()).toBe(true)
+    expect(dialog.text()).toContain('No folder selected yet')
+    const startSyncBtn = dialog.findAll('button').find((b) => b.text().includes('Start sync'))
+    expect(startSyncBtn?.attributes('disabled')).toBeDefined()
+
+    wrapper.unmount()
+  })
 })

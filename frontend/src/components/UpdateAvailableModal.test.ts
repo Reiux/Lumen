@@ -275,4 +275,31 @@ describe('UpdateAvailableModal', () => {
 
     wrapper.unmount()
   })
+
+  it('shows translated updater.notesLoadFailed when release notes fail with empty error', async () => {
+    mockGetUpdateReleaseInfo.mockRejectedValueOnce(new Error(''))
+    mockGetReleaseNotes.mockRejectedValueOnce(new Error(''))
+
+    const wrapper = mount(UpdateAvailableModal, {
+      props: {
+        modelValue: true,
+        updateInfo: new UpdateInfo({
+          currentVersion: '2.1.1',
+          latestVersion: '2.9.0',
+          hasUpdate: true,
+          releaseNotes: '',
+        }),
+      },
+      global: {
+        plugins: [i18n],
+        stubs: { Teleport: true },
+      },
+    })
+
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('updater.notesLoadFailed')
+    expect(wrapper.text()).toMatch(/failed to load release notes/i)
+
+    wrapper.unmount()
+  })
 })

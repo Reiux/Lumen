@@ -39,7 +39,7 @@ impl From<ApiError> for AlbumError {
     fn from(err: ApiError) -> Self {
         match err {
             ApiError::AlbumNotFound(k) => AlbumError::NotFound(k),
-            ApiError::HttpStatus { status, body } if status == 404 || body.to_lowercase().contains("not found") => {
+            ApiError::HttpStatus { status: 404, body } => {
                 AlbumError::NotFound(body)
             }
             _ => AlbumError::Api(err.to_string()),
@@ -158,6 +158,11 @@ impl Api {
             _ => None,
         };
 
+        let auth_data = credentials.trim().to_string();
+        if auth_data.is_empty() && custom_endpoint_base.is_none() {
+            return Err(ApiError::Auth("Credentials cannot be empty".to_string()));
+        }
+
         let mut email = opts.account.clone();
         if email.is_empty() {
             if let Some((_, e)) = url::form_urlencoded::parse(credentials.as_bytes()).find(|(k, _)| k == "Email") {
@@ -173,7 +178,7 @@ impl Api {
             user_agent: String::new(),
             language: "en_US".to_string(),
             account_email: email,
-            auth_data: credentials.trim().to_string(),
+            auth_data,
             saver: opts.saver,
             use_quota: opts.use_quota,
             client,
@@ -229,6 +234,9 @@ impl Api {
 
     pub async fn bearer_token(&self) -> Result<String, ApiError> {
         if let Some(ref tm) = self.token_manager {
+            if tm.is_revoked() {
+                return Err(ApiError::Auth("Account token was revoked".to_string()));
+            }
             if let Some(cached) = tm.get_cached_token() {
                 return Ok(cached);
             }
@@ -240,6 +248,9 @@ impl Api {
         };
 
         if let Some(ref tm) = self.token_manager {
+            if tm.is_revoked() {
+                return Err(ApiError::Auth("Account token was revoked".to_string()));
+            }
             if let Some(cached) = tm.get_cached_token() {
                 return Ok(cached);
             }
@@ -340,6 +351,9 @@ impl Api {
         .clamp(60, 86_400 * 30);
 
         if let Some(ref tm) = self.token_manager {
+            if tm.is_revoked() {
+                return Err(ApiError::Auth("Account token was revoked".to_string()));
+            }
             tm.set_token(token.clone(), Duration::from_secs(ttl_secs));
         }
 
@@ -1282,7 +1296,7 @@ impl AlbumApi for Api {
             if !status.is_success() {
                 self.invalidate_token_if_unauthorized(status.as_u16(), &bearer);
                 let body = String::from_utf8_lossy(&resp_bytes).to_string();
-                if status == reqwest::StatusCode::NOT_FOUND || body.to_lowercase().contains("not found") {
+                if status == reqwest::StatusCode::NOT_FOUND {
                     return Err(AlbumError::NotFound(album_name.to_string()));
                 }
                 return Err(AlbumError::Api(format!("HTTP {}: {}", status.as_u16(), body)));
@@ -1362,7 +1376,7 @@ impl AlbumApi for Api {
                     .await
                     .unwrap_or_default();
                 let body = String::from_utf8_lossy(&body_bytes).to_string();
-                if status == reqwest::StatusCode::NOT_FOUND || body.to_lowercase().contains("not found") {
+                if status == reqwest::StatusCode::NOT_FOUND {
                     return Err(AlbumError::NotFound(album_media_key.to_string()));
                 }
                 return Err(AlbumError::Api(format!("HTTP {}: {}", status.as_u16(), body)));
@@ -1512,5 +1526,150 @@ mod tests {
         let truncated = truncate_error_body(&payload);
         assert_eq!(truncated.len(), 4095);
         assert!(truncated.bytes().all(|b| b == b'a'));
+    }
+
+    #[tokio::test]
+    async fn test_album_not_found_only_on_http_404() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        // From<ApiError> for AlbumError
+        assert!(matches!(
+            AlbumError::from(ApiError::HttpStatus {
+                status: 500,
+                body: "upstream route not found".to_string(),
+            }),
+            AlbumError::Api(_)
+        ));
+        assert!(matches!(
+            AlbumError::from(ApiError::HttpStatus {
+                status: 404,
+                body: "missing".to_string(),
+            }),
+            AlbumError::NotFound(_)
+        ));
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=tok\nExpiry=3600\n"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/8386163679468898444"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("media key not found"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/484917746253879292"))
+            .respond_with(ResponseTemplate::new(502).set_body_string("upstream route not found"))
+            .mount(&server)
+            .await;
+
+        let api = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server.uri()),
+                ..Default::default()
+            },
+            "androidId=123&Email=alice@example.com&Token=tok",
+        )
+        .unwrap();
+
+        let create_err = api
+            .create_album("Trip", &["mk1".to_string()])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(create_err, AlbumError::Api(_)),
+            "HTTP 500 containing 'not found' must be AlbumError::Api, got {:?}",
+            create_err
+        );
+
+        let add_err = api
+            .add_media_to_album("AF1Qip_valid", &["mk1".to_string()])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(add_err, AlbumError::Api(_)),
+            "HTTP 502 containing 'not found' must be AlbumError::Api, got {:?}",
+            add_err
+        );
+
+        let server_404 = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=tok\nExpiry=3600\n"))
+            .mount(&server_404)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/484917746253879292"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("album missing"))
+            .mount(&server_404)
+            .await;
+        let api_404 = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server_404.uri()),
+                ..Default::default()
+            },
+            "androidId=123&Email=alice@example.com&Token=tok",
+        )
+        .unwrap();
+        assert!(matches!(
+            api_404.add_media_to_album("AF1Qip_gone", &["mk1".to_string()]).await,
+            Err(AlbumError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn test_api_new_rejects_empty_credentials_without_custom_endpoint() {
+        let res = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: None,
+                ..Default::default()
+            },
+            "   ",
+        );
+        assert!(
+            res.is_err(),
+            "Api::new must reject empty auth_data unless custom_endpoint_base is set"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_api_bearer_token_fails_without_network_after_revoke() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=should_not_fetch\nExpiry=3600\n"))
+            .expect(0)
+            .named("revoked_token_manager_must_not_hit_auth")
+            .mount(&server)
+            .await;
+
+        let tm = TokenManager::new("alice@example.com");
+        tm.set_token("initial_token".to_string(), Duration::from_secs(3600));
+
+        let mut api = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server.uri()),
+                ..Default::default()
+            },
+            "androidId=123&Email=alice@example.com&Token=master_secret",
+        )
+        .unwrap();
+        api.set_token_manager(tm.clone());
+
+        tm.invalidate_all();
+
+        let err = api.bearer_token().await.unwrap_err();
+        assert_eq!(err, ApiError::Auth("Account token was revoked".to_string()));
+        server.verify().await;
     }
 }
