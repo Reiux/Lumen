@@ -234,6 +234,9 @@ impl Api {
 
     pub async fn bearer_token(&self) -> Result<String, ApiError> {
         if let Some(ref tm) = self.token_manager {
+            if tm.is_revoked() {
+                return Err(ApiError::Auth("Account token was revoked".to_string()));
+            }
             if let Some(cached) = tm.get_cached_token() {
                 return Ok(cached);
             }
@@ -245,6 +248,9 @@ impl Api {
         };
 
         if let Some(ref tm) = self.token_manager {
+            if tm.is_revoked() {
+                return Err(ApiError::Auth("Account token was revoked".to_string()));
+            }
             if let Some(cached) = tm.get_cached_token() {
                 return Ok(cached);
             }
@@ -345,6 +351,9 @@ impl Api {
         .clamp(60, 86_400 * 30);
 
         if let Some(ref tm) = self.token_manager {
+            if tm.is_revoked() {
+                return Err(ApiError::Auth("Account token was revoked".to_string()));
+            }
             tm.set_token(token.clone(), Duration::from_secs(ttl_secs));
         }
 
@@ -1627,5 +1636,40 @@ mod tests {
             res.is_err(),
             "Api::new must reject empty auth_data unless custom_endpoint_base is set"
         );
+    }
+
+    #[tokio::test]
+    async fn test_api_bearer_token_fails_without_network_after_revoke() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("Auth=should_not_fetch\nExpiry=3600\n"))
+            .expect(0)
+            .named("revoked_token_manager_must_not_hit_auth")
+            .mount(&server)
+            .await;
+
+        let tm = TokenManager::new("alice@example.com");
+        tm.set_token("initial_token".to_string(), Duration::from_secs(3600));
+
+        let mut api = Api::new(
+            ApiOptions {
+                account: "alice@example.com".to_string(),
+                custom_endpoint_base: Some(server.uri()),
+                ..Default::default()
+            },
+            "androidId=123&Email=alice@example.com&Token=master_secret",
+        )
+        .unwrap();
+        api.set_token_manager(tm.clone());
+
+        tm.invalidate_all();
+
+        let err = api.bearer_token().await.unwrap_err();
+        assert_eq!(err, ApiError::Auth("Account token was revoked".to_string()));
+        server.verify().await;
     }
 }

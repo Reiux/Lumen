@@ -346,6 +346,13 @@ impl UploadEngine {
         let queue = Arc::new(tokio::sync::Mutex::new(VecDeque::from(work_items)));
         let results = Arc::new(tokio::sync::Mutex::new(Vec::<(FileUploadResult, HashMap<PathBuf, FileSnapshot>)>::new()));
 
+        // Gate hash_cache handle on opts.use_local_hash_cache so disabled runs never touch
+        // hash_cache.db (including upload_sessions reads, writes, or deletes).
+        let run_hash_cache = opts
+            .use_local_hash_cache
+            .then(|| self.hash_cache.clone())
+            .flatten();
+
         let mut tasks = Vec::new();
 
         for worker_id in 0..num_threads {
@@ -353,7 +360,7 @@ impl UploadEngine {
             let results = results.clone();
             let event_tx = event_tx.clone();
             let config_mgr = self.config_manager.clone();
-            let hash_cache = self.hash_cache.clone();
+            let hash_cache = run_hash_cache.clone();
             let opts = opts.clone();
             let cancelled = self.cancelled.clone();
             let paused = self.paused.clone();
@@ -720,6 +727,22 @@ impl UploadEngine {
         // Attach to albums if requested
         let configured_proxy = self.config_manager.get_preferences().proxy;
         for (account, albums) in album_batches {
+            if self.cancelled.load(Ordering::Relaxed) {
+                for (name, items) in albums {
+                    for (idx, _) in items {
+                        if let Some(res) = finished_results.get_mut(idx) {
+                            if !res.is_error {
+                                res.is_error = true;
+                                res.skip_code = "cancelled".to_string();
+                                res.error_message = format!("Album attachment cancelled for '{}'", name);
+                                count_failed += 1;
+                                count_uploaded = count_uploaded.saturating_sub(1);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let api_res = self
                 .config_manager
                 .get_credential_for_account(Some(&account))
@@ -756,6 +779,20 @@ impl UploadEngine {
                     api.set_token_manager(tm);
                     let mgr = AlbumManager::new(Arc::new(api), &account, self.album_registry.clone());
                     for (name, items) in albums {
+                        if self.cancelled.load(Ordering::Relaxed) {
+                            for (idx, _) in items {
+                                if let Some(res) = finished_results.get_mut(idx) {
+                                    if !res.is_error {
+                                        res.is_error = true;
+                                        res.skip_code = "cancelled".to_string();
+                                        res.error_message = format!("Album attachment cancelled for '{}'", name);
+                                        count_failed += 1;
+                                        count_uploaded = count_uploaded.saturating_sub(1);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         let keys: Vec<String> = items.iter().map(|(_, k)| k.clone()).collect();
                         let total_items = keys.len();
                         let _ = event_tx.send(UploadEvent::AlbumProgress {
@@ -766,10 +803,39 @@ impl UploadEngine {
                             is_complete: false,
                         }).await;
 
-                        let add_res = if opts.album_auto_mode {
+                        let add_res = if !opts.album_auto_mode
+                            && (crate::album::is_album_link(&name) || crate::album::is_album_key(&name))
+                        {
+                            let mut created = Vec::new();
+                            let mut err = None;
+                            for chunk in keys.chunks(crate::album::ALBUM_BATCH_SIZE) {
+                                if self.cancelled.load(Ordering::Relaxed) {
+                                    err = Some(crate::album::AlbumError::Cancelled);
+                                    break;
+                                }
+                                match mgr.add_to_album(chunk, &name).await {
+                                    Ok(mut ks) => created.append(&mut ks),
+                                    Err(e) => {
+                                        err = Some(e);
+                                        break;
+                                    }
+                                }
+                            }
+                            match err {
+                                Some(e) => Err(e),
+                                None => {
+                                    created.dedup();
+                                    Ok(created)
+                                }
+                            }
+                        } else {
                             let mut created = Vec::new();
                             let mut err = None;
                             for (idx, chunk) in keys.chunks(crate::album::ALBUM_LIMIT).enumerate() {
+                                if self.cancelled.load(Ordering::Relaxed) {
+                                    err = Some(crate::album::AlbumError::Cancelled);
+                                    break;
+                                }
                                 let title = if keys.len() > crate::album::ALBUM_LIMIT {
                                     format!("{} ({})", name, idx + 1)
                                 } else {
@@ -791,8 +857,6 @@ impl UploadEngine {
                                 Some(e) => Err(e),
                                 None => Ok(created),
                             }
-                        } else {
-                            mgr.add_to_album(&keys, &name).await
                         };
 
                         match add_res {
@@ -807,11 +871,16 @@ impl UploadEngine {
                                 }).await;
                             }
                             Err(e) => {
+                                let is_cancelled = matches!(e, crate::album::AlbumError::Cancelled);
                                 if matches!(e, crate::album::AlbumError::NotFound(_)) {
                                     let _ = self.album_registry.mark_missing(&account, &name);
                                 }
                                 let err_msg = e.to_string();
-                                tracing::error!("Failed to add items to album '{}': {}", name, err_msg);
+                                if is_cancelled {
+                                    tracing::info!("Album attachment cancelled for '{}'", name);
+                                } else {
+                                    tracing::error!("Failed to add items to album '{}': {}", name, err_msg);
+                                }
                                 let _ = event_tx.send(UploadEvent::AlbumError {
                                     album_name: name.clone(),
                                     error: err_msg.clone(),
@@ -820,6 +889,9 @@ impl UploadEngine {
                                     if let Some(res) = finished_results.get_mut(idx) {
                                         if !res.is_error {
                                             res.is_error = true;
+                                            if is_cancelled {
+                                                res.skip_code = "cancelled".to_string();
+                                            }
                                             res.error_message = format!("Album error for '{}': {}", name, err_msg);
                                             count_failed += 1;
                                             count_uploaded = count_uploaded.saturating_sub(1);

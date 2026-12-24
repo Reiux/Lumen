@@ -583,6 +583,35 @@ jobs:
           printf '\n> **Release Builds**: Please download official builds directly from [GitHub Releases](https://github.com/Reiux/Lumen/releases).\n' >> release_body.md
           echo "has_custom=$HAS_CUSTOM" >> "$GITHUB_OUTPUT"
 
+      - name: Re-check Release Tag Absence (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.get-version.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z._-]+$ ]] || [[ "$RELEASE_TAG" == *".."* ]]; then
+            echo "Error: Invalid release tag '$RELEASE_TAG'. Expected format ^v[0-9A-Za-z._-]+$ without '..'." >&2
+            exit 1
+          fi
+          if ! TAG_REFS=$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG"); then
+            echo "Error: Failed to verify whether tag '$RELEASE_TAG' already exists on origin." >&2
+            exit 1
+          fi
+          if [[ -n "$TAG_REFS" ]]; then
+            echo "Error: Tag '$RELEASE_TAG' already exists on origin; workflow_dispatch cannot overwrite an existing release tag." >&2
+            exit 1
+          fi
+          if RELEASE_OUT=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" 2>&1); then
+            echo "Error: GitHub Release '$RELEASE_TAG' already exists; workflow_dispatch cannot overwrite a published release." >&2
+            exit 1
+          elif ! grep -qi "release not found" <<< "$RELEASE_OUT"; then
+            echo "Error: Failed to verify whether GitHub Release '$RELEASE_TAG' already exists: $RELEASE_OUT" >&2
+            exit 1
+          fi
+
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         env:

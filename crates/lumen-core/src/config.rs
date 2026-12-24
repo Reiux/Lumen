@@ -1093,9 +1093,17 @@ impl ConfigManager {
             return Err("no account email specified or selected".to_string());
         }
 
-        // 1. Check for an explicit disk fallback credential (one that still carries a Token).
-        // Preferring it prevents a stale/unreadable OS keyring entry from shadowing a newer
-        // fallback credential saved while the keyring was unavailable.
+        // 1. Check OS keyring first. A live keyring entry is authoritative over any
+        //    plaintext disk fallback `Token=` (save_credential deletes stale keyring entries
+        //    and fails closed if deletion fails when falling back to disk).
+        let keyring_err = match self.keyring.get_credential(&email) {
+            Ok(Some(cred)) if !cred.trim().is_empty() => return Ok(cred),
+            Ok(_) => None,
+            Err(e) => Some(e),
+        };
+
+        // 2. Fall back to an explicit disk credential (one that still carries a Token)
+        //    only when the OS keyring returns Ok(None)/empty or Err(_).
         let mut found_sanitized_without_token = false;
         let fallback_cred = {
             let cfg = self.config.read().unwrap();
@@ -1118,13 +1126,6 @@ impl ConfigManager {
         if let Some(cred) = fallback_cred {
             return Ok(cred);
         }
-
-        // 2. Try OS keyring
-        let keyring_err = match self.keyring.get_credential(&email) {
-            Ok(Some(cred)) if !cred.trim().is_empty() => return Ok(cred),
-            Ok(_) => None,
-            Err(e) => Some(e),
-        };
 
         if found_sanitized_without_token {
             if let Some(err) = keyring_err {
@@ -1181,7 +1182,7 @@ impl ConfigManager {
                     }
                     Err(get_err) => {
                         tracing::warn!(
-                            "OS keyring unavailable while falling back to disk for '{}' (lookup: {}, store: {}, delete: {}); disk fallback will take precedence",
+                            "OS keyring unavailable while falling back to disk for '{}' (lookup: {}, store: {}, delete: {}); live keyring entry will take precedence once available",
                             email,
                             get_err,
                             store_err,
@@ -2159,8 +2160,8 @@ preferences:
     }
 
     #[test]
-    fn test_get_credential_prefers_disk_fallback_over_stale_keyring_entry() {
-        use crate::keyring::KeyringProvider;
+    fn test_get_credential_prefers_live_keyring_over_disk_token_and_falls_back_when_absent_or_error() {
+        use crate::keyring::{FailingKeyringProvider, KeyringProvider};
         use std::sync::atomic::AtomicBool;
         use std::sync::Mutex;
 
@@ -2193,29 +2194,65 @@ preferences:
 
         let dir = tempdir().unwrap();
         let path = dir.path().join("lumen.config");
+        let keyring_key = format!("{}alice@example.com", crate::keyring::KEYRING_ACCOUNT_PREFIX);
         let provider = Arc::new(ToggleUnavailableKeyring {
-            unavailable: AtomicBool::new(true),
+            unavailable: AtomicBool::new(false),
             store: Mutex::new(std::collections::HashMap::from([(
-                format!("{}alice@example.com", crate::keyring::KEYRING_ACCOUNT_PREFIX),
-                "androidId=1&Email=alice@example.com&Token=stale_token".to_string(),
+                keyring_key.clone(),
+                "androidId=1&Email=alice@example.com&Token=live_keyring_token".to_string(),
             )])),
         });
-        let mgr = ConfigManager::new(path, Arc::new(KeyringStorage::new(provider.clone())));
-        let saved = mgr
-            .save_credential(
-                "alice@example.com",
-                "androidId=1&Email=alice@example.com&Token=fresh_fallback",
-            )
-            .unwrap();
-        assert!(saved.fallback_saved);
+        let mgr = ConfigManager::new(path.clone(), Arc::new(KeyringStorage::new(provider.clone())));
+        mgr.update(|cfg| {
+            cfg.account.selected = "alice@example.com".to_string();
+            cfg.account.credentials.push(
+                "androidId=1&Email=alice@example.com&Token=tampered_disk_token".to_string(),
+            );
+        })
+        .unwrap();
 
-        // Even if the keyring comes back later with an older stale entry, fallback token wins
-        provider.unavailable.store(false, Ordering::SeqCst);
-        let cred = mgr.get_credential_for_account(Some("alice@example.com")).unwrap();
+        // (a) When OS keyring has a live entry AND lumen.config has a tampered plaintext Token=, keyring wins
+        let live_cred = mgr.get_credential_for_account(Some("alice@example.com")).unwrap();
         assert!(
-            cred.contains("fresh_fallback"),
-            "expected fresh fallback credential, got {}",
-            cred
+            live_cred.contains("live_keyring_token"),
+            "expected live keyring credential to take precedence, got {}",
+            live_cred
+        );
+
+        // (b1) When OS keyring returns Ok(None), disk fallback works cleanly
+        provider.store.lock().unwrap().remove(&keyring_key);
+        let fallback_none = mgr.get_credential_for_account(Some("alice@example.com")).unwrap();
+        assert!(
+            fallback_none.contains("tampered_disk_token"),
+            "expected disk fallback when keyring returns Ok(None), got {}",
+            fallback_none
+        );
+
+        // (b2) When OS keyring returns Err(_), disk fallback works cleanly
+        provider.store.lock().unwrap().insert(
+            keyring_key,
+            "androidId=1&Email=alice@example.com&Token=live_keyring_token".to_string(),
+        );
+        provider.unavailable.store(true, Ordering::SeqCst);
+        let fallback_err = mgr.get_credential_for_account(Some("alice@example.com")).unwrap();
+        assert!(
+            fallback_err.contains("tampered_disk_token"),
+            "expected disk fallback when keyring returns Err, got {}",
+            fallback_err
+        );
+
+        // Also confirm with FailingKeyringProvider reading the same config file
+        let failing_mgr = ConfigManager::new(
+            path,
+            Arc::new(KeyringStorage::new(Arc::new(FailingKeyringProvider))),
+        );
+        let fallback_failing = failing_mgr
+            .get_credential_for_account(Some("alice@example.com"))
+            .unwrap();
+        assert!(
+            fallback_failing.contains("tampered_disk_token"),
+            "expected disk fallback with FailingKeyringProvider, got {}",
+            fallback_failing
         );
     }
 
